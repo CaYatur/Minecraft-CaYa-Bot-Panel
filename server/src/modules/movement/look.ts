@@ -8,9 +8,9 @@ import type { Vec3 } from "vec3";
  */
 
 function normalizeAngle(a: number): number {
-  while (a <= -Math.PI) a += Math.PI * 2;
-  while (a > Math.PI) a -= Math.PI * 2;
-  return a;
+  if (!Number.isFinite(a)) return 0;
+  a = ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return a === -Math.PI ? Math.PI : a;
 }
 
 function clamp(n: number, lo: number, hi: number): number {

@@ -4,6 +4,7 @@ import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
+import { installStateGuard } from "./stateGuard";
 import {
   acquireViaProxy,
   mineflayerSpeaks,
@@ -1226,6 +1227,10 @@ export class BotInstance extends EventEmitter {
     }
 
     this.bot = bot;
+    // NaN/Infinity in positions, velocity or yaw froze the backend (#44)
+    installStateGuard(bot!, (r) =>
+      this.log.warn(`Ignored an invalid ${r.kind} value from the server`, `${r.detail} — last packets: ${r.recentPackets.slice(-12).join(", ")}`)
+    );
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
     this.hookCommandTree(bot!);

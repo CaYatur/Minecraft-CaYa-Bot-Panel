@@ -36,6 +36,7 @@ export function inMeleeRange(bot: Bot, entity: Entity, reach: number): boolean {
  */
 function clearRay(bot: Bot, from: Vec3, to: Vec3): boolean {
   const dist = from.distanceTo(to);
+  if (!Number.isFinite(dist)) return false; // NaN direction never ends the raycast (#44)
   if (dist < 0.12) return true;
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -69,9 +70,9 @@ export function hasLineOfSight(bot: Bot, entity: Entity): boolean {
 }
 
 function normalizeAngle(a: number): number {
-  while (a <= -Math.PI) a += Math.PI * 2;
-  while (a > Math.PI) a -= Math.PI * 2;
-  return a;
+  if (!Number.isFinite(a)) return 0;
+  a = ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return a === -Math.PI ? Math.PI : a;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
