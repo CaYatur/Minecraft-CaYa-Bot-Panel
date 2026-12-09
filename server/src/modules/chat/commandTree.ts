@@ -73,7 +73,11 @@ export function flattenCommandNodes(
     return colon < 0 || !plain.has(name.slice(colon + 1));
   });
 
-  const perTop = kept.map((i) => walkFrom(nodes, i, maxDepth, maxLines, new Set([root])));
+  // One visit budget for the whole tree, shared by the top commands. A budget per command
+  // let a plugin-heavy server (hundreds of commands over a shared subtree) block for seconds.
+  const totalVisits = Math.max(2000, maxLines * 40);
+  const perTopVisits = Math.max(200, Math.floor(totalVisits / Math.max(1, kept.length)));
+  const perTop = kept.map((i) => walkFrom(nodes, i, maxDepth, maxLines, new Set([root]), perTopVisits));
   let truncated = perTop.some((t) => t.truncated);
   const lines: string[] = [];
   const known = new Set<string>();
@@ -102,13 +106,14 @@ function walkFrom(
   root: number,
   maxDepth: number,
   maxLines: number,
-  initialSeen: Set<number> = new Set()
+  initialSeen: Set<number> = new Set(),
+  maxVisits = Math.max(2000, maxLines * 40)
 ): CommandTreeFlat {
   const lines: string[] = [];
   const known = new Set<string>();
   let truncated = false;
   let visits = 0;
-  const maxVisits = Math.max(2000, maxLines * 40);
+  const maxQueue = Math.min(maxLines * 30, maxVisits * 4);
 
   const emit = (parts: string[]) => {
     if (parts.length === 0 || parts.length > maxDepth) {
@@ -129,7 +134,7 @@ function walkFrom(
   let cursor = 0;
 
   while (cursor < queue.length) {
-    if (visits++ > maxVisits || queue.length - cursor > maxLines * 30) {
+    if (visits++ > maxVisits || queue.length - cursor > maxQueue) {
       truncated = true;
       break;
     }

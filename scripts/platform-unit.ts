@@ -251,6 +251,31 @@ function unit() {
   );
   assert("a namespaced copy of a plain command is hidden", !bigRoots.has("minecraft:aaa"), bigFlat.lines.join(" | "));
 
+  // #44: 300 plugin commands over one shared 6x6 subtree blocked the backend for ~9 s
+  const heavy: CommandNode[] = [{ kind: "root", children: [] }];
+  const levels: number[][] = [];
+  for (let d = 0; d < 6; d++) {
+    levels.push([]);
+    for (let f = 0; f < 6; f++) {
+      heavy.push({ kind: f % 2 ? "argument" : "literal", name: `a${d}_${f}`, executable: true, children: [] });
+      levels[d]!.push(heavy.length - 1);
+    }
+  }
+  for (let d = 0; d < 5; d++) for (const i of levels[d]!) heavy[i]!.children = [...levels[d + 1]!];
+  for (let t = 0; t < 300; t++) {
+    heavy[0]!.children!.push(heavy.length);
+    heavy.push({ kind: "literal", name: `cmd${t}`, executable: true, children: [...levels[0]!] });
+  }
+  const heavyStart = performance.now();
+  const heavyFlat = flattenCommandNodes(heavy);
+  const heavyMs = performance.now() - heavyStart;
+  const heavyRoots = new Set(heavyFlat.lines.map((line) => line.split(" ")[0]));
+  assert(
+    "a plugin-heavy command tree flattens quickly and keeps every command",
+    heavyMs < 1000 && heavyRoots.size === 300 && heavyFlat.lines.length === 2000,
+    `${Math.round(heavyMs)} ms, ${heavyRoots.size} commands`
+  );
+
   const packet = flattenDeclarePacket({
     rootIndex: 0,
     nodes: [
