@@ -299,10 +299,13 @@ function startServer(port) {
 
   fs.mkdirSync(dataDir, { recursive: true });
   serverLogPath = path.join(app.getPath("userData"), "server-console.log");
-  try {
-    fs.writeFileSync(serverLogPath, "", "utf8");
-  } catch {
-    /* */
+  if (!serverRestarts.length) {
+    // fresh log per app start; a restart appends, so the crash that caused it stays readable
+    try {
+      fs.writeFileSync(serverLogPath, "", "utf8");
+    } catch {
+      /* */
+    }
   }
 
   logLine(`resourceRoot=${root}`);
@@ -343,11 +346,55 @@ function startServer(port) {
   serverProcess.stdout?.on("data", (d) => logLine(`[out] ${String(d).trimEnd()}`));
   serverProcess.stderr?.on("data", (d) => logLine(`[err] ${String(d).trimEnd()}`));
   serverProcess.on("error", (err) => logLine(`[fork error] ${err.message}`));
-  serverProcess.on("exit", (code, signal) => {
+  const child = serverProcess;
+  child.on("exit", (code, signal) => {
     logLine(`server exit code=${code} signal=${signal}`);
+    if (child === serverProcess) onServerExit(port);
   });
 
   return waitForServer(port);
+}
+
+/**
+ * The backend exited while the window was open (crash, killed by antivirus, out of memory):
+ * the panel showed "Connection to the panel backend was lost … reconnecting" forever (#44).
+ * Start it again on the same port; the page reconnects by itself. Give up on a crash loop.
+ */
+const serverRestarts = [];
+let appQuitting = false;
+let serverReady = false;
+
+function onServerExit(port, retry = false) {
+  if (appQuitting || (!serverReady && !retry)) return;
+  serverReady = false;
+  const now = Date.now();
+  while (serverRestarts.length && now - serverRestarts[0] > 5 * 60_000) serverRestarts.shift();
+  if (serverRestarts.length >= 5) {
+    logLine("FATAL: backend exited 5 times in 5 minutes — not restarting");
+    showFatal(
+      "Minecraft CaYa Bot Panel — backend keeps stopping",
+      `The panel backend stopped 5 times in 5 minutes.
+
+Please attach this log to a GitHub issue:
+${serverLogPath}`
+    );
+    return;
+  }
+  serverRestarts.push(now);
+  const delay = [1000, 2000, 5000, 10_000, 20_000][serverRestarts.length - 1];
+  logLine(`backend stopped unexpectedly — restarting in ${delay / 1000}s (restart ${serverRestarts.length})`);
+  setTimeout(() => {
+    if (appQuitting) return;
+    startServer(port)
+      .then(() => {
+        serverReady = true;
+        logLine("backend restarted");
+      })
+      .catch((err) => {
+        logLine(`backend restart failed: ${err instanceof Error ? err.message : String(err)}`);
+        onServerExit(port, true);
+      });
+  }, delay);
 }
 
 function createWindow(port) {
@@ -423,6 +470,7 @@ if (!gotLock) {
       chosenPort = await pickPort();
       setSplashStatus(`Port ${chosenPort} · starting server…`);
       await startServer(chosenPort);
+      serverReady = true;
       setSplashStatus("Server ready · loading UI…");
       createWindow(chosenPort);
     } catch (err) {
@@ -447,6 +495,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  appQuitting = true;
   closeSplash();
   if (serverProcess && !serverProcess.killed) {
     try {

@@ -11,6 +11,7 @@ The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation
 ## Unreleased
 
 ### Fixes
+- **Panel stuck on "Connection to the panel backend was lost".** When the backend process stopped while the window was open (a crash, an antivirus, out of memory), the desktop app never started it again and the panel kept reconnecting forever ([#44](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/44)). It is now restarted on the same port within a few seconds and the page reconnects by itself. After 5 stops in 5 minutes the app stops retrying and shows where the log is. `server-console.log` keeps the lines from before a restart, so the cause can be found.
 - **Iron doors with a button, lever or pressure plate.** 3.0.8 made every closed iron door a wall for route finding, so the bot no longer walked up to one and never pressed the button or lever beside it (3.0.7 passed 16 of 16 such doors, 3.0.8 8 of 16). A closed iron door is now a wall only when no button, lever or pressure plate is within reach; otherwise the bot presses it and walks through (16 of 16).
 
 ## 3.0.8 — 2026-11-24
