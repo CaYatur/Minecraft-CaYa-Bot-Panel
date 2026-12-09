@@ -8,9 +8,14 @@ The release after **1.0.4** is **3.0.5**. There was never a 2.x release and no 3
 
 The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation templates, the bot view and the Windows installer) was first marked 1.0.5. That tag was withdrawn before it was published, and the batch was released as 3.0.5 instead, because it changed how the panel is used far more than a patch release would suggest (sign-in, stored secrets, a desktop installer). Nothing was skipped: every change between 1.0.4 and 3.0.5 is listed under 3.0.5 below. From 3.0.5 on, versions move one step at a time again.
 
-## Unreleased
+## 3.0.9 — 2026-12-09
+
+Bug-fix release for [#44](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/44).
 
 ### Fixes
+- **Backend froze a few seconds after a bot joined some servers** ([#44](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/44)). The panel showed "Connection to the panel backend was lost" about 30 seconds later, and the server kicked the bot with "Invalid move player packet received". When an entity near the bot, or the bot itself, ended up with a position, velocity or yaw that is not a number (NaN or infinite), the line-of-sight check used by self-defense looped forever and the whole backend stopped. A NaN velocity also hung the physics while sneaking, and a NaN yaw was sent to the server. These values are now ignored: such raycasts hit nothing, such look targets are skipped, the bot's own velocity, yaw and pitch are checked before each physics step, and such entities are dropped. The first time this happens on a connection the bot log shows a warning with the bad value and the last packets received, so the source can be found.
+- **Server command list on servers with many plugins.** Reading the command list (`declare_commands`) had a work limit per top-level command, so on a server with hundreds of plugin commands one packet could keep the backend busy for about 10 seconds. The limit now covers the whole list: 300 commands over a shared subtree went from 9.3 s to under 50 ms, and every command still gets a line.
+- **Panel stuck on "Connection to the panel backend was lost".** When the backend process stopped while the window was open (a crash, an antivirus, out of memory), the desktop app never started it again and the panel kept reconnecting forever ([#44](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/44)). It is now restarted on the same port within a few seconds and the page reconnects by itself. After 5 stops in 5 minutes the app stops retrying and shows where the log is. `server-console.log` keeps the lines from before a restart, so the cause can be found.
 - **Iron doors with a button, lever or pressure plate.** 3.0.8 made every closed iron door a wall for route finding, so the bot no longer walked up to one and never pressed the button or lever beside it (3.0.7 passed 16 of 16 such doors, 3.0.8 8 of 16). A closed iron door is now a wall only when no button, lever or pressure plate is within reach; otherwise the bot presses it and walks through (16 of 16).
 
 ## 3.0.8 — 2026-11-24
