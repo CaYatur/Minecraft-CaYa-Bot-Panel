@@ -913,6 +913,7 @@ function oreVariants(ore: string): string[] {
   if (o === "nether_gold") return ["nether_gold_ore"];
   if (o === "quartz") return ["nether_quartz_ore"];
   if (o === "ancient_debris") return ["ancient_debris"];
+  if (o === "lapis_lazuli") return ["lapis_ore", "deepslate_lapis_ore"];
   return [`${o}_ore`, `deepslate_${o}_ore`];
 }
 
@@ -921,10 +922,13 @@ function oreInventoryNames(ore: string): Set<string> {
   if (o === "ancient_debris") return new Set(["ancient_debris", "netherite_scrap", "netherite_ingot"]);
   if (o === "quartz") return new Set(["quartz", "nether_quartz_ore"]);
   if (o === "nether_gold") return new Set(["gold_nugget", "nether_gold_ore"]);
+  if (o === "lapis" || o === "lapis_lazuli") {
+    return new Set(["lapis_lazuli", "lapis_ore", "deepslate_lapis_ore", "lapis_block"]);
+  }
   if (["iron", "gold", "copper"].includes(o)) {
     return new Set([`raw_${o}`, `${o}_ingot`, `${o}_ore`, `deepslate_${o}_ore`, `raw_${o}_block`]);
   }
-  if (["diamond", "emerald", "coal", "lapis", "redstone"].includes(o)) {
+  if (["diamond", "emerald", "coal", "redstone"].includes(o)) {
     return new Set([o, `${o}_ore`, `deepslate_${o}_ore`, `${o}_block`]);
   }
   return new Set([o, `${o}_ore`, `deepslate_${o}_ore`, `raw_${o}`, `${o}_ingot`]);

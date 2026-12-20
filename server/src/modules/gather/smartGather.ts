@@ -27,13 +27,21 @@ const WOOD_TO_PLANKS: Record<string, string> = {
   bamboo_planks: "bamboo_block"
 };
 
-const DROP_SOURCE_BLOCKS: Record<string, string[]> = {
+export const DROP_SOURCE_BLOCKS: Record<string, string[]> = {
   coal: ["coal_ore", "deepslate_coal_ore"],
+  raw_iron: ["iron_ore", "deepslate_iron_ore"],
+  raw_copper: ["copper_ore", "deepslate_copper_ore"],
+  raw_gold: ["gold_ore", "deepslate_gold_ore"],
+  gold_nugget: ["nether_gold_ore"],
   redstone: ["redstone_ore", "deepslate_redstone_ore"],
   diamond: ["diamond_ore", "deepslate_diamond_ore"],
   emerald: ["emerald_ore", "deepslate_emerald_ore"],
   lapis_lazuli: ["lapis_ore", "deepslate_lapis_ore"],
   quartz: ["nether_quartz_ore"],
+  cobblestone: ["stone", "cobblestone"],
+  cobbled_deepslate: ["deepslate", "cobbled_deepslate"],
+  glowstone_dust: ["glowstone"],
+  snowball: ["snow", "snow_block"],
   clay_ball: ["clay"],
   flint: ["gravel"],
   string: ["cobweb"],
@@ -124,7 +132,7 @@ function droppedItemName(entity: unknown, bot?: Bot): string | null {
 }
 
 /** diamond from diamond_ore, oak_log from oak_log, unknown name → keep (don't skip). */
-function dropMatchesRequested(dropName: string | null, requested: string | undefined): boolean {
+export function dropMatchesRequested(dropName: string | null, requested: string | undefined): boolean {
   if (!requested) return true;
   if (!dropName) return true;
   const f = requested.replace(/^minecraft:/, "").toLowerCase();
@@ -267,11 +275,11 @@ export async function collectDropsAfterDig(
   }
 }
 
-function directBlockMatcher(requested: string): (name: string) => boolean {
+export function directBlockMatcher(requested: string): (name: string) => boolean {
   const dropSources = DROP_SOURCE_BLOCKS[requested];
   if (dropSources) {
     const sourceSet = new Set(dropSources);
-    return (name) => sourceSet.has(name);
+    return (name) => name === requested || sourceSet.has(name);
   }
   if (requested === "cobblestone") return (name) => name === "stone" || name === "cobblestone";
   if (requested === "cobbled_deepslate") return (name) => name === "deepslate" || name === "cobbled_deepslate";
@@ -371,6 +379,24 @@ export async function runSmartCollectBlock(
   await runDirectWorldGather(instance, requested, target, token, report);
 }
 
+/**
+ * Palette-safe matcher for Mineflayer findBlock/findBlocks.
+ * Mineflayer's isBlockInSection evaluates matching() on palette blocks where
+ * block.position is null before scanning positioned world blocks.
+ */
+export function makeDirectGatherMatcher(
+  matcher: (name: string) => boolean,
+  skipped: ReadonlySet<string>
+): (block: { name?: string; position?: { x: number; y: number; z: number } | null } | null | undefined) => boolean {
+  return (block) => {
+    if (!block || !block.name || !matcher(block.name)) return false;
+    if (!block.position) return true;
+    return !skipped.has(
+      `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`
+    );
+  };
+}
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -390,10 +416,11 @@ async function runDirectWorldGather(
   report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
   let noProgress = 0;
   const skipped = new Set<string>();
+  const matchCandidate = makeDirectGatherMatcher(matcher, skipped);
 
   while (got < target && !token.cancelled) {
     let block = bot.findBlock({
-      matching: (b) => matcher(b.name) && !skipped.has(`${Math.floor(b.position.x)},${Math.floor(b.position.y)},${Math.floor(b.position.z)}`),
+      matching: matchCandidate,
       maxDistance: 32
     });
     if (!block) {
@@ -405,18 +432,14 @@ async function runDirectWorldGather(
         probe: (probeBot) =>
           Boolean(
             probeBot.findBlock({
-              matching: (candidate) =>
-                matcher(candidate.name) &&
-                !skipped.has(
-                  `${Math.floor(candidate.position.x)},${Math.floor(candidate.position.y)},${Math.floor(candidate.position.z)}`
-                ),
+              matching: matchCandidate,
               maxDistance: 20
             })
           )
       });
       if (!found) throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
       block = bot.findBlock({
-        matching: (b) => matcher(b.name) && !skipped.has(`${Math.floor(b.position.x)},${Math.floor(b.position.y)},${Math.floor(b.position.z)}`),
+        matching: matchCandidate,
         maxDistance: 32
       });
     }
