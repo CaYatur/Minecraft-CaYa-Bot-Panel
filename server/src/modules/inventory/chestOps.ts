@@ -47,6 +47,10 @@ interface ContainerWindow {
   deposit?: (itemType: number, metadata: number | null, count: number) => Promise<void>;
   withdraw?: (itemType: number, metadata: number | null, count: number) => Promise<void>;
   containerItems?: () => Array<{ name: string; count: number }>;
+  items?: () => Array<{ name: string; count: number }>;
+  slots?: Array<{ name?: string; count?: number } | null>;
+  inventoryStart?: number;
+  inventoryEnd?: number;
   close: () => void;
 }
 
@@ -58,6 +62,34 @@ function requireBot(instance: BotInstance): Bot {
 
 function countByName(bot: Bot, name: string): number {
   return bot.inventory.items().reduce((s, i) => s + (i.name === name ? i.count : 0), 0);
+}
+
+/**
+ * Counts an item in the active container window's player-inventory slots.
+ * Mineflayer updates open window slots during deposit/withdraw and only copies
+ * them back into bot.inventory on closeWindow().
+ */
+export function countPlayerItemsInWindow(bot: Bot, win: ContainerWindow, name: string): number {
+  if (typeof win.items === "function") {
+    return win.items().reduce((s, i) => s + (i.name === name ? i.count : 0), 0);
+  }
+  if (
+    Array.isArray(win.slots) &&
+    typeof win.inventoryStart === "number" &&
+    typeof win.inventoryEnd === "number"
+  ) {
+    let sum = 0;
+    const start = Math.max(0, win.inventoryStart);
+    const end = Math.min(win.slots.length, win.inventoryEnd);
+    for (let idx = start; idx < end; idx++) {
+      const slot = win.slots[idx];
+      if (slot && slot.name === name && typeof slot.count === "number") {
+        sum += slot.count;
+      }
+    }
+    return sum;
+  }
+  return countByName(bot, name);
 }
 
 /** Hedef sandığı çöz: koordinat verildiyse orada konteyner ara, yoksa en yakın. */
@@ -93,6 +125,41 @@ function emitChestMemory(instance: BotInstance, pos: Vec3, win: ContainerWindow)
   } catch {
     /* memory best-effort */
   }
+}
+
+/**
+ * Waits briefly after closing a container so the server's authoritative player
+ * inventory sync (window_items / set_slot on window 0) can reconcile any
+ * optimistic client-side clicks (e.g. partial or rejected deposits into a full chest).
+ */
+async function waitForPostCloseSync(bot: Bot, maxWaitMs = 200): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      if (quietTimer) clearTimeout(quietTimer);
+      try {
+        (bot.inventory as unknown as { removeListener?: (ev: string, fn: () => void) => void })
+          .removeListener?.("updateSlot", onSlot);
+      } catch {
+        /* */
+      }
+      resolve();
+    };
+    const onSlot = () => {
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(finish, 40);
+    };
+    const hardTimer = setTimeout(finish, maxWaitMs);
+    try {
+      (bot.inventory as unknown as { on?: (ev: string, fn: () => void) => void }).on?.("updateSlot", onSlot);
+    } catch {
+      /* */
+    }
+  });
 }
 
 async function openContainerSafe(bot: Bot, block: Block, token: TaskToken): Promise<ContainerWindow> {
@@ -148,6 +215,12 @@ export async function depositToChest(
     return result;
   }
 
+  const initialCounts = new Map<string, number>();
+  for (const name of plan.keys()) {
+    initialCounts.set(name, countByName(bot, name));
+  }
+  const targets = new Map<string, number>();
+
   const win = await openContainerSafe(bot, chest, token);
   let lastError = "";
   try {
@@ -157,8 +230,9 @@ export async function depositToChest(
       if (token.cancelled) break;
       const def = bot.registry.itemsByName[name];
       if (!def) continue;
-      const before = countByName(bot, name);
+      const before = countPlayerItemsInWindow(bot, win, name);
       const target = Math.min(wanted, before);
+      targets.set(name, target);
       // sandık kısmen dolabilir — stack stack dene ki sığan kadarı kesin girsin
       let movedThis = 0;
       while (movedThis < target) {
@@ -172,8 +246,8 @@ export async function depositToChest(
           lastError = e instanceof Error ? e.message : String(e);
           opFailed = true;
         }
-        // hata olsa bile kısmi transfer gerçekleşmiş olabilir — envanterden say
-        const now = countByName(bot, name);
+        // hata olsa bile kısmi transfer gerçekleşmiş olabilir — açık pencerenin oyuncu slotlarından say
+        const now = countPlayerItemsInWindow(bot, win, name);
         const delta = before - movedThis - now;
         if (delta > 0) movedThis += delta;
         if (opFailed) break;
@@ -182,13 +256,6 @@ export async function depositToChest(
           if (!lastError) lastError = "chest did not accept items (full?)";
           break;
         }
-      }
-      if (movedThis > 0) {
-        result.moved.push({ name, count: movedThis });
-        result.movedTotal += movedThis;
-      }
-      if (movedThis < target) {
-        result.left.push({ name, count: target - movedThis });
       }
       done += target;
       report({ done: Math.min(done, total), total, label: `deposit ${name} ${movedThis}/${target}` });
@@ -199,6 +266,28 @@ export async function depositToChest(
       win.close();
     } catch {
       /* */
+    }
+  }
+
+  // Wait briefly for the server's post-close inventory sync so rejected/partial
+  // clicks on full chests are reconciled against authoritative server state.
+  if (!token.cancelled) {
+    await waitForPostCloseSync(bot, 220);
+  }
+
+  for (const [name, target] of targets) {
+    const preCount = initialCounts.get(name) ?? 0;
+    const postCount = countByName(bot, name);
+    const movedThis = Math.max(0, Math.min(target, preCount - postCount));
+    if (movedThis > 0) {
+      result.moved.push({ name, count: movedThis });
+      result.movedTotal += movedThis;
+    }
+    if (movedThis < target) {
+      result.left.push({ name, count: target - movedThis });
+      if (movedThis === 0 && !lastError) {
+        lastError = "chest did not accept items (full?)";
+      }
     }
   }
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
@@ -239,6 +328,7 @@ export async function withdrawFromChest(
 
   const before = countByName(bot, item);
   const win = await openContainerSafe(bot, chest, token);
+  const beforeInWin = countPlayerItemsInWindow(bot, win, item);
   let lastError = "";
   try {
     const inChest = win.containerItems?.().filter((i) => i.name === item).reduce((s, i) => s + i.count, 0) ?? 0;
@@ -255,9 +345,9 @@ export async function withdrawFromChest(
         lastError = e instanceof Error ? e.message : String(e);
         opFailed = true;
       }
-      // hata sonrası bile kısmi çekim olabilir — envanterden doğrula
-      const now = countByName(bot, item);
-      const delta = now - before - got;
+      // hata sonrası bile kısmi çekim olabilir — açık pencerenin oyuncu slotlarından doğrula
+      const now = countPlayerItemsInWindow(bot, win, item);
+      const delta = now - beforeInWin - got;
       if (delta > 0) {
         got += delta;
         report({ done: got, total: target, label: `withdraw ${item} ${got}/${target}` });
@@ -277,6 +367,7 @@ export async function withdrawFromChest(
     }
   }
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  await waitForPostCloseSync(bot, 220);
 
   const got = countByName(bot, item) - before;
   if (got <= 0) {

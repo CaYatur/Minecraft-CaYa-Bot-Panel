@@ -79,8 +79,58 @@ function countItem(bot: Bot, name: string): number {
   return bot.inventory.items().reduce((sum, item) => sum + (item.name === name ? item.count : 0), 0);
 }
 
+function extractRawIngredientId(entry: unknown): { id: number; count: number } | null {
+  if (entry == null) return null;
+  if (typeof entry === "number" && Number.isFinite(entry) && entry >= 0) {
+    return { id: entry, count: 1 };
+  }
+  if (Array.isArray(entry)) {
+    for (const alt of entry) {
+      const parsed = extractRawIngredientId(alt);
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+  if (typeof entry === "object" && "id" in entry) {
+    const rec = entry as { id?: unknown; count?: unknown };
+    if (typeof rec.id === "number" && Number.isFinite(rec.id) && rec.id >= 0) {
+      const count = typeof rec.count === "number" && Number.isFinite(rec.count) && rec.count > 0 ? rec.count : 1;
+      return { id: rec.id, count };
+    }
+  }
+  return null;
+}
+
+export function recipeIngredients(recipe: RecipeLike): Map<number, number> {
+  const result = new Map<number, number>();
+  if (Array.isArray(recipe.delta) && recipe.delta.length > 0) {
+    for (const delta of recipe.delta) {
+      if (delta.count >= 0) continue;
+      result.set(delta.id, (result.get(delta.id) ?? 0) + Math.abs(delta.count));
+    }
+    if (result.size > 0) return result;
+  }
+  if (Array.isArray(recipe.inShape)) {
+    for (const row of recipe.inShape) {
+      if (!Array.isArray(row)) continue;
+      for (const cell of row) {
+        const parsed = extractRawIngredientId(cell);
+        if (parsed) result.set(parsed.id, (result.get(parsed.id) ?? 0) + parsed.count);
+      }
+    }
+    if (result.size > 0) return result;
+  }
+  if (Array.isArray(recipe.ingredients)) {
+    for (const item of recipe.ingredients) {
+      const parsed = extractRawIngredientId(item);
+      if (parsed) result.set(parsed.id, (result.get(parsed.id) ?? 0) + parsed.count);
+    }
+  }
+  return result;
+}
+
 function recipeCandidates(bot: Bot, itemId: number): RecipeLike[] {
-  const out: RecipeLike[] = [];
+  const processed: RecipeLike[] = [];
   const anyBot = bot as unknown as {
     recipesAll?: (id: number, metadata: number | null, table: unknown) => RecipeLike[];
   };
@@ -89,37 +139,39 @@ function recipeCandidates(bot: Bot, itemId: number): RecipeLike[] {
     for (const table of [null, true]) {
       try {
         const recipes = anyBot.recipesAll(itemId, null, table);
-        if (Array.isArray(recipes)) out.push(...recipes);
+        if (Array.isArray(recipes)) {
+          for (const recipe of recipes) {
+            if (recipe && recipeIngredients(recipe).size > 0) processed.push(recipe);
+          }
+        }
       } catch {
         // Mineflayer sürüm farkı
       }
     }
   }
 
+  if (processed.length > 0) {
+    return [...new Set(processed)];
+  }
+
+  const fallback: RecipeLike[] = [];
   const registry = bot.registry as unknown as {
     recipes?: Record<string | number, RecipeLike[] | RecipeLike>;
     recipesByResult?: Record<string | number, RecipeLike[] | RecipeLike>;
   };
   for (const source of [registry.recipes?.[itemId], registry.recipesByResult?.[itemId]]) {
-    if (Array.isArray(source)) out.push(...source);
-    else if (source && typeof source === "object") out.push(source);
+    const list = Array.isArray(source) ? source : source && typeof source === "object" ? [source] : [];
+    for (const recipe of list) {
+      if (recipe && recipeIngredients(recipe).size > 0) fallback.push(recipe);
+    }
   }
 
-  return [...new Set(out)];
+  return [...new Set(fallback)];
 }
 
 function recipeOutputCount(recipe: RecipeLike, itemId: number): number {
   const deltaCount = recipe.delta?.find((d) => d.id === itemId && d.count > 0)?.count;
   return Math.max(1, Number(deltaCount ?? recipe.result?.count ?? 1));
-}
-
-function recipeIngredients(recipe: RecipeLike): Map<number, number> {
-  const result = new Map<number, number>();
-  for (const delta of recipe.delta ?? []) {
-    if (delta.count >= 0) continue;
-    result.set(delta.id, (result.get(delta.id) ?? 0) + Math.abs(delta.count));
-  }
-  return result;
 }
 
 function woodFamily(name: string): string | null {
@@ -141,8 +193,8 @@ function woodFamily(name: string): string | null {
   return null;
 }
 
-function selectRecipe(bot: Bot, itemName: string, itemId: number): RecipeLike | null {
-  const recipes = recipeCandidates(bot, itemId);
+export function selectRecipe(bot: Bot, itemName: string, itemId: number): RecipeLike | null {
+  const recipes = recipeCandidates(bot, itemId).filter((r) => recipeIngredients(r).size > 0);
   if (!recipes.length) return null;
   const family = woodFamily(itemName);
 
@@ -150,11 +202,16 @@ function selectRecipe(bot: Bot, itemName: string, itemId: number): RecipeLike | 
     const score = (recipe: RecipeLike) => {
       let value = 0;
       const ingredients = recipeIngredients(recipe);
-      for (const id of ingredients.keys()) {
+      if (Array.isArray(recipe.delta) && recipe.delta.length > 0) value += 5;
+      if (!recipe.requiresTable) value += 2;
+      for (const [id, needed] of ingredients) {
         const name = bot.registry.items[id]?.name ?? "";
         if (family && name.startsWith(`${family}_`)) value += 30;
         if (family && woodFamily(name) && !name.startsWith(`${family}_`)) value -= 20;
-        value -= countItem(bot, name) > 0 ? 0 : 1;
+        const have = countItem(bot, name);
+        if (have >= needed) value += 10;
+        else if (have > 0) value += 2;
+        else value -= 5;
       }
       value -= ingredients.size;
       return value;
@@ -331,7 +388,8 @@ async function ensureItem(
     for (const [ingredientId, perOperation] of ingredients) {
       const ingredient = bot.registry.items[ingredientId]?.name;
       if (!ingredient) throw new Error(`${itemName}: tarif girdisi bilinmiyor (${ingredientId})`);
-      const ingredientTarget = countItem(bot, ingredient) + perOperation * operations;
+      const ingredientTarget = perOperation * operations;
+      if (countItem(bot, ingredient) >= ingredientTarget) continue;
       report({
         done: ctx.stepsDone,
         total: ctx.stepsDone + ingredients.size + 1,
