@@ -388,7 +388,7 @@ async function placeBlockAtOnce(
   if (existing && (existing.name === name || namesMatch(existing.name, name))) return "skipped";
 
   // while walking the pathfinder steers the look, so a block that takes its direction from it waits
-  if (opts?.softSettle && lookFacing(name, opts.props)) return "outofreach";
+  if (opts?.softSettle && lookFacing(name, opts.props) && (lookRefusals.get(bot) ?? 0) < MAX_LOOK_REFUSALS) return "outofreach";
 
   // wrong block in the cell → break it, then place the right one
   if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
@@ -506,6 +506,8 @@ async function placeBlockAtOnce(
     ref = findReference(bot, target, axis, prefer);
   }
   if (!ref) return "failed";
+  // needs a sneak-click, which would break the stride: placed when standing
+  if (opts?.skipPath && CLICKABLE.test(ref.block.name)) return "outofreach";
 
   const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
   const eyeY = bot.entity.position.y + eyeH;
@@ -522,20 +524,30 @@ async function placeBlockAtOnce(
   }
 
   ref = findReference(bot, target, axis, prefer) ?? ref;
+  // a sneaking player places against a chest or a door instead of opening it
+  const sneak = CLICKABLE.test(ref.block.name);
   try {
+    if (sneak) {
+      bot.setControlState("sneak", true);
+      await sleep(60);
+    }
     const okName = (n: string) => n === name || n === item.name || namesMatch(n, name) || namesMatch(n, item.name);
     // blocks that take their direction from the player: look that way while clicking
+    let refused = false;
     if (await placeFacing(bot, ref.block, ref.face, name, opts?.props, token)) {
       if (await waitForBlockMatch(bot, target, okName, 500)) {
+        lookRefusals.delete(bot);
         scaffolds.protectStructure(target.x, target.y, target.z);
         return "placed";
       }
       // refused (an anti-cheat may want the bot to look at the block): place it the plain way
+      refused = true;
     }
     await bot.lookAt(ref.block.position.offset(0.5, 0.5, 0.5), false);
     await boundedOp(genericPlace(bot, ref.block, ref.face, name, opts?.props), token, PLACE_TIMEOUT_MS, "placeBlock");
     const matched = await waitForBlockMatch(bot, target, okName, 500);
     if (matched) {
+      if (refused) lookRefusals.set(bot, (lookRefusals.get(bot) ?? 0) + 1);
       scaffolds.protectStructure(target.x, target.y, target.z);
       return "placed";
     }
@@ -543,8 +555,14 @@ async function placeBlockAtOnce(
   } catch (e) {
     if (token.cancelled) throw e instanceof Error ? e : new Error(token.reason ?? "cancelled");
     return "failed";
+  } finally {
+    if (sneak) bot.setControlState("sneak", false);
   }
 }
+
+/** Placements in a row this server took only when the bot looked at the block; reset by a reconnect. */
+const lookRefusals = new WeakMap<Bot, number>();
+const MAX_LOOK_REFUSALS = 2;
 
 /** These also turn up or down with the player's pitch, so look level. */
 const SIX_WAY = new Set(["observer", "dispenser", "dropper", "barrel"]);
@@ -569,6 +587,7 @@ async function placeFacing(
     }
   )._genericPlace;
   if (!facing || typeof place !== "function") return false;
+  if ((lookRefusals.get(bot) ?? 0) >= MAX_LOOK_REFUSALS) return false;
   try {
     const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
     const eye = bot.entity.position.offset(0, eyeH, 0);
@@ -909,6 +928,7 @@ function findReference(
     faces = [...prefer, ...faces.filter((f) => !listed(f))];
   }
   let clickable: { block: Block; face: Vec3 } | null = null;
+  let wantedClickable: { block: Block; face: Vec3 } | null = null;
   for (const [fx, fy, fz] of faces) {
     const rp = v3(target.x + fx, target.y + fy, target.z + fz);
     const b = bot.blockAt(rp);
@@ -917,13 +937,17 @@ function findReference(
     }
     if (b.boundingBox === "empty") continue;
     const face = v3(-fx, -fy, -fz);
-    if (!prefer && CLICKABLE.test(b.name)) {
-      clickable ??= { block: b, face };
+    const wanted = prefer?.some((p) => p[0] === fx && p[1] === fy && p[2] === fz) ?? false;
+    if (CLICKABLE.test(b.name)) {
+      if (wanted) wantedClickable ??= { block: b, face };
+      else clickable ??= { block: b, face };
       continue;
     }
+    // a neighbour that gives the wanted result beats one that does not, even if it has to be sneak-clicked
+    if (!wanted && wantedClickable) return wantedClickable;
     return { block: b, face };
   }
-  return clickable;
+  return wantedClickable ?? clickable;
 }
 
 async function ensureSupport(

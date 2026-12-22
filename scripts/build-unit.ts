@@ -3,6 +3,7 @@
  * These are the current skip, facing, scaffold, and schematic rules.
  */
 import * as path from "path";
+import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, shouldSkipBlock } from "../server/src/modules/build/blocks";
 import {
   facesLikeStairs,
@@ -19,7 +20,7 @@ import { attachOffset, cardinalOfYaw, lookFacing, preferredOffsets, wantedHalf, 
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
-import { itemNameForBlock } from "../server/src/modules/build/place";
+import { itemNameForBlock, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -39,7 +40,60 @@ function throws(fn: () => unknown): boolean {
   }
 }
 
-function main() {
+/** A world of named blocks and a bot that can only place; `strict` refuses clicks made while looking elsewhere. */
+function fakeBot(blocks: Record<string, string>, strict: boolean) {
+  const world = new Map(Object.entries(blocks));
+  const key = (p: { x: number; y: number; z: number }) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+  const log: Array<{ against: string; kept: boolean }> = [];
+  let sneaking = false;
+  const item = { name: "oak_stairs", count: 64 };
+  const put = (ref: { position: Vec3; name: string }, face: Vec3, kept: boolean) => {
+    log.push({ against: ref.name, kept });
+    if (!(kept && strict) && (sneaking || ref.name !== "chest")) world.set(key(ref.position.plus(face)), item.name);
+  };
+  const bot = {
+    entity: { position: new Vec3(0.5, 0, 0.5), eyeHeight: 1.62, yaw: 0 },
+    heldItem: item,
+    inventory: { items: () => [item] },
+    blockAt: (p: Vec3) => {
+      const name = world.get(key(p)) ?? "air";
+      return { name, position: p.floored(), boundingBox: name === "air" ? "empty" : "block" };
+    },
+    look: async () => {},
+    lookAt: async () => {},
+    clearControlStates: () => {},
+    setControlState: (control: string, on: boolean) => {
+      if (control === "sneak") sneaking = on;
+    },
+    _genericPlace: async (ref: never, face: Vec3, o: { forceLook?: unknown }) => put(ref, face, o.forceLook === "ignore"),
+    placeBlock: async (ref: never, face: Vec3) => put(ref, face, false)
+  };
+  return { bot, log, sneaks: () => sneaking, instance: { bot, status: "online", config: { movement: { scaffoldBlocks: [] } } } };
+}
+
+async function placing() {
+  const token = { cancelled: false } as never;
+  const scaffolds = { protectStructure: () => {}, record: () => {} } as never;
+  const floor = Object.fromEntries([-1, 0, 1, 2, 3].flatMap((x) => [0, 1, 2, 3].map((z) => [`${x},-1,${z}`, "stone"])));
+  const stairs = (instance: unknown, x: number, z: number, half: string) =>
+    placeBlockAt(instance as never, x, 0, z, "oak_stairs", token, scaffolds, { props: { facing: "east", half } });
+
+  const strict = fakeBot(floor, true);
+  const results = [];
+  for (const x of [-1, 1, 2, 3]) results.push(await stairs(strict.instance, x, 2, "bottom"));
+  assert("a server that refuses the kept look still gets its stairs", results.every((r) => r === "placed"), results.join());
+  assert("after two refusals the kept look is not tried again", strict.log.map((l) => (l.kept ? "k" : "p")).join("") === "kpkppp", JSON.stringify(strict.log));
+
+  const chest = fakeBot({ ...floor, "2,0,2": "chest" }, false);
+  assert("top stairs beside a chest are sneak-clicked against it", (await stairs(chest.instance, 1, 2, "top")) === "placed" && chest.log.length === 1 && chest.log[0]!.against === "chest", JSON.stringify(chest.log));
+  assert("the bot stands up again afterwards", !chest.sneaks());
+  const beside = fakeBot({ ...floor, "2,0,2": "chest" }, false);
+  assert("bottom stairs beside a chest use the floor", (await stairs(beside.instance, 1, 2, "bottom")) === "placed" && beside.log.every((l) => l.against === "stone"), JSON.stringify(beside.log));
+  const wall = fakeBot({ ...floor, "2,0,2": "bricks" }, false);
+  assert("top stairs beside a wall click the wall", (await stairs(wall.instance, 1, 2, "top")) === "placed" && wall.log[0]!.against === "bricks", JSON.stringify(wall.log));
+}
+
+async function main() {
   console.log("— build rules —\n");
 
   assert("air is not placed", shouldSkipBlock("air") === "not placeable");
@@ -118,8 +172,10 @@ function main() {
   assert("the best weapon ignores a banned sword", pickBestWeaponName(["diamond_sword", "iron_pickaxe", "dirt"], ["diamond_sword"]) === "iron_pickaxe");
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
+  await placing();
+
   console.log(failures ? `\nFAILED ${failures}` : "\nbuild rules passed");
   process.exit(failures ? 1 : 0);
 }
 
-main();
+void main();
