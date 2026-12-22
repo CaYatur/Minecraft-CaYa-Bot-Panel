@@ -235,6 +235,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   installParkourKick(instance);
   // caya-water-movement-stability-v1: akıntı, yüzey ve kıyıya çıkış stabilizasyonu.
   installWaterMovementAssist(bot);
+  installBridgeReturnLimit(bot);
   installDoorMovementAssist(bot);
 
   const cfg = moveCfg(instance);
@@ -359,6 +360,43 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
     /* */
   }
   return bot;
+}
+
+// ---- bridge return limit (issue #16) ----
+
+const bridgeLimited = new WeakSet<Bot>();
+const BRIDGE_RETURN_MS = 1_500;
+type ReturnPos = { clone(): unknown; limited?: boolean };
+
+/**
+ * After placing a bridge block pathfinder first walks back to the middle of the block it stands on.
+ * It keeps that spot when the route is dropped meanwhile, and then pushes toward it for good: no new
+ * goal gets the bot moving again. The way back is half a block, so give up on it after a moment.
+ */
+export function limitReturnPos(pos: ReturnPos, here: () => Vec3, now: () => number = Date.now): void {
+  if (pos.limited) return;
+  pos.limited = true;
+  const original = pos.clone.bind(pos) as () => Vec3;
+  pos.clone = () => {
+    const kept = original();
+    const until = now() + BRIDGE_RETURN_MS;
+    const plain = kept.clone.bind(kept);
+    // pathfinder measures to the middle of this block; "already there" makes it forget the spot
+    kept.clone = () => (now() < until ? plain() : here().offset(-0.5, 0, -0.5));
+    return kept;
+  };
+}
+
+function installBridgeReturnLimit(bot: Bot) {
+  if (bridgeLimited.has(bot)) return;
+  bridgeLimited.add(bot);
+  bot.on("path_update", (r: { path?: unknown[] }) => {
+    for (const node of (r.path ?? []) as Array<{ toPlace?: Array<{ returnPos?: ReturnPos }> }>) {
+      for (const place of node.toPlace ?? []) {
+        if (place.returnPos) limitReturnPos(place.returnPos, () => bot.entity.position);
+      }
+    }
+  });
 }
 
 // ---- ladder end guard (issue #34) ------------------------------------------------

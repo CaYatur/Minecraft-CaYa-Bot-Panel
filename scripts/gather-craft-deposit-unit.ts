@@ -9,6 +9,9 @@ import type { Bot } from "mineflayer";
 import {
   DROP_SOURCE_BLOCKS,
   directBlockMatcher,
+  dropLanded,
+  isNaturalGround,
+  stepIsSafe,
   isOpenBlock,
   isWithinWalk,
   dropMatchesRequested,
@@ -56,6 +59,34 @@ console.log("#46 collect_blocks palette matcher (null position)");
   assert("a block under the open cell is open", isOpenBlock({ position: { x: 1, y: -1, z: 0 } }, cell));
   assert("a buried block is not open", !isOpenBlock({ position: { x: 0, y: -1, z: 0 } }, cell));
   assert("a palette block is not open and does not throw", !isOpenBlock({ position: null }, cell));
+
+  assert("a stuck bot may dig dirt and stone", isNaturalGround("dirt") && isNaturalGround("stone"));
+  assert("but nothing somebody built", !["oak_planks", "stone_bricks", "cobblestone", "chest", "glass"].some(isNaturalGround));
+
+  {
+    // floor at y 9 (feet at 10); overrides per cell
+    const step = (over: Record<string, string>) => {
+      const at = (x: number, y: number, z: number) => over[`${x},${y},${z}`] ?? (y <= 9 ? "stone" : "air");
+      return {
+        solid: (x: number, y: number, z: number) => !["air", "lava"].includes(at(x, y, z)),
+        hurts: (x: number, y: number, z: number) => ["lava", "cactus"].includes(at(x, y, z))
+      };
+    };
+    const pit = (x: number, from: number, name = "air") =>
+      Object.fromEntries(Array.from({ length: 9 - from + 1 }, (_, i) => [-1, 0, 1].map((z) => [`${x},${from + i},${z}`, name])).flat());
+    const me = { x: 0.5, y: 10, z: 0.5 };
+    const drop = { x: 2.3, y: 10, z: 0.5 };
+    assert("flat ground to a drop is safe", stepIsSafe(step({}), me, drop));
+    assert("a hole one deep is safe", stepIsSafe(step(pit(2, 9)), me, { ...drop, y: 9 }));
+    assert("a gap before the drop is not", !stepIsSafe(step(pit(1, 0)), me, drop));
+    assert("a cliff right behind the drop is not", !stepIsSafe(step(pit(3, 0)), me, { ...drop, x: 2.7 }));
+    assert("lava on the way is not", !stepIsSafe(step(pit(1, 9, "lava")), me, drop));
+    assert("lava under a hole is not", !stepIsSafe(step({ ...pit(2, 9), "2,8,0": "lava" }), me, { ...drop, y: 9 }));
+    assert("lava buried under the floor does not matter", stepIsSafe(step({ "1,8,0": "lava" }), me, drop));
+    assert("a cactus beside the way is not", !stepIsSafe(step({ "1,10,0": "cactus" }), me, drop));
+    assert("a drop on the floor has landed", dropLanded(step({}), drop));
+    assert("a drop falling down a cliff has not", !dropLanded(step(pit(2, 0)), { ...drop, y: 9.6 }));
+  }
 
   // ground at y 60 and below, a cave at y 40, an oak log at y 70 above x 5
   const land = (x: number, y: number, _z: number) =>

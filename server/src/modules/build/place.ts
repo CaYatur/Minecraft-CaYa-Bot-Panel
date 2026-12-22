@@ -19,6 +19,7 @@ import {
 import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
+import { findStand, isShutIn, towerToward, towerWorld, type Cell } from "./tower";
 import { v3 } from "./vec3util";
 
 const FACES: [number, number, number][] = [
@@ -206,6 +207,14 @@ export async function digCancelable(bot: Bot, block: Block, token: TaskToken): P
  * onTick lets the caller place blocks that come into reach en route.
  * Cancel aborts immediately (does not wait for long onTick/dig).
  */
+/** Structure being built per bot: its finished blocks are no way through for the pathfinder. */
+const structures = new WeakMap<Bot, ScaffoldTracker>();
+
+export function guardStructure(bot: Bot, scaffolds: ScaffoldTracker | null) {
+  if (scaffolds) structures.set(bot, scaffolds);
+  else structures.delete(bot);
+}
+
 export async function pathNear(
   instance: BotInstance,
   x: number,
@@ -222,6 +231,14 @@ export async function pathNear(
 ) {
   const bot = ensureMovement(instance, opts?.movement);
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  const structure = structures.get(bot);
+  let digOut = false;
+  if (structure) {
+    const movements = (bot.pathfinder as unknown as { movements?: { exclusionAreasBreak: Array<(b: Block) => number> } }).movements;
+    movements?.exclusionAreasBreak.push((b) =>
+      !digOut && b?.position && structure.plannedName(b.position.x, b.position.y, b.position.z) === b.name ? 100 : 0
+    );
+  }
   if (dist3(bot, x, y, z) <= range + 0.5) return;
 
   const goal = new goals.GoalNear(x, y, z, range);
@@ -243,6 +260,15 @@ export async function pathNear(
         if (r.path) r.path.length = 0;
         budget++;
         setSearchBudget(bot, budget);
+        setImmediate(() => {
+          if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
+        });
+        return;
+      }
+      // walled in by its own building: only then may it break through (repaired afterwards)
+      if (structure && !digOut && bot.entity && isShutIn(towerWorld(instance, structure), bot.entity.position.floored())) {
+        digOut = true;
+        if (r.path) r.path.length = 0;
         setImmediate(() => {
           if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
         });
@@ -290,10 +316,21 @@ export async function pathNear(
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 }
 
+/**
+ * Distance for reaching a block. Players reach from the eyes, so for a block overhead that is what
+ * counts; measured from the feet the bot thought it was 1.6 blocks too low.
+ */
+export function placeDist(bot: Bot, x: number, y: number, z: number): number {
+  const p = bot.entity.position;
+  const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
+  const dy = Math.min(Math.abs(y - p.y), Math.abs(y - p.y - eyeH));
+  return Math.hypot(x - p.x, dy, z - p.z);
+}
+
 export function distToBlock(instance: BotInstance, x: number, y: number, z: number): number {
   const bot = instance.bot;
   if (!bot?.entity) return 999;
-  return dist3(bot, x + 0.5, y + 0.5, z + 0.5);
+  return placeDist(bot, x + 0.5, y + 0.5, z + 0.5);
 }
 
 /** Schematic block name → inventory item name(s) (liquids / special cases) */
@@ -371,14 +408,17 @@ async function placeBlockAtOnce(
   const soft = Boolean(opts?.softSettle || opts?.skipPath);
 
   // --- 1) out of reach: walk FIRST, never force-place from far ---
-  let d = dist3(bot, tx, ty, tz);
+  let d = placeDist(bot, tx, ty, tz);
   if (d > PLACE_REACH) {
     if (opts?.skipPath) return "outofreach";
-    await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, {
-      clearGoal: true,
-      timeoutMs: 12_000
-    });
-    d = dist3(bot, tx, ty, tz);
+    const stand = standFor(instance, target, scaffolds);
+    if (stand !== "none") {
+      await walkToward(instance, target, stand, PATH_RANGE, token, { clearGoal: true, timeoutMs: 12_000 });
+      d = placeDist(bot, tx, ty, tz);
+    }
+    if (d > PLACE_REACH + 1.2 && (await towerNear(instance, target, token, scaffolds))) {
+      d = placeDist(bot, tx, ty, tz);
+    }
     if (d > PLACE_REACH + 1.2) return "outofreach";
   }
 
@@ -392,7 +432,7 @@ async function placeBlockAtOnce(
 
   // wrong block in the cell → break it, then place the right one
   if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
-    if (opts?.skipPath && dist3(bot, tx, ty, tz) > PLACE_REACH) {
+    if (opts?.skipPath && placeDist(bot, tx, ty, tz) > PLACE_REACH) {
       return "outofreach";
     }
     const wrongName = existing.name;
@@ -409,7 +449,7 @@ async function placeBlockAtOnce(
   const item = bot.inventory.items().find((i) => itemNames.includes(i.name));
   if (!item) return "noitem";
 
-  d = dist3(bot, tx, ty, tz);
+  d = placeDist(bot, tx, ty, tz);
   if (opts?.skipPath && d > PLACE_REACH) return "outofreach";
 
   // --- standing inside / on top of the target cell: step aside; tower-jump only for pillars ---
@@ -424,12 +464,12 @@ async function placeBlockAtOnce(
       }
       return "failed";
     }
-    d = dist3(bot, tx, ty, tz);
+    d = placeDist(bot, tx, ty, tz);
   } else if (occ === "under") {
     if (opts?.skipPath) return "outofreach";
     const moved = await stepAside(instance, token, target);
     if (moved) {
-      d = dist3(bot, tx, ty, tz);
+      d = placeDist(bot, tx, ty, tz);
     } else {
       const jumped = await jumpPlaceOnBelow(instance, target, item, name, scaffolds, token);
       if (jumped) return "placed";
@@ -483,10 +523,10 @@ async function placeBlockAtOnce(
   }
 
   // still out of reach (partial path) → approach once more
-  d = dist3(bot, tx, ty, tz);
+  d = placeDist(bot, tx, ty, tz);
   if (!opts?.skipPath && d > PLACE_REACH) {
     await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, { timeoutMs: 10_000 });
-    d = dist3(bot, tx, ty, tz);
+    d = placeDist(bot, tx, ty, tz);
     if (d > PLACE_REACH + 0.8) return "outofreach";
     await settleForPlacement(bot);
   }
@@ -691,11 +731,17 @@ export async function stepAside(
     return db - da;
   });
 
-  for (const [dx, dz] of dirs) {
+  // same height first, then one step down
+  for (const [dx, dz, down] of [0, 1].flatMap((d) => dirs.map(([x, z]) => [x, z, d] as const))) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const nx = fx + dx;
     const nz = fz + dz;
-    const ground = bot.blockAt(v3(nx, fy - 1, nz));
+    if (down) {
+      const step = bot.blockAt(v3(nx, fy - 1, nz));
+      const floor = bot.blockAt(v3(nx, fy - 2, nz));
+      if (!step || !isReplaceableBlock(step.name) || isLiquid(step.name) || !floor || floor.boundingBox !== "block") continue;
+    }
+    const ground = bot.blockAt(v3(nx, fy - 1 - down, nz));
     const atFeet = bot.blockAt(v3(nx, fy, nz));
     const atHead = bot.blockAt(v3(nx, fy + 1, nz));
     if (!ground || isReplaceableBlock(ground.name)) continue;
@@ -703,7 +749,7 @@ export async function stepAside(
     if (atHead && !isReplaceableBlock(atHead.name)) continue;
 
     try {
-      await pathNear(instance, nx + 0.5, fy, nz + 0.5, 0.35, token, { timeoutMs: 2500, clearGoal: true });
+      await pathNear(instance, nx + 0.5, fy - down, nz + 0.5, 0.35, token, { timeoutMs: 2500, clearGoal: true });
     } catch {
       /* */
     }
@@ -876,7 +922,7 @@ export async function clearBlockAt(
   const tx = target.x + 0.5;
   const ty = target.y + 0.5;
   const tz = target.z + 0.5;
-  if (dist3(bot, tx, ty, tz) > PLACE_REACH) {
+  if (placeDist(bot, tx, ty, tz) > PLACE_REACH) {
     if (opts?.skipPath) return false;
     await pathNear(instance, tx, target.y, tz, PATH_RANGE, token);
   }
@@ -988,6 +1034,137 @@ async function ensureSupport(
   }
 }
 
+/**
+ * Where to stand for a block above the bot's head: walking just "near" it ends below it, a little
+ * out of reach. "none" means no walk helps and it needs a tower; lower blocks are always "unknown".
+ */
+export function standFor(instance: BotInstance, target: Cell, scaffolds: ScaffoldTracker): Cell | "none" | "unknown" {
+  const bot = instance.bot;
+  if (!bot?.entity || !bot.entity.onGround) return "unknown";
+  const from = bot.entity.position.offset(0, 0.2, 0).floored();
+  if (target.y - from.y < 3) return "unknown";
+  return findStand(towerWorld(instance, scaffolds), target, from);
+}
+
+/** Walk to the standing place found by standFor, or just near the block when there is none known. */
+export async function walkToward(
+  instance: BotInstance,
+  target: Cell,
+  stand: Cell | "unknown",
+  range: number,
+  token: TaskToken,
+  opts: { clearGoal?: boolean; timeoutMs?: number; onTick?: () => void | Promise<void>; movement?: EnsureMovementOpts }
+): Promise<void> {
+  if (stand === "unknown") await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, range, token, opts);
+  else await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+}
+
+/** Get within reach of a temporary block: on foot, then with a tower, last by any way there is. */
+export async function reachForCleanup(
+  instance: BotInstance,
+  target: Cell,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker,
+  attempt: number
+): Promise<void> {
+  const stand = standFor(instance, target, scaffolds);
+  if (attempt < 3 && stand !== "none") {
+    await walkToward(instance, target, stand, 2.6, token, { clearGoal: true, timeoutMs: 9_000, movement: { allowPlace: false } });
+    return;
+  }
+  if (attempt < 3 && (await towerNear(instance, v3(target.x, target.y, target.z), token, scaffolds))) return;
+  await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, 2.8, token, { clearGoal: true, timeoutMs: 9_000 });
+}
+
+/** The schematic wants this door, gate or trapdoor closed and it stands open. */
+export function leftOpen(
+  wanted: { name: string; props?: Record<string, string | number | boolean> },
+  now: { name: string; open: unknown } | null
+): boolean {
+  if (!/_(door|fence_gate|trapdoor)$/.test(wanted.name) || wanted.name.startsWith("iron_")) return false;
+  if (wanted.props?.half === "upper" && wanted.name.endsWith("_door")) return false;
+  if (String(wanted.props?.open ?? "false") !== "false") return false;
+  return Boolean(now) && namesMatch(now!.name, wanted.name) && String(now!.open) === "true";
+}
+
+/** The bot walks through the doors and gates it builds; close the ones it left open. */
+export async function closeOpened(
+  instance: BotInstance,
+  jobs: ReadonlyArray<{ wx: number; wy: number; wz: number; name: string; props?: Record<string, string | number | boolean> }>,
+  token: TaskToken
+): Promise<void> {
+  for (let pass = 0; pass < 2; pass++) {
+    let open = 0;
+    for (const job of jobs) {
+      const bot = instance.bot;
+      if (token.cancelled || !bot?.entity) return;
+      const pos = v3(job.wx, job.wy, job.wz);
+      const state = () => {
+        const b = bot.blockAt(pos);
+        return b ? { name: b.name, open: (b.getProperties() as { open?: unknown }).open } : null;
+      };
+      if (!/_(door|fence_gate|trapdoor)$/.test(job.name) || !leftOpen(job, state())) continue;
+      open++;
+      try {
+        if (placeDist(bot, job.wx + 0.5, job.wy + 0.5, job.wz + 0.5) > 4) {
+          await pathNear(instance, job.wx + 0.5, job.wy, job.wz + 0.5, 2.5, token, {
+            clearGoal: true,
+            timeoutMs: 8_000,
+            // temporary blocks are already cleaned up: leave no new ones
+            movement: { allowPlace: false, canDig: false }
+          });
+        }
+        if (occupancyRelation(bot, pos) !== "none") await stepAside(instance, token, pos);
+        const block = bot.blockAt(pos);
+        if (!block || !leftOpen(job, state())) continue;
+        await boundedOp(bot.activateBlock(block), token, PLACE_TIMEOUT_MS, "close door");
+        await sleep(200);
+      } catch (e) {
+        if (token.cancelled) throw e;
+      }
+    }
+    if (!open) return;
+  }
+}
+
+/** The last step into a cell next to the bot; the walk ends just short of it. */
+async function stepInto(bot: Bot, x: number, y: number, z: number, token: TaskToken): Promise<void> {
+  const until = Date.now() + 1_000;
+  try {
+    bot.setControlState("sprint", false);
+    while (!token.cancelled && Date.now() < until) {
+      const p = bot.entity.position;
+      const flat = Math.hypot(x - p.x, z - p.z);
+      if (flat < 0.2 || flat > 1.7 || Math.abs(p.y - y) > 0.6) break;
+      await bot.lookAt(v3(x, p.y + 1.62, z), true);
+      bot.setControlState("forward", true);
+      await sleep(30);
+    }
+  } finally {
+    bot.setControlState("forward", false);
+  }
+  await sleep(120);
+}
+
+async function towerNear(
+  instance: BotInstance,
+  target: Vec3,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker
+): Promise<boolean> {
+  return towerToward(
+    instance,
+    target,
+    token,
+    scaffolds,
+    async (x, y, z) => {
+      await pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000 });
+      await stepInto(instance.bot!, x, y, z, token);
+    },
+    (footY) => climbWithScaffold(instance, footY, token, scaffolds)
+  );
+}
+
 /** Tower up on scaffold blocks until feet reach targetFootY (temporary blocks tracked). */
 export async function climbWithScaffold(
   instance: BotInstance,
@@ -1012,14 +1189,16 @@ export async function climbWithScaffold(
       if (bot.heldItem?.name !== item.name) await equipSafe(bot, item, token);
       const below = bot.blockAt(v3(fx, fy - 1, fz));
       if (below && below.name !== "air") {
+        await bot.look(bot.entity.yaw, -1.5, true);
         bot.setControlState("jump", true);
-        await sleep(120);
+        // the block goes in once the feet are clear of its cell
+        for (let i = 0; i < 25 && bot.entity.position.y < fy + 1.02; i++) await sleep(20);
         try {
           await placeSafe(bot, below, v3(0, 1, 0), token);
-          scaffolds.record(fx, fy, fz, scaffoldName);
         } catch {
-          /* */
+          /* it may be there all the same */
         }
+        if (bot.blockAt(v3(fx, fy, fz))?.name === scaffoldName) scaffolds.record(fx, fy, fz, scaffoldName);
         bot.setControlState("jump", false);
         await sleep(140);
       } else {
