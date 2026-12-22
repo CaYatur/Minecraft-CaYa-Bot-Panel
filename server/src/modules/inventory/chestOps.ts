@@ -5,6 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { boundedOp } from "../build/place";
 import { runGoto } from "../movement";
+import { ensureStorageContainer } from "./autoStorage";
 
 /**
  * Issue #5 — güvenilir sandık transferi. Eski deposit "best-effort" idi: window
@@ -179,11 +180,6 @@ export async function depositToChest(
 ): Promise<DepositResult> {
   const bot = requireBot(instance);
   report({ done: 0, total: 1, label: "locating chest" });
-  const chest = resolveContainerBlock(instance, spec);
-  const cPos = chest.position;
-
-  await runGoto(instance, cPos.x, cPos.y, cPos.z, 2, token, report);
-  if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
   const keep = instance.config.inventory.keepItems;
   const filter = (spec.filter ?? "").trim().toLowerCase();
@@ -191,17 +187,41 @@ export async function depositToChest(
   const keepCounts = spec.keepCounts ?? {};
 
   /** item adı → yatırılacak toplam adet planı */
-  const plan = new Map<string, number>();
-  for (const it of bot.inventory.items()) {
-    if (keep.includes(it.name)) continue;
-    if (only && !only.has(it.name)) continue;
-    if (!only && filter && !it.name.includes(filter)) continue;
-    plan.set(it.name, (plan.get(it.name) ?? 0) + it.count);
+  const makePlan = () => {
+    const plan = new Map<string, number>();
+    for (const it of bot.inventory.items()) {
+      if (keep.includes(it.name)) continue;
+      if (only && !only.has(it.name)) continue;
+      if (!only && filter && !it.name.includes(filter)) continue;
+      plan.set(it.name, (plan.get(it.name) ?? 0) + it.count);
+    }
+    for (const [name, hold] of Object.entries(keepCounts)) {
+      if (plan.has(name)) plan.set(name, Math.max(0, plan.get(name)! - Math.max(0, hold)));
+    }
+    for (const [name, n] of [...plan.entries()]) if (n <= 0) plan.delete(name);
+    return plan;
+  };
+
+  let chest: Block;
+  try {
+    chest = resolveContainerBlock(instance, spec);
+  } catch (e) {
+    // no chest in range: use a remembered one or put one down (issue #19)
+    const fixedSpot = spec.x != null && spec.y != null && spec.z != null;
+    const own = fixedSpot || makePlan().size === 0 ? null : await ensureStorageContainer(instance, bot, token, report);
+    if (!own) {
+      if (fixedSpot || instance.config.inventory.autoPlaceChest === false) throw e;
+      throw new Error(`${e instanceof Error ? e.message : String(e)} Give the bot a chest or 3 logs and it will place one.`);
+    }
+    chest = own;
   }
-  for (const [name, hold] of Object.entries(keepCounts)) {
-    if (plan.has(name)) plan.set(name, Math.max(0, plan.get(name)! - Math.max(0, hold)));
-  }
-  for (const [name, n] of [...plan.entries()]) if (n <= 0) plan.delete(name);
+  const cPos = chest.position;
+
+  await runGoto(instance, cPos.x, cPos.y, cPos.z, 2, token, report);
+  if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+
+  // after the chest is settled: crafting one used some of the wood
+  const plan = makePlan();
 
   const result: DepositResult = {
     chest: { x: cPos.x, y: cPos.y, z: cPos.z },

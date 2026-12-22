@@ -8,18 +8,15 @@ import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, typ
 import { cutPathAtDrop } from "../movement/trail";
 import {
   dist3,
-  facesLikeStairs,
-  facesTowardPlayer,
   isGravityBlock,
   isLiquid,
   isReplaceableBlock,
   isUnbreakable,
   namesMatch,
-  oppositeFacing,
   sleep,
-  waitForBlockMatch,
-  yawForFacing
+  waitForBlockMatch
 } from "./maneuver";
+import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
 import { v3 } from "./vec3util";
@@ -390,6 +387,9 @@ async function placeBlockAtOnce(
   let existing = bot.blockAt(target);
   if (existing && (existing.name === name || namesMatch(existing.name, name))) return "skipped";
 
+  // while walking the pathfinder steers the look, so a block that takes its direction from it waits
+  if (opts?.softSettle && lookFacing(name, opts.props)) return "outofreach";
+
   // wrong block in the cell → break it, then place the right one
   if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
     if (opts?.skipPath && dist3(bot, tx, ty, tz) > PLACE_REACH) {
@@ -498,11 +498,12 @@ async function placeBlockAtOnce(
   }
 
   const axis = typeof opts?.props?.axis === "string" ? (opts.props.axis as string) : null;
-  let ref = findReference(bot, target, axis);
+  const prefer = preferredOffsets(name, opts?.props);
+  let ref = findReference(bot, target, axis, prefer);
   if (!ref) {
     if (opts?.skipPath) return "outofreach";
     await ensureSupport(instance, target, token, scaffolds);
-    ref = findReference(bot, target, axis);
+    ref = findReference(bot, target, axis, prefer);
   }
   if (!ref) return "failed";
 
@@ -520,13 +521,19 @@ async function placeBlockAtOnce(
     return "failed";
   }
 
-  ref = findReference(bot, target, axis) ?? ref;
+  ref = findReference(bot, target, axis, prefer) ?? ref;
   try {
-    // --- best-effort orientation: face the right way before clicking ---
-    await orientForPlacement(bot, name, opts?.props);
-    await bot.lookAt(ref.block.position.offset(0.5, 0.5, 0.5), false);
-    await boundedOp(genericPlace(bot, ref.block, ref.face, opts?.props), token, PLACE_TIMEOUT_MS, "placeBlock");
     const okName = (n: string) => n === name || n === item.name || namesMatch(n, name) || namesMatch(n, item.name);
+    // blocks that take their direction from the player: look that way while clicking
+    if (await placeFacing(bot, ref.block, ref.face, name, opts?.props, token)) {
+      if (await waitForBlockMatch(bot, target, okName, 500)) {
+        scaffolds.protectStructure(target.x, target.y, target.z);
+        return "placed";
+      }
+      // refused (an anti-cheat may want the bot to look at the block): place it the plain way
+    }
+    await bot.lookAt(ref.block.position.offset(0.5, 0.5, 0.5), false);
+    await boundedOp(genericPlace(bot, ref.block, ref.face, name, opts?.props), token, PLACE_TIMEOUT_MS, "placeBlock");
     const matched = await waitForBlockMatch(bot, target, okName, 500);
     if (matched) {
       scaffolds.protectStructure(target.x, target.y, target.z);
@@ -539,23 +546,52 @@ async function placeBlockAtOnce(
   }
 }
 
-/** Face the proper direction so directional blocks come out right (stairs/furnace/…). */
-async function orientForPlacement(
+/** These also turn up or down with the player's pitch, so look level. */
+const SIX_WAY = new Set(["observer", "dispenser", "dropper", "barrel"]);
+
+/**
+ * Place a block whose `facing` comes from where the player looks (stairs, chests, doors, …).
+ * Looking at the block afterwards would turn it again, so the click goes out with the look kept.
+ * Returns false when the block has no such facing and nothing was done.
+ */
+async function placeFacing(
   bot: Bot,
+  refBlock: Block,
+  face: Vec3,
   name: string,
-  props?: Record<string, string | number | boolean>
-): Promise<void> {
-  const facing = typeof props?.facing === "string" ? (props.facing as string) : null;
-  if (!facing) return;
-  let yaw: number | null = null;
-  if (facesLikeStairs(name)) yaw = yawForFacing(facing);
-  else if (facesTowardPlayer(name)) yaw = yawForFacing(oppositeFacing(facing));
-  if (yaw == null) return;
+  props: BlockProps | undefined,
+  token: TaskToken
+): Promise<boolean> {
+  const facing = lookFacing(name, props, [-face.x, -face.y, -face.z]);
+  const place = (
+    bot as unknown as {
+      _genericPlace?: (block: Block, face: Vec3, options: Record<string, unknown>) => Promise<unknown>;
+    }
+  )._genericPlace;
+  if (!facing || typeof place !== "function") return false;
   try {
-    await bot.look(yaw, 0, true);
-    await sleep(30);
-  } catch {
-    /* orientation is best-effort */
+    const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
+    const eye = bot.entity.position.offset(0, eyeH, 0);
+    const point = refBlock.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+    const d = point.minus(eye);
+    const level = SIX_WAY.has(name);
+    const pitch = level ? 0 : Math.atan2(d.y, Math.hypot(d.x, d.z));
+    const wanted = yawOfCardinal(facing);
+    const natural = Math.atan2(-d.x, -d.z);
+    const off = Math.abs(Math.atan2(Math.sin(natural - wanted), Math.cos(natural - wanted)));
+    // already looking roughly that way at the block: keep the honest look
+    await bot.look(off < 0.7 && !level ? natural : wanted, pitch, true);
+    await sleep(110); // the look goes out with the next movement tick
+    await boundedOp(
+      place(refBlock, face, { half: wantedHalf(name, props) ?? undefined, forceLook: "ignore", swingArm: "right" }),
+      token,
+      PLACE_TIMEOUT_MS,
+      "placeBlock"
+    );
+    return true;
+  } catch (e) {
+    if (token.cancelled) throw e;
+    return false;
   }
 }
 
@@ -567,9 +603,10 @@ async function genericPlace(
   bot: Bot,
   refBlock: Block,
   face: Vec3,
-  props?: Record<string, string | number | boolean>
+  name: string,
+  props?: BlockProps
 ): Promise<void> {
-  const wantTop = props?.type === "top" || props?.half === "top";
+  const wantTop = wantedHalf(name, props) === "top";
   const anyBot = bot as unknown as {
     _genericPlace?: (block: Block, face: Vec3, options?: { half?: "top" | "bottom" }) => Promise<void>;
   };
@@ -844,11 +881,21 @@ export async function clearBlockAt(
   }
 }
 
+/** Blocks that open or switch when clicked instead of taking the new block. */
+const CLICKABLE =
+  /(chest|barrel|shulker_box|crafting_table|furnace|smoker|_door|_trapdoor|_fence_gate|_button|lever|_bed|_table|loom|stonecutter|grindstone|anvil|hopper|dispenser|dropper|crafter|beacon|lectern|bell|repeater|comparator|note_block|jukebox|composter|_sign|cake|flower_pot|enchanting_table|brewing_stand|respawn_anchor)$/;
+
 /**
  * Find a solid neighbor to click against. When `axis` is given (logs/pillars),
- * prefer faces along that axis so the placed block gets the right orientation.
+ * prefer faces along that axis so the placed block gets the right orientation;
+ * `prefer` lists the neighbours the schematic state asks for (see attach.ts).
  */
-function findReference(bot: Bot, target: Vec3, axis: string | null): { block: Block; face: Vec3 } | null {
+function findReference(
+  bot: Bot,
+  target: Vec3,
+  axis: string | null,
+  prefer: Offset[] | null = null
+): { block: Block; face: Vec3 } | null {
   let faces = FACES;
   if (axis === "x") {
     faces = [[1, 0, 0], [-1, 0, 0], ...FACES.filter(([fx]) => fx === 0)] as [number, number, number][];
@@ -857,6 +904,11 @@ function findReference(bot: Bot, target: Vec3, axis: string | null): { block: Bl
   } else if (axis === "y") {
     faces = [[0, -1, 0], [0, 1, 0], ...FACES.filter(([, fy]) => fy === 0)] as [number, number, number][];
   }
+  if (prefer) {
+    const listed = (f: Offset) => prefer.some((p) => p[0] === f[0] && p[1] === f[1] && p[2] === f[2]);
+    faces = [...prefer, ...faces.filter((f) => !listed(f))];
+  }
+  let clickable: { block: Block; face: Vec3 } | null = null;
   for (const [fx, fy, fz] of faces) {
     const rp = v3(target.x + fx, target.y + fy, target.z + fz);
     const b = bot.blockAt(rp);
@@ -865,9 +917,13 @@ function findReference(bot: Bot, target: Vec3, axis: string | null): { block: Bl
     }
     if (b.boundingBox === "empty") continue;
     const face = v3(-fx, -fy, -fz);
+    if (!prefer && CLICKABLE.test(b.name)) {
+      clickable ??= { block: b, face };
+      continue;
+    }
     return { block: b, face };
   }
-  return null;
+  return clickable;
 }
 
 async function ensureSupport(

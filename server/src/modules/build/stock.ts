@@ -48,6 +48,8 @@ interface OpenContainer {
   items?: () => ContainerItem[];
   withdraw(type: number, metadata: number | null, count: number): Promise<void>;
   deposit?(type: number, metadata: number | null, count: number): Promise<void>;
+  /** free player slots as this window shows them; bot.inventory only catches up on close */
+  emptySlotCount?(): number;
   close(): void;
 }
 
@@ -310,6 +312,12 @@ export function inventorySpaceFor(bot: Bot, itemName: string): number {
   return empty * stackSize + partial;
 }
 
+export interface StorageWant {
+  /** any of these item names will do */
+  names: string[];
+  count: number;
+}
+
 /**
  * Withdraw up to `count` of any of `itemNames` from indexed containers,
  * walking to each and updating the ledger live.
@@ -322,21 +330,39 @@ export async function fetchFromStorage(
   token: TaskToken,
   onActivity: (label: string) => void = () => {}
 ): Promise<number> {
+  return fetchManyFromStorage(instance, index, [{ names: itemNames, count }], token, onActivity);
+}
+
+/**
+ * Withdraw several materials in one round: every container is opened once and gives
+ * everything on the list it holds. Returns how many items were gained in total.
+ */
+export async function fetchManyFromStorage(
+  instance: BotInstance,
+  index: ChestStockIndex,
+  wants: StorageWant[],
+  token: TaskToken,
+  onActivity: (label: string) => void = () => {}
+): Promise<number> {
   const bot = requireBot(instance);
-  const names = new Set(itemNames.map((n) => n.replace(/^minecraft:/, "")));
-  const wanted = Math.max(0, Math.floor(count));
-  if (!wanted || !names.size) return 0;
+  const list = wants
+    .map((w) => ({ names: new Set(w.names.map((n) => n.replace(/^minecraft:/, ""))), count: Math.max(0, Math.floor(w.count)) }))
+    .filter((w) => w.count > 0 && w.names.size > 0)
+    .map((w) => ({ ...w, before: invCount(bot, w.names) }));
+  if (!list.length) return 0;
   const dimension = instance.runtime.dimension;
-  const before = invCount(bot, names);
+  const stillNeeded = (w: (typeof list)[number]) => w.count - (invCount(bot, w.names) - w.before);
 
   let guard = 0;
-  while (invCount(bot, names) - before < wanted && guard++ < 12) {
+  while (guard++ < 12) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    const targets = index.containersWith(names, bot.entity.position);
-    const target = targets[0];
+    const open = list.filter((w) => stillNeeded(w) > 0);
+    if (!open.length) break;
+    const allNames = open.flatMap((w) => [...w.names]);
+    const target = index.containersWith(allNames, bot.entity.position)[0];
     if (!target) break;
 
-    const space = Math.max(...[...names].map((n) => inventorySpaceFor(bot, n)));
+    const space = Math.max(...allNames.map((n) => inventorySpaceFor(bot, n)));
     if (space <= 0) {
       onActivity("Inventory full — cannot withdraw from storage");
       break;
@@ -361,18 +387,20 @@ export async function fetchFromStorage(
         // fresh snapshot first — ledger may be stale
         const live = containerItems(container);
         recordSnapshot(instance, index, target, block.name, live);
-        let need = wanted - (invCount(bot, names) - before);
-        for (const it of live) {
-          if (need <= 0) break;
-          const n = it.name.replace(/^minecraft:/, "");
-          if (!names.has(n)) continue;
-          const amount = Math.min(need, it.count, inventorySpaceFor(bot, n));
-          if (amount <= 0) continue;
-          await boundedOp(container.withdraw(it.type, it.metadata ?? null, amount), token, 8_000, "withdraw");
-          index.applyWithdraw(target.x, target.y, target.z, dimension, n, amount);
-          need -= amount;
-          onActivity(`Withdrawn: ${n} ×${amount}`);
-          await sleep(60);
+        for (const w of open) {
+          let need = stillNeeded(w);
+          for (const it of live) {
+            if (need <= 0) break;
+            const n = it.name.replace(/^minecraft:/, "");
+            if (!w.names.has(n)) continue;
+            const amount = Math.min(need, it.count, spaceInWindow(bot, container, n));
+            if (amount <= 0) continue;
+            await boundedOp(container.withdraw(it.type, it.metadata ?? null, amount), token, 8_000, "withdraw");
+            index.applyWithdraw(target.x, target.y, target.z, dimension, n, amount);
+            need -= amount;
+            onActivity(`Withdrawn: ${n} ×${amount}`);
+            await sleep(60);
+          }
         }
       } finally {
         try {
@@ -388,7 +416,17 @@ export async function fetchFromStorage(
         .warn("Storage fetch failed", `${target.x},${target.y},${target.z}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return Math.max(0, invCount(bot, names) - before);
+  return list.reduce((sum, w) => sum + Math.max(0, invCount(bot, w.names) - w.before), 0);
+}
+
+/** Room for an item while a container is open (bot.inventory only catches up on close). */
+function spaceInWindow(bot: Bot, container: OpenContainer, itemName: string): number {
+  if (typeof container.emptySlotCount !== "function" || typeof container.items !== "function") {
+    return inventorySpaceFor(bot, itemName);
+  }
+  const stackSize = bot.registry.itemsByName[itemName]?.stackSize ?? 64;
+  const partial = container.items().reduce((sum, it) => sum + (it.name === itemName ? Math.max(0, stackSize - it.count) : 0), 0);
+  return container.emptySlotCount() * stackSize + partial;
 }
 
 /**
@@ -445,7 +483,7 @@ export async function makeInventoryRoom(
       try {
         recordSnapshot(instance, index, target, block.name, containerItems(container));
         for (const it of bot.inventory.items()) {
-          if (bot.inventory.emptySlotCount() >= slotsWanted) break;
+          if ((container.emptySlotCount?.() ?? bot.inventory.emptySlotCount()) >= slotsWanted) break;
           if (isProtected(it.name)) continue;
           if (!container.deposit) break;
           try {

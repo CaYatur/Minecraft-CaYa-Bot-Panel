@@ -25,11 +25,15 @@ interface SmartCraftContext {
   report: ProgressFn;
   stack: Set<string>;
   stepsDone: number;
+  /** ingredients already set aside for a parent recipe — a child recipe should use something else if it can */
+  reserved: Map<string, number>;
   portableTable?: { x: number; y: number; z: number };
   portableFurnace?: { x: number; y: number; z: number };
 }
 
 const MAX_DEPTH = 12;
+/** pause between two crafts so the server's slot updates arrive */
+const CRAFT_SETTLE_MS = 120;
 
 const SMELT_INPUTS: Record<string, string[]> = {
   stone: ["cobblestone"],
@@ -177,6 +181,7 @@ function recipeOutputCount(recipe: RecipeLike, itemId: number): number {
 function woodFamily(name: string): string | null {
   for (const family of [
     "dark_oak",
+    "pale_oak",
     "mangrove",
     "cherry",
     "spruce",
@@ -193,32 +198,84 @@ function woodFamily(name: string): string | null {
   return null;
 }
 
-export function selectRecipe(bot: Bot, itemName: string, itemId: number): RecipeLike | null {
+function hasTableNearby(bot: Bot): boolean {
+  try {
+    return Boolean(bot.findBlock({ matching: (block) => block.name === "crafting_table", maxDistance: 20 }));
+  } catch {
+    return false;
+  }
+}
+
+/** Wood family of the nearest log/stem, or null. */
+function nearbyWoodFamily(bot: Bot): string | null {
+  try {
+    const block = bot.findBlock({ matching: (b) => /_(log|stem)$/.test(b.name), maxDistance: 32 });
+    return block ? woodFamily(block.name) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best recipe for an item. `available` says how many of an item may be used; it defaults to the
+ * whole inventory, and the planner passes what is left after the parent recipes took their share.
+ */
+export function selectRecipe(
+  bot: Bot,
+  itemName: string,
+  itemId: number,
+  available: (name: string) => number = (name) => countItem(bot, name)
+): RecipeLike | null {
   const recipes = recipeCandidates(bot, itemId).filter((r) => recipeIngredients(r).size > 0);
   if (!recipes.length) return null;
   const family = woodFamily(itemName);
+  const nameOf = (id: number) => bot.registry.items[id]?.name ?? "";
 
-  recipes.sort((a, b) => {
-    const score = (recipe: RecipeLike) => {
-      let value = 0;
-      const ingredients = recipeIngredients(recipe);
-      if (Array.isArray(recipe.delta) && recipe.delta.length > 0) value += 5;
-      if (!recipe.requiresTable) value += 2;
-      for (const [id, needed] of ingredients) {
-        const name = bot.registry.items[id]?.name ?? "";
-        if (family && name.startsWith(`${family}_`)) value += 30;
-        if (family && woodFamily(name) && !name.startsWith(`${family}_`)) value -= 20;
-        const have = countItem(bot, name);
-        if (have >= needed) value += 10;
-        else if (have > 0) value += 2;
-        else value -= 5;
+  // One step further: planks we do not hold but can make from the logs we do hold beat planks
+  // that would need a trip to another forest.
+  const craftableCache = new Map<number, boolean>();
+  const craftableNow = (id: number): boolean => {
+    let known = craftableCache.get(id);
+    if (known === undefined) {
+      known = recipeCandidates(bot, id).some((r) =>
+        [...recipeIngredients(r)].every(([ing, needed]) => available(nameOf(ing)) >= needed)
+      );
+      craftableCache.set(id, known);
+    }
+    return known;
+  };
+
+  let nearby: string | null | undefined;
+  const scored = recipes.map((recipe) => {
+    let value = 0;
+    const ingredients = recipeIngredients(recipe);
+    if (Array.isArray(recipe.delta) && recipe.delta.length > 0) value += 5;
+    if (!recipe.requiresTable) value += 2;
+    for (const [id, needed] of ingredients) {
+      const name = nameOf(id);
+      const wood = woodFamily(name);
+      if (family && name.startsWith(`${family}_`)) value += 30;
+      if (family && wood && !name.startsWith(`${family}_`)) value -= 20;
+      const have = available(name);
+      if (have >= needed) value += 10;
+      else if (craftableNow(id)) value += 6;
+      else if (have > 0) value += 2;
+      else {
+        value -= 5;
+        if (wood) {
+          // nothing in hand: go for the trees that are here, and a plain log over stripped wood
+          if (nearby === undefined) nearby = nearbyWoodFamily(bot);
+          if (wood === nearby) value += 2;
+          else if (!nearby && wood === "oak") value += 1;
+        }
+        if (/_(log|stem)$/.test(name) && !name.startsWith("stripped_")) value += 0.5;
       }
-      value -= ingredients.size;
-      return value;
-    };
-    return score(b) - score(a);
+    }
+    value -= ingredients.size;
+    return { recipe, value };
   });
-  return recipes[0] ?? null;
+  scored.sort((a, b) => b.value - a.value);
+  return scored[0]?.recipe ?? null;
 }
 
 function knownCraftable(name: string): boolean {
@@ -254,51 +311,60 @@ export function smartPreviewPlan(instance: BotInstance, item: string, count = 1)
   const target = Math.max(1, Math.floor(count));
   if (!bot) return heuristicPlan(name, target);
   const plan: CraftPlanStep[] = [];
-  const virtualHave = new Map<string, number>();
+  /** what is left of the inventory once the steps planned so far have run */
+  const left = new Map<string, number>();
+  for (const it of bot.inventory.items()) left.set(it.name, (left.get(it.name) ?? 0) + it.count);
+  const leftOf = (n: string) => left.get(n) ?? 0;
+  let tableReady = hasTableNearby(bot);
 
-  const walk = (current: string, wanted: number, depth: number, stack: Set<string>) => {
+  /** Use up `wanted` of an item, planning whatever is missing first. */
+  const take = (current: string, wanted: number, depth: number, stack: Set<string>) => {
+    const missing = wanted - leftOf(current);
+    if (missing > 0) make(current, missing, depth, stack);
+    left.set(current, Math.max(0, leftOf(current) - wanted));
+  };
+
+  const make = (current: string, missing: number, depth: number, stack: Set<string>) => {
     if (depth > MAX_DEPTH || stack.has(current)) {
-      plan.push({ kind: "gather", item: current, count: wanted, note: "chain limit" });
+      plan.push({ kind: "gather", item: current, count: missing, note: "chain limit" });
+      left.set(current, leftOf(current) + missing);
       return;
     }
-    const realHave = countItem(bot, current);
-    const have = Math.max(realHave, virtualHave.get(current) ?? 0);
-    if (have >= wanted) return;
-    const missing = wanted - have;
+    const below = new Set([...stack, current]);
 
     const smeltInputs = SMELT_INPUTS[current];
     if (smeltInputs) {
-      walk(smeltInputs[0]!, countItem(bot, smeltInputs[0]!) + missing, depth + 1, new Set([...stack, current]));
+      take(pickSmeltInput(smeltInputs, missing, leftOf), missing, depth + 1, below);
       plan.push({ kind: "smelt", item: current, count: missing });
-      virtualHave.set(current, wanted);
+      left.set(current, leftOf(current) + missing);
       return;
     }
 
     const id = bot.registry.itemsByName[current]?.id;
-    const recipe = id == null ? null : selectRecipe(bot, current, id);
+    const recipe = id == null ? null : selectRecipe(bot, current, id, leftOf);
     if (!recipe || id == null) {
       plan.push({ kind: "gather", item: current, count: missing });
-      virtualHave.set(current, wanted);
+      left.set(current, leftOf(current) + missing);
       return;
     }
 
+    if (recipe.requiresTable && !tableReady) {
+      tableReady = true;
+      if (leftOf("crafting_table") <= 0) make("crafting_table", 1, depth + 1, below);
+    }
     const output = recipeOutputCount(recipe, id);
     const operations = Math.ceil(missing / output);
     for (const [ingredientId, perOperation] of recipeIngredients(recipe)) {
       const ingredient = bot.registry.items[ingredientId]?.name;
       if (!ingredient) continue;
-      walk(
-        ingredient,
-        countItem(bot, ingredient) + perOperation * operations,
-        depth + 1,
-        new Set([...stack, current])
-      );
+      take(ingredient, perOperation * operations, depth + 1, below);
     }
     plan.push({ kind: "craft", item: current, count: missing });
-    virtualHave.set(current, wanted);
+    left.set(current, leftOf(current) + output * operations);
   };
 
-  walk(name, target, 0, new Set());
+  const missing = target - leftOf(name);
+  if (missing > 0) make(name, missing, 0, new Set());
   return plan;
 }
 
@@ -318,7 +384,8 @@ export async function runSmartCraftInline(
     token,
     report,
     stack: new Set(),
-    stepsDone: 0
+    stepsDone: 0,
+    reserved: new Map()
   };
 
   try {
@@ -371,7 +438,10 @@ async function ensureItem(
     }
 
     const itemId = bot.registry.itemsByName[itemName]?.id;
-    const recipe = itemId == null ? null : selectRecipe(bot, itemName, itemId);
+    const recipe =
+      itemId == null
+        ? null
+        : selectRecipe(bot, itemName, itemId, (n) => Math.max(0, countItem(bot, n) - (ctx.reserved.get(n) ?? 0)));
     if (!recipe || itemId == null) {
       report({ done: countItem(bot, itemName), total: targetCount, label: `Collecting: ${itemName}` });
       await instance.gather.runCollectBlock(itemName, targetCount, token, report);
@@ -385,23 +455,53 @@ async function ensureItem(
       throw new Error(`${itemName}: could not read recipe inputs`);
     }
 
+    // The table comes first: made after the ingredients it would eat their planks.
+    if (recipe.requiresTable) await ensureTableItem(ctx, depth);
+
+    const needs: Array<{ name: string; count: number }> = [];
     for (const [ingredientId, perOperation] of ingredients) {
       const ingredient = bot.registry.items[ingredientId]?.name;
       if (!ingredient) throw new Error(`${itemName}: tarif girdisi bilinmiyor (${ingredientId})`);
-      const ingredientTarget = perOperation * operations;
-      if (countItem(bot, ingredient) >= ingredientTarget) continue;
-      report({
-        done: ctx.stepsDone,
-        total: ctx.stepsDone + ingredients.size + 1,
-        label: `${itemName} for ${ingredient} preparing`
-      });
-      await ensureItem(ctx, ingredient, ingredientTarget, depth + 1);
+      needs.push({ name: ingredient, count: perOperation * operations });
+    }
+    for (const need of needs) ctx.reserved.set(need.name, (ctx.reserved.get(need.name) ?? 0) + need.count);
+    try {
+      // Making one ingredient can use up another (sticks take the pickaxe's planks), so go
+      // over the list again until everything is there at the same time.
+      for (let pass = 0; pass < 4; pass++) {
+        const short = needs.filter((need) => countItem(bot, need.name) < need.count);
+        if (!short.length) break;
+        for (const need of short) {
+          report({
+            done: ctx.stepsDone,
+            total: ctx.stepsDone + ingredients.size + 1,
+            label: `${itemName} for ${need.name} preparing`
+          });
+          await ensureItem(ctx, need.name, need.count, depth + 1);
+        }
+      }
+    } finally {
+      for (const need of needs) ctx.reserved.set(need.name, (ctx.reserved.get(need.name) ?? 0) - need.count);
     }
 
     await executeRecipe(ctx, itemName, itemId, targetCount, recipe);
   } finally {
     ctx.stack.delete(itemName);
   }
+}
+
+function sameIngredients(a: RecipeLike, b: RecipeLike): boolean {
+  const left = recipeIngredients(a);
+  const right = recipeIngredients(b);
+  return left.size === right.size && [...left].every(([id, count]) => right.get(id) === count);
+}
+
+/** A crafting table within reach, or one in the inventory. */
+async function ensureTableItem(ctx: SmartCraftContext, depth: number): Promise<void> {
+  const { bot } = ctx;
+  if (countItem(bot, "crafting_table") > 0) return;
+  if (hasTableNearby(bot)) return;
+  await ensureItem(ctx, "crafting_table", 1, depth + 1);
 }
 
 async function executeRecipe(
@@ -412,34 +512,42 @@ async function executeRecipe(
   selected: RecipeLike
 ): Promise<void> {
   const { bot, token, report } = ctx;
-  let guard = 0;
+  const output = recipeOutputCount(selected, itemId);
+  const planned = Math.max(1, Math.ceil((targetCount - countItem(bot, itemName)) / output));
+  let guard = planned * 2 + 8;
+  let misses = 0;
 
-  while (countItem(bot, itemName) < targetCount && guard++ < 128) {
+  while (countItem(bot, itemName) < targetCount && guard-- > 0) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    const missing = targetCount - countItem(bot, itemName);
-    const output = recipeOutputCount(selected, itemId);
-    const wantedOperations = Math.max(1, Math.ceil(missing / output));
 
     let table: unknown = null;
     let executable = bot.recipesFor(itemId, null, 1, null) as unknown[];
     if (!executable.length) {
-      table = await ensureCraftingTable(ctx);
+      if (selected.requiresTable !== false) table = await ensureCraftingTable(ctx);
       executable = bot.recipesFor(itemId, null, 1, table as never) as unknown[];
     }
-    if (!executable.length) throw new Error(`Recipe not applicable: ${itemName}`);
-
     const before = countItem(bot, itemName);
-    report({ done: before, total: targetCount, label: `Craft: ${itemName} ${before}/${targetCount}` });
-    try {
-      await bot.craft(executable[0] as never, wantedOperations, (table ?? undefined) as never);
-    } catch {
-      // Bazı sunucular toplu craft paketini reddeder; tekli dene.
-      await bot.craft(executable[0] as never, 1, (table ?? undefined) as never);
+    if (executable.length) {
+      // same materials as planned; another wood type may belong to a parent recipe
+      const chosen = executable.find((r) => sameIngredients(r as RecipeLike, selected)) ?? executable[0];
+      report({ done: before, total: targetCount, label: `Craft: ${itemName} ${before}/${targetCount}` });
+      // One at a time, with a pause: several in one go outrun the server's slot updates on
+      // 1.21.x and some of them are dropped (5 logs → 12 planks instead of 16).
+      await bot.craft(chosen as never, 1, (table ?? undefined) as never);
+      await sleep(CRAFT_SETTLE_MS);
     }
-    await sleep(80);
-    const after = countItem(bot, itemName);
-    if (after <= before) throw new Error(`${itemName}: inventory did not increase after craft`);
-    ctx.stepsDone++;
+    if (countItem(bot, itemName) > before) {
+      misses = 0;
+      ctx.stepsDone++;
+      continue;
+    }
+    // the server's view of the inventory may still be on its way
+    if (++misses >= 3) {
+      throw new Error(
+        executable.length ? `${itemName}: inventory did not increase after craft` : `Recipe not applicable: ${itemName}`
+      );
+    }
+    await sleep(400);
   }
 
   if (countItem(bot, itemName) < targetCount) {
@@ -458,7 +566,7 @@ async function ensureCraftingTable(ctx: SmartCraftContext): Promise<unknown> {
     return table;
   }
 
-  await ensureItem(ctx, "crafting_table", Math.max(1, countItem(bot, "crafting_table") + 1), 1);
+  await ensureItem(ctx, "crafting_table", 1, 1);
   const placed = await placePortableBlock(ctx, "crafting_table");
   ctx.portableTable = placed.position;
   return placed.block;
@@ -529,7 +637,7 @@ async function hardenConcreteToTarget(
   let missing = targetCount - countItem(bot, concreteName);
   if (missing <= 0) return;
 
-  await ensureItem(ctx, powderName, countItem(bot, powderName) + missing, depth + 1);
+  await ensureItem(ctx, powderName, missing, depth + 1);
   const workstation = findConcreteWaterEdge(bot);
   if (!workstation) {
     throw new Error(`${concreteName}: no safe water edge nearby`);
@@ -615,6 +723,15 @@ function findConcreteWaterEdge(bot: Bot): {
   return null;
 }
 
+/** The input we hold enough of, else one we hold some of, else the usual one. */
+function pickSmeltInput(candidates: string[], missing: number, have: (name: string) => number): string {
+  return (
+    candidates.find((candidate) => have(candidate) >= missing) ??
+    candidates.find((candidate) => have(candidate) > 0) ??
+    candidates[0]!
+  );
+}
+
 async function smeltToTarget(
   ctx: SmartCraftContext,
   outputName: string,
@@ -626,15 +743,15 @@ async function smeltToTarget(
   let missing = targetCount - countItem(bot, outputName);
   if (missing <= 0) return;
 
-  let inputName = candidates.find((candidate) => countItem(bot, candidate) > 0) ?? candidates[0]!;
-  await ensureItem(ctx, inputName, countItem(bot, inputName) + missing, depth + 1);
+  let inputName = pickSmeltInput(candidates, missing, (n) => countItem(bot, n));
+  await ensureItem(ctx, inputName, missing, depth + 1);
   if (countItem(bot, inputName) < missing) {
     inputName = candidates.find((candidate) => countItem(bot, candidate) >= missing) ?? inputName;
   }
 
   let furnaceBlock = bot.findBlock({ matching: (block) => block.name === "furnace", maxDistance: 20 });
   if (!furnaceBlock) {
-    await ensureItem(ctx, "furnace", Math.max(1, countItem(bot, "furnace") + 1), depth + 1);
+    await ensureItem(ctx, "furnace", 1, depth + 1);
     const placed = await placePortableBlock(ctx, "furnace");
     ctx.portableFurnace = placed.position;
     furnaceBlock = placed.block as never;

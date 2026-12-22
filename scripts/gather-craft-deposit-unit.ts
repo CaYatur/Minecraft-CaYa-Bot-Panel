@@ -9,11 +9,14 @@ import type { Bot } from "mineflayer";
 import {
   DROP_SOURCE_BLOCKS,
   directBlockMatcher,
+  isOpenBlock,
   dropMatchesRequested,
   makeDirectGatherMatcher
 } from "../server/src/modules/gather/smartGather";
-import { recipeIngredients, selectRecipe } from "../server/src/modules/craft/smartCraft";
+import { recipeIngredients, runSmartCraftInline, selectRecipe, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
 import { countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
+import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
+import { planStage } from "../server/src/modules/build/stage";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mcData = require("minecraft-data")("1.21.11");
@@ -45,6 +48,13 @@ console.log("#46 collect_blocks palette matcher (null position)");
   const cobbleMatcher = makeDirectGatherMatcher(cobbleDirect, skipped);
   assert("palette cobblestone with null position matches", cobbleMatcher({ name: "cobblestone", position: null }) === true);
   assert("palette stone with null position matches for cobblestone", cobbleMatcher({ name: "stone", position: null }) === true);
+
+  // a wall of solid blocks with one air cell at 1,0,0
+  const cell = (x: number, y: number, z: number) => ({ boundingBox: x === 1 && y === 0 && z === 0 ? "empty" : "block" });
+  assert("a block with an open side is open", isOpenBlock({ position: { x: 0, y: 0, z: 0 } }, cell));
+  assert("a block under the open cell is open", isOpenBlock({ position: { x: 1, y: -1, z: 0 } }, cell));
+  assert("a buried block is not open", !isOpenBlock({ position: { x: 0, y: -1, z: 0 } }, cell));
+  assert("a palette block is not open and does not throw", !isOpenBlock({ position: null }, cell));
 }
 
 console.log("#47 mine_ore drop matching (raw_iron / raw_copper / raw_gold & existing ores)");
@@ -141,8 +151,138 @@ console.log("#49 deposit_items / withdraw window player slot counting");
   assert("countPlayerItemsInWindow falls back to bot.inventory when window lacks slot accessors", countPlayerItemsInWindow(staleBot, minimalWin, "cobblestone") === 3);
 }
 
-if (failures > 0) {
-  console.error(`\ngather-craft-deposit-unit failed (${failures})`);
-  process.exit(1);
+console.log("#19 where a storage chest goes");
+{
+  const cube = [[0, 0, 0, 1, 1, 1]];
+  const ground = (floor: string, changes: Record<string, string> = {}, shapes = cube) => (x: number, y: number, z: number) => {
+    const name = changes[`${x},${y},${z}`] ?? (y < 64 ? floor : "air");
+    return { name, shapes: name === "air" ? [] : shapes };
+  };
+  const feet = { x: 0.5, y: 64, z: 0.5 };
+  const spot = pickChestSpot(feet, ground("grass_block"));
+  assert("flat ground: a free cell two blocks away", Boolean(spot) && spot!.y === 64 && Math.hypot(spot!.x, spot!.z) === 2, JSON.stringify(spot));
+  assert("farmland is left alone", pickChestSpot(feet, ground("farmland")) === null);
+  assert("no chest on slabs or other partial blocks", pickChestSpot(feet, ground("oak_slab", {}, [[0, 0, 0, 1, 0.5, 1]])) === null);
+  const roof: Record<string, string> = {};
+  for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) for (const y of [65, 66]) roof[`${x},${y},${z}`] = "stone";
+  assert("a chest that could not open is not placed", pickChestSpot(feet, ground("stone", roof)) === null);
+  assert("unloaded surroundings give no spot", pickChestSpot(feet, () => null) === null);
 }
-console.log("\ngather-craft-deposit-unit passed");
+
+console.log("#19 staged material trips");
+{
+  const stage = (upcoming: string[], stock: Record<string, number>, freeSlots: number, have: Record<string, number> = {}, partial: Record<string, number> = {}) =>
+    planStage({
+      upcoming,
+      have: (n) => have[n] ?? 0,
+      stock: (n) => stock[n] ?? 0,
+      stackSize: () => 64,
+      partialRoom: (n) => partial[n] ?? 0,
+      freeSlots
+    });
+  const many = (n: string, c: number) => new Array<string>(c).fill(n);
+  const mixed = stage([...many("stone", 20), ...many("glass", 10), ...many("stone", 20)], { stone: 100, glass: 100 }, 20);
+  assert("one trip covers every material of the next blocks", mixed.get("stone") === 40 && mixed.get("glass") === 10, JSON.stringify([...mixed]));
+  const tight = stage([...many("stone", 100), ...many("glass", 10)], { stone: 500, glass: 500 }, 3);
+  assert("stops when the free slots are used up", tight.get("stone") === 64 && !tight.has("glass"), JSON.stringify([...tight]));
+  const held = stage(many("stone", 30), { stone: 100 }, 20, { stone: 25 }, { stone: 39 });
+  assert("items already held are not fetched again", held.get("stone") === 5, JSON.stringify([...held]));
+  const none = stage([...many("dirt", 5), ...many("glass", 5)], { glass: 3 }, 20);
+  assert("takes no more than storage has", !none.has("dirt") && none.get("glass") === 3, JSON.stringify([...none]));
+  assert("a nearly full inventory still gets one stack", stage(many("stone", 200), { stone: 500 }, 1).get("stone") === 64);
+}
+
+/** A bot whose crafting works on a plain item → count map, with mineflayer's recipe rules. */
+function craftBot(start: Record<string, number>, opts: { table?: boolean; nearbyLog?: string } = {}) {
+  const inv = new Map(Object.entries(start));
+  const gathered: string[] = [];
+  const table = opts.table ?? true;
+  const nameOf = (id: number) => mcData.items[id].name as string;
+  type R = { requiresTable: boolean; delta: Array<{ id: number; count: number }> };
+  const can = (r: R, times: number, t: unknown) =>
+    (!r.requiresTable || Boolean(t)) && r.delta.every((d) => (inv.get(nameOf(d.id)) ?? 0) + d.count * times >= 0);
+  const world = [
+    ...(table ? ["crafting_table"] : []),
+    ...(opts.nearbyLog ? [opts.nearbyLog] : [])
+  ].map((name) => ({ name, position: { x: 1, y: 0, z: 0 } }));
+  const bot = {
+    registry: mcData,
+    entity: { position: { x: 0, y: 0, z: 0, distanceTo: () => 1 } },
+    inventory: {
+      items: () => [...inv].filter(([, c]) => c > 0).map(([name, count]) => ({ name, count, type: mcData.itemsByName[name].id }))
+    },
+    findBlock: (q: { matching: (b: { name: string }) => boolean }) => world.find((b) => q.matching(b)) ?? null,
+    findBlocks: () => [],
+    blockAt: () => null,
+    recipesAll: (id: number, _m: unknown, t: unknown) => Recipe.find(id, null).filter((r: R) => !r.requiresTable || t),
+    recipesFor: (id: number, _m: unknown, _c: number, t: unknown) => Recipe.find(id, null).filter((r: R) => can(r, 1, t)),
+    craft: async (r: R, times: number, t: unknown) => {
+      if (!can(r, times, t)) throw new Error("missing ingredient");
+      for (const d of r.delta) inv.set(nameOf(d.id), (inv.get(nameOf(d.id)) ?? 0) + d.count * times);
+    }
+  };
+  const instance = {
+    bot,
+    status: "online",
+    getLogger: () => ({ warn() {}, info() {}, error() {} }),
+    build: { stock: { stockOf: () => 0 } },
+    gather: {
+      runCollectBlock: async (name: string, target: number) => {
+        gathered.push(name);
+        inv.set(name, Math.max(target, inv.get(name) ?? 0));
+      }
+    }
+  } as never;
+  const craft = async (item: string, count: number) => {
+    try {
+      await runSmartCraftInline(instance, item, count, { cancelled: false } as never, () => {});
+      return "ok";
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+  return { inv, gathered, craft, instance };
+}
+
+async function craftChains() {
+  console.log("craft chains whose ingredients share a raw material");
+  // [item, count, inventory, what may be gathered]
+  const cases: Array<[string, number, Record<string, number>, RegExp | null]> = [
+    ["wooden_pickaxe", 1, { oak_planks: 5 }, null],
+    ["wooden_pickaxe", 1, { oak_planks: 3, oak_log: 4 }, null],
+    ["wooden_pickaxe", 1, { oak_log: 2 }, null],
+    ["wooden_pickaxe", 1, { birch_planks: 3, oak_planks: 2 }, null],
+    ["wooden_pickaxe", 1, { oak_planks: 4 }, /^oak_log$/],
+    ["wooden_sword", 1, { oak_planks: 3 }, /^oak_log$/],
+    ["oak_fence", 3, { oak_planks: 5 }, /^oak_log$/],
+    ["iron_pickaxe", 1, { iron_ingot: 3, oak_planks: 2 }, null],
+    ["stick", 4, { oak_planks: 8 }, null],
+    ["chest", 1, { cherry_log: 2 }, null]
+  ];
+  for (const [item, count, start, mayGather] of cases) {
+    const b = craftBot(start);
+    const res = await b.craft(item, count);
+    const gatherOk = mayGather ? b.gathered.length > 0 && b.gathered.every((n) => mayGather.test(n)) : b.gathered.length === 0;
+    assert(`${item} x${count} from ${JSON.stringify(start)}`, res === "ok" && gatherOk && (b.inv.get(item) ?? 0) >= count,
+      `${res}, gathered ${b.gathered.join(",") || "-"}`);
+  }
+  const birch = craftBot({}, { nearbyLog: "birch_log" });
+  const res = await birch.craft("stick", 4);
+  assert("empty inventory: cuts the trees that are nearby", res === "ok" && birch.gathered.every((n) => n === "birch_log"), birch.gathered.join(","));
+
+  const steps = (start: Record<string, number>, item: string, table = true) =>
+    smartPreviewPlan(craftBot(start, { table }).instance, item, 1).map((s) => `${s.kind}:${s.item}`).join(" ");
+  assert("preview: enough planks needs no gathering", steps({ oak_planks: 5 }, "wooden_pickaxe") === "craft:stick craft:wooden_pickaxe", steps({ oak_planks: 5 }, "wooden_pickaxe"));
+  assert("preview: planks used by the sticks are missing for the head", /gather:oak_log/.test(steps({ oak_planks: 4 }, "wooden_pickaxe")), steps({ oak_planks: 4 }, "wooden_pickaxe"));
+  assert("preview: 8 planks make a chest at a table", !/gather/.test(steps({ oak_planks: 8 }, "chest")));
+  assert("preview: without a table 8 planks are not enough", /gather/.test(steps({ oak_planks: 8 }, "chest", false)), steps({ oak_planks: 8 }, "chest", false));
+  assert("preview: 3 logs make table and chest", !/gather/.test(steps({ oak_log: 3 }, "chest", false)), steps({ oak_log: 3 }, "chest", false));
+}
+
+craftChains().then(() => {
+  if (failures > 0) {
+    console.error(`\ngather-craft-deposit-unit failed (${failures})`);
+    process.exit(1);
+  }
+  console.log("\ngather-craft-deposit-unit passed");
+});

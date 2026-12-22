@@ -13,9 +13,9 @@ import {
   isReplaceableBlock,
   isUnbreakable,
   namesMatch,
-  oppositeFacing,
-  yawForFacing
+  oppositeFacing
 } from "../server/src/modules/build/maneuver";
+import { attachOffset, cardinalOfYaw, lookFacing, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
@@ -59,9 +59,22 @@ function main() {
   assert("dirt does not fall", !isGravityBlock("dirt"));
   assert("block suffix still matches the item", namesMatch("minecraft:dirt_block", "dirt"));
 
-  assert("south facing looks along +Z", yawForFacing("south") === 0);
-  assert("east facing looks along +X", yawForFacing("east") === -Math.PI / 2);
-  assert("up is not a yaw", yawForFacing("up") === null);
+  // mineflayer looks along (-sin yaw, -cos yaw)
+  const along = (f: string) => [-Math.sin(yawOfCardinal(f)), -Math.cos(yawOfCardinal(f))].map((v) => Math.round(v) + 0).join();
+  assert("yaws look the right way", along("north") === "0,-1" && along("south") === "0,1" && along("west") === "-1,0" && along("east") === "1,0");
+  assert("a yaw maps back to its direction", ["north", "south", "west", "east"].every((f) => cardinalOfYaw(yawOfCardinal(f)) === f) && cardinalOfYaw(-Math.PI / 2) === "east");
+
+  const at = (name: string, props?: Record<string, string | number | boolean>) => attachOffset(name, props)?.map((v) => v + 0).join() ?? null;
+  assert("a wall torch hangs on the block behind it", at("minecraft:wall_torch", { facing: "east" }) === "-1,0,0" && at("ladder", { facing: "south" }) === "0,0,-1");
+  assert("a standing torch and stone hang on nothing", at("torch") === null && at("stone") === null);
+  assert("a hanging lantern hangs on the ceiling", at("lantern", { hanging: true }) === "0,1,0" && at("soul_lantern", { hanging: "true" }) === "0,1,0");
+  assert("a standing lantern stands on the floor", at("lantern", { hanging: "false" }) === "0,-1,0" && at("jack_o_lantern", { facing: "north" }) === null && at("sea_lantern") === null);
+  assert("buttons follow their face", at("stone_button", { face: "ceiling", facing: "north" }) === "0,1,0" && at("lever", { face: "wall", facing: "west" }) === "1,0,0" && at("lever", { face: "floor", facing: "west" }) === null);
+  assert("only halves of slabs, stairs and trapdoors count", wantedHalf("oak_stairs", { half: "top" }) === "top" && wantedHalf("oak_slab", { type: "double" }) === null && wantedHalf("oak_door", { half: "lower" }) === null && wantedHalf("chest", { type: "left" }) === null);
+  assert("upside-down stairs are never clicked on the floor first", preferredOffsets("oak_stairs", { half: "top", facing: "north" })!.every((o) => o[1] !== -1));
+  assert("plain blocks keep the old order", preferredOffsets("stone") === null && preferredOffsets("oak_log", { axis: "x" }) === null);
+  assert("a top trapdoor is clicked on its hinge side", preferredOffsets("oak_trapdoor", { half: "top", facing: "north" })!.some((o) => o[2] === 1));
+  assert("stairs copy the look, chests turn it round", lookFacing("oak_stairs", { facing: "west" }) === "west" && lookFacing("chest", { facing: "west" }) === "east" && lookFacing("wall_torch", { facing: "west" }) === null);
   assert("opposite of north is south", oppositeFacing("north") === "south" && oppositeFacing("east") === "west");
   assert("stairs copy the player facing", facesLikeStairs("oak_stairs") && !facesLikeStairs("furnace"));
   assert("a furnace faces the player", facesTowardPlayer("minecraft:furnace") && facesTowardPlayer("observer"));

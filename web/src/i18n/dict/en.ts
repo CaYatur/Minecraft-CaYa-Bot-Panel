@@ -1081,6 +1081,8 @@ export const en: MessageTree = {
     autoLabel: "Automatic",
     autoBestGearHint: "Disabling only takes full effect after the bot reconnects",
     autoBestGear: "Auto-equip best armor",
+    autoPlaceChestHint: "When depositing with no chest in range, the bot places a chest next to itself. It crafts one if it carries enough wood.",
+    autoPlaceChest: "Place a chest when none is near",
     bannedLabel: "Banned (bot can't use)",
     keptLabel: "Kept (never dropped)",
     none: "none",

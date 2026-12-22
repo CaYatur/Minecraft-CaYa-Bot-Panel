@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
@@ -397,6 +398,26 @@ export function makeDirectGatherMatcher(
   };
 }
 
+interface GatherBlockLike {
+  boundingBox?: string;
+  position?: { x: number; y: number; z: number } | null;
+}
+
+/**
+ * Open on top or on a side. A buried block can be dug too, but its drop stays in the hole under
+ * the blocks the bot stands on.
+ */
+export function isOpenBlock(
+  block: GatherBlockLike | null | undefined,
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+): boolean {
+  const p = block?.position;
+  if (!p) return false;
+  return [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(
+    ([dx, dy, dz]) => blockAt(p.x + dx!, p.y + dy!, p.z + dz!)?.boundingBox === "empty"
+  );
+}
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -417,12 +438,16 @@ async function runDirectWorldGather(
   let noProgress = 0;
   const skipped = new Set<string>();
   const matchCandidate = makeDirectGatherMatcher(matcher, skipped);
+  /** nearest open block, a buried one only when there is no other */
+  const nearestTarget = () =>
+    bot.findBlock({
+      matching: matchCandidate,
+      maxDistance: 32,
+      useExtraInfo: (b) => isOpenBlock(b, (x, y, z) => bot.blockAt(new Vec3(x, y, z), false))
+    }) ?? bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
 
   while (got < target && !token.cancelled) {
-    let block = bot.findBlock({
-      matching: matchCandidate,
-      maxDistance: 32
-    });
+    let block = nearestTarget();
     if (!block) {
       const found = await ringSearch(instance, token, report, {
         step: RAW_GATHERABLE.has(requested) ? 24 : 28,
@@ -438,10 +463,7 @@ async function runDirectWorldGather(
           )
       });
       if (!found) throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
-      block = bot.findBlock({
-        matching: matchCandidate,
-        maxDistance: 32
-      });
+      block = nearestTarget();
     }
     if (!block) continue;
 

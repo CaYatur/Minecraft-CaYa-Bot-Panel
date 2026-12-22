@@ -37,7 +37,7 @@ export function InventoryPanel({ botId }: { botId: string }) {
   if (!bot) return null;
   const inv = bot.inventory;
   const online = bot.status === "online";
-  const { bannedItems, keepItems, autoBestGear } = bot.config.inventory;
+  const { bannedItems, keepItems, autoBestGear, autoPlaceChest = true } = bot.config.inventory;
 
   const item = (slot: number): InventoryItem | null => inv?.slots[slot] ?? null;
   const selectedItem = selected !== null ? item(selected) : null;
@@ -185,6 +185,14 @@ export function InventoryPanel({ botId }: { botId: string }) {
               onChange={(e) => void patchInventoryConfig({ autoBestGear: e.target.checked })}
             />
             {t("inventory.autoBestGear")}
+          </label>
+          <label className="mt-1.5 flex items-center gap-2 text-sm text-zinc-300" title={t("inventory.autoPlaceChestHint")}>
+            <input
+              type="checkbox"
+              checked={autoPlaceChest}
+              onChange={(e) => void patchInventoryConfig({ autoPlaceChest: e.target.checked })}
+            />
+            {t("inventory.autoPlaceChest")}
           </label>
           <div className="mt-3 mb-1 flex items-center gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
             <Ban className="h-3 w-3" /> {t("inventory.bannedLabel")}

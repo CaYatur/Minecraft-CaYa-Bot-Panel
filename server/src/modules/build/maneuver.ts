@@ -125,23 +125,6 @@ export async function waitForBlockMatch(
   }
 }
 
-/** Facing → yaw the PLAYER must look so the placed block gets that facing (stairs family: block facing = player facing). */
-export function yawForFacing(facing: string): number | null {
-  // MC yaw: 0 = south(+z), π/2 = west(−x), π = north(−z), −π/2 = east(+x)
-  switch (facing) {
-    case "south":
-      return 0;
-    case "west":
-      return Math.PI / 2;
-    case "north":
-      return Math.PI;
-    case "east":
-      return -Math.PI / 2;
-    default:
-      return null;
-  }
-}
-
 /** Opposite cardinal (for blocks that face TOWARD the player, e.g. furnace/chest). */
 export function oppositeFacing(facing: string): string {
   switch (facing) {
