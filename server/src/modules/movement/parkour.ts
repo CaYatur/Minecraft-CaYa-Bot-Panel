@@ -324,8 +324,35 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
+    preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
     return neighbors;
   };
+}
+
+/**
+ * Two takeoffs and landings the game physics does not give (issue #41):
+ * - a jump over a gap from the top of a ladder. The bot hangs there and slid all the way down; when a
+ *   block next to the ladder can be stepped onto, jump from that one. Still allowed when it is the only way.
+ * - a diagonal hop up onto the thin edge of a closed door, where it slips off.
+ */
+export function preferFirmFooting(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const below = m.getBlock(node, 0, -1, 0);
+  // (pathfinder counts a rung as a floor)
+  const hanging = Boolean(below?.climbable);
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean; cost: number };
+    if (mv.parkour) {
+      if (hanging) mv.cost += 4;
+      continue;
+    }
+    if (mv.y > node.y && mv.x !== node.x && mv.z !== node.z && m.getBlock(mv, 0, -1, 0)?.name?.endsWith("_door")) {
+      neighbors.splice(i, 1);
+    }
+  }
 }
 
 /**

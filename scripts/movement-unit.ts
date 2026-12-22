@@ -12,6 +12,7 @@ import {
   GoalFollowAtHeight,
   isLongSprintGap,
   parkourFromMovement,
+  preferFirmFooting,
   pruneObservedJumps,
   pushObservedJump,
   type ObservedJump
@@ -56,6 +57,24 @@ const row = (x0: number, x1: number, y: number, z: number) => {
 };
 
 function main() {
+  {
+    const at = (cells: Record<string, object>) => ({
+      getBlock: (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) =>
+        cells[`${n.x + dx},${n.y + dy},${n.z + dz}`] ?? { physical: false, climbable: false, name: "air" }
+    });
+    const node = { x: 0, y: 5, z: 0 };
+    const jump = () => ({ x: 0, y: 5, z: 2, parkour: true, cost: 1 });
+    const hung = [jump(), { x: 1, y: 5, z: 0, cost: 1 }];
+    preferFirmFooting(at({ "0,4,0": { climbable: true, physical: true } }) as never, node as never, hung);
+    assert("a jump from a ladder top costs more than stepping off first", hung.length === 2 && hung[0]!.cost > 3 && hung[1]!.cost === 1);
+    const stood = [jump()];
+    preferFirmFooting(at({ "0,4,0": { physical: true } }) as never, node as never, stood);
+    assert("a jump from a block costs the same as before", stood[0]!.cost === 1);
+    const door = at({ "1,5,1": { physical: true, name: "iron_door" }, "1,5,0": { physical: true, name: "iron_door" } });
+    const hops = [{ x: 1, y: 6, z: 1, cost: 2 }, { x: 1, y: 6, z: 0, cost: 2 }];
+    preferFirmFooting(door as never, node as never, hops);
+    assert("no diagonal hop onto the edge of a door", hops.length === 1 && hops[0]!.z === 0);
+  }
   {
     let now = 0;
     const bot = new Vec3(20.5, 70, 3.5);
