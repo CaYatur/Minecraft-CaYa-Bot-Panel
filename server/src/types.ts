@@ -230,6 +230,8 @@ export interface BotConfig {
   alwaysOn?: AlwaysOnConfig;
   inventory: {
     autoBestGear: boolean;
+    /** place a chest (crafted if needed) when depositing and none is in range; missing = on */
+    autoPlaceChest?: boolean;
     bannedItems: string[];
     keepItems: string[];
   };
@@ -494,7 +496,7 @@ export function defaultBotConfig(username: string, serverId: string): BotConfig 
     accountId: null,
     authorizedPlayers: [],
     alwaysOn: defaultAlwaysOn(),
-    inventory: { autoBestGear: true, bannedItems: [], keepItems: [] },
+    inventory: { autoBestGear: true, autoPlaceChest: true, bannedItems: [], keepItems: [] },
     combat: {
       // varsayılan: mob — boşta zombie gelince savunsun (panelden kapatılabilir)
       defendMode: "mob",

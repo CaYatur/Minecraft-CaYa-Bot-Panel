@@ -1081,6 +1081,8 @@ export const tr: MessageTree = {
     autoLabel: "Otomatik",
     autoBestGearHint: "Kapatma, bot yeniden bağlanınca tam etkili olur",
     autoBestGear: "En iyi zırhı otomatik giy",
+    autoPlaceChestHint: "Depolarken yakında sandık yoksa bot yanına bir sandık koyar. Üzerinde yeterli odun varsa sandığı kendisi yapar.",
+    autoPlaceChest: "Yakında sandık yoksa sandık koy",
     bannedLabel: "Yasaklılar (bot kullanamaz)",
     keptLabel: "Korunanlar (asla atılmaz)",
     none: "yok",

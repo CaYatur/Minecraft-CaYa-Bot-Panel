@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
@@ -397,6 +398,48 @@ export function makeDirectGatherMatcher(
   };
 }
 
+interface GatherBlockLike {
+  name?: string;
+  boundingBox?: string;
+  position?: { x: number; y: number; z: number } | null;
+}
+
+/**
+ * Open on top or on a side. A buried block can be dug too, but its drop stays in the hole under
+ * the blocks the bot stands on.
+ */
+export function isOpenBlock(
+  block: GatherBlockLike | null | undefined,
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+): boolean {
+  const p = block?.position;
+  if (!p) return false;
+  return OPEN_CELLS.some(([dx, dy, dz]) => blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox === "empty");
+}
+
+const OPEN_CELLS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
+
+/**
+ * An open block the bot can walk up to without digging: near its own height, or under the open
+ * sky. A block in a cave below is open too, but there is no way down to it.
+ */
+export function isWithinWalk(
+  block: GatherBlockLike | null | undefined,
+  feetY: number,
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+): boolean {
+  const p = block?.position;
+  if (!p || !isOpenBlock(block, blockAt)) return false;
+  if (Math.abs(p.y - feetY) <= 3) return true;
+  const covers = (b: GatherBlockLike | null | undefined) =>
+    b?.boundingBox === "block" && !/(_leaves|_log|_wood|_stem)$/.test(b.name ?? "");
+  return OPEN_CELLS.some(([dx, dy, dz]) => {
+    if (blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox !== "empty") return false;
+    for (let up = 1; up <= 24; up++) if (covers(blockAt(p.x + dx, p.y + dy + up, p.z + dz))) return false;
+    return true;
+  });
+}
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -417,38 +460,51 @@ async function runDirectWorldGather(
   let noProgress = 0;
   const skipped = new Set<string>();
   const matchCandidate = makeDirectGatherMatcher(matcher, skipped);
+  const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+  const walkable = (maxDistance: number) =>
+    bot.findBlock({
+      matching: matchCandidate,
+      maxDistance,
+      useExtraInfo: (b) => isWithinWalk(b, Math.floor(bot.entity.position.y), at)
+    });
+  /** then any open block, and a buried one only when there is no other */
+  const lastResort = () =>
+    bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
+    bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
+  let searched = false;
+  /** Blocks next to one that could not be reached are out of reach too. */
+  const skipAround = (p: { x: number; y: number; z: number }) => {
+    for (let dx = -2; dx <= 2; dx++)
+      for (let dy = -2; dy <= 2; dy++)
+        for (let dz = -2; dz <= 2; dz++)
+          skipped.add(`${Math.floor(p.x) + dx},${Math.floor(p.y) + dy},${Math.floor(p.z) + dz}`);
+  };
 
   while (got < target && !token.cancelled) {
-    let block = bot.findBlock({
-      matching: matchCandidate,
-      maxDistance: 32
-    });
+    let block = walkable(32) ?? (searched ? lastResort() : null);
     if (!block) {
+      const again = searched;
+      searched = true;
       const found = await ringSearch(instance, token, report, {
         step: RAW_GATHERABLE.has(requested) ? 24 : 28,
-        maxRadius: RAW_GATHERABLE.has(requested) ? 96 : 112,
+        // with a harder block at hand, a short look around is enough
+        maxRadius: !again && lastResort() ? 48 : RAW_GATHERABLE.has(requested) ? 96 : 112,
         surfaceTravel: true,
         movement: { canDig: false, allowPlace: false, parkour: true, timeoutMs: 45_000 },
-        probe: (probeBot) =>
-          Boolean(
-            probeBot.findBlock({
-              matching: matchCandidate,
-              maxDistance: 20
-            })
-          )
+        probe: () => Boolean(walkable(20))
       });
-      if (!found) throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
-      block = bot.findBlock({
-        matching: matchCandidate,
-        maxDistance: 32
-      });
+      block = walkable(32) ?? lastResort();
+      if (!block && (!found || again)) {
+        throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
+      }
     }
     if (!block) continue;
 
     const key = `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`;
     const before = got;
     const feetY = Math.floor(bot.entity.position.y);
-    const standY = Math.abs(block.position.y - feetY) <= 2 ? block.position.y : feetY;
+    const standY =
+      Math.abs(block.position.y - feetY) <= 2 || isWithinWalk(block, feetY, at) ? block.position.y : feetY;
     try {
       await runGoto(instance, block.position.x, standY, block.position.z, 3, token, () => {}, {
         canDig: false,
@@ -457,7 +513,7 @@ async function runDirectWorldGather(
         timeoutMs: 30_000
       });
     } catch {
-      skipped.add(key);
+      skipAround(block.position);
       noProgress++;
       if (noProgress >= 8) throw new Error(`${requested}: no reachable block nearby`);
       continue;

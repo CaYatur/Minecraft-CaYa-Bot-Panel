@@ -49,7 +49,7 @@ export interface BotConfig {
   auth?: BotAuthType;
   accountId?: string | null;
   authorizedPlayers: string[];
-  inventory: { autoBestGear: boolean; bannedItems: string[]; keepItems: string[] };
+  inventory: { autoBestGear: boolean; autoPlaceChest?: boolean; bannedItems: string[]; keepItems: string[] };
   combat: {
     defendMode: "off" | "mob" | "player" | "all";
     /** öz savunma tarama yarıçapı */

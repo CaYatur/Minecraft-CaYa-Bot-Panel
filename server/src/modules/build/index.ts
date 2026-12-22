@@ -8,8 +8,10 @@ import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { distToBlock, itemNameForBlock, pathNear, placeBlockAt, PLACE_REACH } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
-import { ChestStockIndex, fetchFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
+import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
+import { planStage } from "./stage";
+import { attachOffset, preferredOffsets, wantedHalf } from "./attach";
 import { normalizeRotateY, type BuildTransform, type RotateY } from "./transform";
 import {
   emptyBuildRuntime,
@@ -1056,7 +1058,29 @@ export class BuildService {
       if (!b) return false;
       return !isReplaceableBlock(b.name);
     };
-    const hasSupport = (job: BuildJob): boolean => worldSolid(job.wx, job.wy - 1, job.wz);
+    const hasSupport = (job: BuildJob): boolean => {
+      const at = attachOffset(job.name, job.block.properties);
+      return worldSolid(job.wx + (at?.[0] ?? 0), job.wy + (at?.[1] ?? -1), job.wz + (at?.[2] ?? 0));
+    };
+    const jobAt = new Map<string, BuildJob>(board.all.map((j) => [keyOf(j.wx, j.wy, j.wz), j]));
+    /**
+     * The block this one hangs on (issue #16) is part of the build and still to come: a lantern
+     * placed before its ceiling would stand on the floor. Only waits for blocks that can be placed
+     * on their own, so two blocks never wait for each other.
+     */
+    const waitsForNeighbor = (job: BuildJob): boolean => {
+      const props = job.block.properties;
+      if (!attachOffset(job.name, props) && wantedHalf(job.name, props) !== "top") return false;
+      const cells = preferredOffsets(job.name, props);
+      if (!cells) return false;
+      if (cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z))) return false;
+      return cells.some(([x, y, z]) => {
+        const other = jobAt.get(keyOf(job.wx + x, job.wy + y, job.wz + z));
+        if (!other || other.done) return false;
+        const otherProps = other.block.properties;
+        return !attachOffset(other.name, otherProps) && wantedHalf(other.name, otherProps) !== "top";
+      });
+    };
 
     let stickyJob: BuildJob | null = null;
     const missingNames = new Set<string>();
@@ -1167,7 +1191,7 @@ export class BuildService {
       const p = bot.entity.position;
       const cands = board
         .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.4)
-        .filter((job) => job.retryAt <= now && hasItemFor(job.name));
+        .filter((job) => job.retryAt <= now && hasItemFor(job.name) && !waitsForNeighbor(job));
       if (!cands.length) return 0;
       // group by item so equips batch; lower first for support
       cands.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.wy - b.wy));
@@ -1205,11 +1229,21 @@ export class BuildService {
 
     /** Choose the next target according to the placement mode. */
     const pickNext = (): BuildJob | null => {
+      const chosen = pickFrom(false);
+      if (chosen) return chosen;
+      // Only blocks that wait for a neighbour are left. Place them as they are when that neighbour
+      // cannot come: nothing else is placeable and its material could not be found.
+      if (!creative && acquireStalls === 0) return null;
+      if (board.openJobs().some((j) => hasItemFor(j.name) && !waitsForNeighbor(j))) return null;
+      return pickFrom(true);
+    };
+    const pickFrom = (evenWaiting: boolean): BuildJob | null => {
       const bot = instance.bot;
       if (!bot?.entity) return null;
       const now = Date.now();
       const p = bot.entity.position;
-      const accept = (job: BuildJob) => job.retryAt <= now && hasItemFor(job.name);
+      const accept = (job: BuildJob) =>
+        job.retryAt <= now && hasItemFor(job.name) && (evenWaiting || !waitsForNeighbor(job));
 
       if (stickyJob && board.isOpen(stickyJob) && accept(stickyJob)) return stickyJob;
 
@@ -1402,7 +1436,7 @@ export class BuildService {
         // nothing placeable right now: deferred timers or missing items
         const open = board.openJobs();
         const now = Date.now();
-        const withItems = open.filter((j) => hasItemFor(j.name));
+        const withItems = open.filter((j) => hasItemFor(j.name) && !waitsForNeighbor(j));
         if (withItems.length) {
           const soonest = Math.min(...withItems.map((j) => j.retryAt));
           await sleep(Math.max(60, Math.min(500, soonest - now)));
@@ -1589,6 +1623,40 @@ export class BuildService {
     }
   }
 
+  /** What to bring from storage for the next blocks (`first` ahead of all others), by block name. */
+  private stageMaterials(ctx: LoopCtx, first?: BuildJob): Map<string, number> {
+    const bot = this.instance.bot;
+    if (!bot) return new Map();
+    const itemOf = (name: string) => itemNameForBlock(name)[0] ?? name;
+    // blocks placed from the same item (torch / wall_torch) count as one material
+    const blockForItem = new Map<string, string>();
+    const material = (name: string) => {
+      const item = itemOf(name);
+      if (!blockForItem.has(item)) blockForItem.set(item, name);
+      return blockForItem.get(item)!;
+    };
+    const me = bot.entity.position;
+    const dist = (j: BuildJob) => Math.hypot(j.wx - me.x, j.wz - me.z);
+    const printer = ctx.placeOrder === "printer";
+    const rest = ctx.board
+      .openJobs()
+      .filter((j) => j !== first)
+      .map((job) => ({ job, d: printer ? job.ord : dist(job) }))
+      .sort((a, b) => a.job.wy - b.job.wy || a.d - b.d)
+      .map((r) => r.job.name);
+    return planStage({
+      upcoming: (first ? [first.name, ...rest] : rest).map(material),
+      have: (name) => this.countHaveItem(itemNameForBlock(name)),
+      stock: (name) => this.stock.stockOf(itemNameForBlock(name)),
+      stackSize: (name) => bot.registry.itemsByName[itemOf(name)]?.stackSize ?? 64,
+      partialRoom: (name) => {
+        const size = bot.registry.itemsByName[itemOf(name)]?.stackSize ?? 64;
+        return bot.inventory.items().reduce((sum, it) => sum + (it.name === itemOf(name) ? Math.max(0, size - it.count) : 0), 0);
+      },
+      freeSlots: bot.inventory.emptySlotCount()
+    });
+  }
+
   /** Survival just-in-time item supply for one job (ledger fetch first). */
   private async ensureItemFor(ctx: LoopCtx, job: BuildJob): Promise<boolean> {
     const { token, needLedger } = ctx;
@@ -1602,11 +1670,13 @@ export class BuildService {
         await makeInventoryRoom(this.instance, this.stock, new Set(names), 3, token, (l) => this.setActivity(l, job.name));
       }
       const space = this.instance.bot ? inventorySpaceFor(this.instance.bot, names[0] ?? job.name) : 0;
-      const wanted = Math.max(1, Math.min(remainingNeed, space));
+      const stage = this.stageMaterials(ctx, job);
+      const wanted = Math.max(1, Math.min(stage.get(job.name) ?? remainingNeed, space));
       this.setActivity(`Fetching from marked storage: ${job.name} ×${wanted}`, job.name);
-      const got = await fetchFromStorage(this.instance, this.stock, names, wanted, token, (l) =>
-        this.setActivity(l, job.name)
-      );
+      // same trip: whatever the next blocks need, as far as the inventory goes (issue #19)
+      const wants = [{ names, count: wanted }];
+      for (const [name, count] of stage) if (name !== job.name) wants.push({ names: itemNameForBlock(name), count });
+      const got = await fetchManyFromStorage(this.instance, this.stock, wants, token, (l) => this.setActivity(l, job.name));
       this.refreshMaterialsFromLedger(needLedger, true);
       if (got > 0) return this.hasItemForBlock(job.name);
     }
@@ -1691,19 +1761,24 @@ export class BuildService {
       if (token.cancelled) throw e;
     }
 
-    // ledger fetch for the top few missing materials
-    for (const m of missing.slice(0, 3)) {
-      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-      const names = itemNameForBlock(m.name);
-      if (this.stock.stockOf(names) <= 0) continue;
+    // one storage round for the blocks that come next, not a walk per material (issue #19)
+    if (this.stock.stockOf(allNames) > 0) {
       if (bot.inventory.emptySlotCount() < 2) {
-        await makeInventoryRoom(this.instance, this.stock, new Set(names), 3, token, (l) => this.setActivity(l));
+        await makeInventoryRoom(this.instance, this.stock, allNames, 3, token, (l) => this.setActivity(l));
       }
-      const space = inventorySpaceFor(bot, names[0] ?? m.name);
-      const wanted = Math.max(1, Math.min(needLedger.get(m.name) ?? 1, space));
-      this.setActivity(`Fetching from marked storage: ${m.name} ×${wanted}`, m.name);
-      await fetchFromStorage(this.instance, this.stock, names, wanted, token, (l) => this.setActivity(l, m.name));
-      this.refreshMaterialsFromLedger(needLedger, true);
+      const stage = this.stageMaterials(ctx);
+      if (stage.size) {
+        const label = [...stage].map(([name, count]) => `${name} ×${count}`).slice(0, 4).join(", ");
+        this.setActivity(`Fetching from marked storage: ${label}${stage.size > 4 ? "…" : ""}`, [...stage.keys()][0] ?? null);
+        await fetchManyFromStorage(
+          this.instance,
+          this.stock,
+          [...stage].map(([name, count]) => ({ names: itemNameForBlock(name), count })),
+          token,
+          (l) => this.setActivity(l)
+        );
+        this.refreshMaterialsFromLedger(needLedger, true);
+      }
     }
 
     if (countAll() > before) {

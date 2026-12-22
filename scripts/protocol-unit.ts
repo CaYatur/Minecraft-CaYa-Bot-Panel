@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
-import { compatInfoFor, installProtocolCompat } from "../server/src/core/protocolCompat";
+import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
 let failures = 0;
@@ -34,6 +34,34 @@ function fakeBot(version: string) {
   const tick = (state: Record<string, unknown>) => (bot[HOOK] as { onTick(s: unknown): void }).onTick(state);
   return { bot, client, sent, handle, tick };
 }
+
+/** What mineflayer 4.39.0 makes of the angles (lib/conversions.js). */
+const yawFromByte = (b: number) => (((Math.PI - (b * 360) / 256 / (180 / Math.PI)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+function entityTeleportChecks() {
+  console.log("entity_teleport on 1.21.2+");
+  const none = { x: false, y: false, z: false, yaw: false, pitch: false, dx: false, dy: false, dz: false, yawDelta: false };
+  const cow = () => ({ position: new Vec3(100, 64, 200), velocity: new Vec3(0.1, 0, 0), yaw: Math.PI, pitch: 0 });
+  const base = { entityId: 7, x: 5, y: 1, z: -3, dx: 0, dy: 0.4, dz: 0, yaw: 90, pitch: 0, onGround: true };
+
+  const abs: Record<string, unknown> = { ...base, flags: { ...none } };
+  let e = cow();
+  normalizeEntityTeleport(abs, e);
+  assert("absolute teleport keeps its position", abs.x === 5 && abs.y === 1 && abs.z === -3);
+  assert("90 degrees is read as 90 degrees", Math.abs(yawFromByte(abs.yaw as number) - Math.PI / 2) < 1e-9, String(abs.yaw));
+  assert("teleport velocity is applied", e.velocity.x === 0 && e.velocity.y === 0.4);
+
+  const rel: Record<string, unknown> = { ...base, flags: { ...none, x: true, y: true, z: true, yaw: true, dx: true } };
+  e = cow();
+  normalizeEntityTeleport(rel, e);
+  assert("relative teleport is added to the position", rel.x === 105 && rel.y === 65 && rel.z === 197, `${rel.x},${rel.y},${rel.z}`);
+  assert("relative velocity is added", e.velocity.x === 0.1 && e.velocity.y === 0.4);
+
+  const old: Record<string, unknown> = { entityId: 7, x: 5, y: 1, z: -3, yaw: 64, pitch: 0, onGround: true };
+  normalizeEntityTeleport(old, cow());
+  assert("pre-1.21.2 layout is untouched", old.yaw === 64 && old.x === 5);
+}
+entityTeleportChecks();
 
 const control = (patch: Record<string, boolean> = {}) => ({
   forward: false,

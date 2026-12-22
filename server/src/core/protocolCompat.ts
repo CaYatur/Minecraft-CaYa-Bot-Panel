@@ -18,6 +18,9 @@ import type { Bot } from "mineflayer";
  * 6. 1.21.2+ teleports carry a velocity of their own, which mineflayer ignores.
  * 7. 1.21+ attribute ids are decoded with a shifted name table (movement speed
  *    arrives as "scale"), so speed effects never reached the physics.
+ * 8. 1.21.2+ entity teleports may be relative and carry degrees and a velocity;
+ *    mineflayer reads them as absolute with byte angles, so the entity ended up
+ *    near 0,0 or facing the wrong way. Fixed upstream in mineflayer 4.39.1.
  *
  * Every packet below describes exactly the state the physics simulated in that
  * tick, in vanilla order: input → movement → tick_end.
@@ -145,6 +148,57 @@ export function compatInfoFor(version: string): CompatInfo {
   return { tickEnd, fullInput, entityActionNames, attributeFix };
 }
 
+interface TeleportedEntity {
+  position: { x: number; y: number; z: number };
+  velocity: { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown };
+  yaw: number;
+  pitch: number;
+}
+
+/**
+ * Rewrites a 1.21.2+ entity_teleport into what mineflayer 4.39.0 expects (absolute position, byte
+ * angles) and applies the velocity it ignores. Older layouts are left alone. Exported for unit tests.
+ */
+export function normalizeEntityTeleport(packet: Params, entity: TeleportedEntity | undefined): void {
+  const f = packet.flags as Record<string, boolean> | undefined;
+  if (!f || typeof f !== "object" || typeof packet.dx !== "number") return;
+  const n = (key: string) => packet[key] as number;
+  const oldYaw = entity ? toNotchianYaw(entity.yaw) : 0;
+  const oldPitch = entity ? toNotchianPitch(entity.pitch) : 0;
+  const yaw = (f.yaw ? oldYaw : 0) + n("yaw");
+  const pitch = (f.pitch ? oldPitch : 0) + n("pitch");
+  if (entity) {
+    if (f.x) packet.x = entity.position.x + n("x");
+    if (f.y) packet.y = entity.position.y + n("y");
+    if (f.z) packet.z = entity.position.z + n("z");
+    let { x: vx, y: vy, z: vz } = entity.velocity;
+    if (f.yawDelta) {
+      // vanilla turns the kept velocity with the entity: Vec3.xRot, then Vec3.yRot
+      const xr = ((oldPitch - pitch) * Math.PI) / 180;
+      const yr = ((oldYaw - yaw) * Math.PI) / 180;
+      const y1 = vy * Math.cos(xr) + vz * Math.sin(xr);
+      const z1 = vz * Math.cos(xr) - vy * Math.sin(xr);
+      const x2 = vx * Math.cos(yr) + z1 * Math.sin(yr);
+      vz = z1 * Math.cos(yr) - vx * Math.sin(yr);
+      vx = x2;
+      vy = y1;
+    }
+    entity.velocity.set((f.dx ? vx : 0) + n("dx"), (f.dy ? vy : 0) + n("dy"), (f.dz ? vz : 0) + n("dz"));
+  }
+  packet.yaw = (yaw * 256) / 360;
+  packet.pitch = (pitch * 256) / 360;
+}
+
+/** mineflayer reads the 1.21.2+ entity teleport itself from 4.39.1 on. */
+function mineflayerReadsEntityTeleport(): boolean {
+  try {
+    const [major = 0, minor = 0, patch = 0] = req<{ version: string }>("mineflayer/package.json").version.split(".").map(Number);
+    return major > 4 || (major === 4 && (minor > 39 || (minor === 39 && patch >= 1)));
+  } catch {
+    return false;
+  }
+}
+
 export interface ProtocolCompatHandle {
   info: CompatInfo | null;
   stats: { setbacks: number; lastSetbackAt: number };
@@ -198,6 +252,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   client.write = (name: string, params: Params) => {
     if (own || !info) return rawWrite(name, params);
     if (info.fullInput && name === "player_input") return; // the full key state goes out each tick instead
+    if (info.tickEnd && name === "tick_end") return; // mineflayer 4.39.1+ sends its own; one per tick is enough
     if (name === "entity_action" && params && typeof params.actionId === "number" && info.entityActionNames) {
       const legacy = LEGACY_ENTITY_ACTIONS[params.actionId];
       if (!legacy || !info.entityActionNames.has(legacy)) return; // sneak lives in player_input now
@@ -330,6 +385,12 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }
   };
   client.prependListener("entity_update_attributes", fixAttributes);
+
+  if (!mineflayerReadsEntityTeleport()) {
+    client.prependListener("entity_teleport", (packet: Params) => {
+      normalizeEntityTeleport(packet, bot.entities?.[packet.entityId as number] as unknown as TeleportedEntity | undefined);
+    });
+  }
 
   bot.once("login", () => {
     try {

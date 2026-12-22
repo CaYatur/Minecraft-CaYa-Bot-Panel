@@ -1070,7 +1070,9 @@ export class FarmService {
       count: 12
     });
     if (!positions.length) {
-      throw new Error("No chest/barrel within 64 blocks (house chests count — bot must be able to walk to the door).");
+      // a remembered chest, or a new one from the wood the bot carries (issue #19)
+      await depositToChest(this.instance, { items, keepCounts, searchRadius: 64 }, token, report);
+      return;
     }
     let lastErr: unknown;
     for (const pos of positions) {

@@ -8,6 +8,24 @@ The release after **1.0.4** is **3.0.5**. There was never a 2.x release and no 3
 
 The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation templates, the bot view and the Windows installer) was first marked 1.0.5. That tag was withdrawn before it was published, and the batch was released as 3.0.5 instead, because it changed how the panel is used far more than a patch release would suggest (sign-in, stored secrets, a desktop installer). Nothing was skipped: every change between 1.0.4 and 3.0.5 is listed under 3.0.5 below. From 3.0.5 on, versions move one step at a time again.
 
+## Unreleased
+
+### Added
+- **The bot makes its own storage** ([#19](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/19)). When it deposits and no chest or barrel is in range, it first walks to a chest it remembers (up to 96 blocks). If there is none it places a chest next to itself, crafted from the wood it carries (3 logs are enough, table included). It does not go out to cut trees for it, and leaves farmland alone. Can be turned off in the bot's Inventory tab ("Place a chest when none is near").
+- **Builds fetch materials in stages** ([#19](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/19)). A trip to storage now brings everything the next blocks need, as far as the inventory goes, and opens each chest once. A 96-block build with 8 materials opened the chest 2 times instead of 9.
+
+### Fixes
+- **Hanging, wall-mounted and turned blocks in builds** ([#16](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/16)). Upside-down stairs, top slabs, hanging lanterns, ladders, wall torches, buttons and levers are now clicked against the block they belong to, and wait for it when it is still to be built. Stairs, chests, furnaces, doors, gates and beds keep the direction the schematic asks for. Next to a chest, furnace or door the bot sneaks to place instead of opening it. In a test house with 162 blocks, 3.0.9 got 6 to 9 of them wrong; now all of them match.
+- **Gathering dug buried blocks** right under the bot, where the drop could not be picked up. It now takes blocks it can walk up to first, instead of ones buried or in a cave below, and looks around for them before it gives up.
+- **collect_blocks** crashed on a block without a position ([#46](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/46)).
+- **mine_ore** did not pick up raw iron, copper and gold ([#47](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/47)).
+- **craft_item** chose recipes it could not read ([#48](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/48)).
+- **deposit_items** reported a failure although the items were stored ([#49](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/49)).
+- **Crafting with shared raw materials.** A wooden pickaxe from 3 planks and some logs failed with "Recipe not applicable", because the sticks used up the planks of the head. The bot now checks all ingredients again before it crafts, makes the crafting table first, uses the wood it holds or the trees nearby instead of a random wood type, and no longer gathers more smelting input than it needs. The craft preview counts the same way.
+- **Crafting several at once** lost some of the crafts on 1.21.x (5 logs gave 12 planks instead of 16), and the chain then stopped. Crafts now go one at a time with a short pause.
+- **Making room during a build** put every unprotected item into the chest instead of just enough to free a few slots.
+- **Entity teleports on 1.21.2+** with relative coordinates or rotation were read as absolute, so an entity could end up near 0,0 or face the wrong way.
+
 ## 3.0.9 — 2026-12-09
 
 Bug-fix release for [#44](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/44).
