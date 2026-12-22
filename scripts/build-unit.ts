@@ -22,7 +22,7 @@ import { attachOffset, cardinalOfYaw, lookFacing, preferredOffsets, wantedHalf, 
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
-import { itemNameForBlock, placeBlockAt } from "../server/src/modules/build/place";
+import { itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -71,6 +71,15 @@ function fakeBot(blocks: Record<string, string>, strict: boolean) {
     placeBlock: async (ref: never, face: Vec3) => put(ref, face, false)
   };
   return { bot, log, sneaks: () => sneaking, instance: { bot, status: "online", config: { movement: { scaffoldBlocks: [] } } } };
+}
+
+function doors() {
+  const gate = { name: "oak_fence_gate", props: { facing: "south", open: false } };
+  assert("a gate left open is closed again", leftOpen(gate, { name: "oak_fence_gate", open: true }));
+  assert("a closed one is left alone", !leftOpen(gate, { name: "oak_fence_gate", open: false }));
+  assert("a door the schematic wants open stays open", !leftOpen({ name: "oak_door", props: { open: true } }, { name: "oak_door", open: true }));
+  assert("the upper half is not clicked a second time", !leftOpen({ name: "oak_door", props: { half: "upper" } }, { name: "oak_door", open: true }));
+  assert("an iron door cannot be closed by hand", !leftOpen({ name: "iron_door", props: {} }, { name: "iron_door", open: true }));
 }
 
 /** Reaching blocks high in the air (issue #16). */
@@ -241,6 +250,7 @@ async function main() {
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
   towers();
+  doors();
   await placing();
 
   console.log(failures ? `\nFAILED ${failures}` : "\nbuild rules passed");

@@ -7,7 +7,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
+import { closeOpened, distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
@@ -977,6 +977,7 @@ export class BuildService {
       });
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
+      if (!token.cancelled) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token);
 
       if (token.cancelled) {
         this.setPhase("cancelled", "cancelled");

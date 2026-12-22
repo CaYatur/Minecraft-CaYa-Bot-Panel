@@ -1076,6 +1076,52 @@ export async function reachForCleanup(
   await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, 2.8, token, { clearGoal: true, timeoutMs: 9_000 });
 }
 
+/** The schematic wants this door, gate or trapdoor closed and it stands open. */
+export function leftOpen(
+  wanted: { name: string; props?: Record<string, string | number | boolean> },
+  now: { name: string; open: unknown } | null
+): boolean {
+  if (!/_(door|fence_gate|trapdoor)$/.test(wanted.name) || wanted.name.startsWith("iron_")) return false;
+  if (wanted.props?.half === "upper" && wanted.name.endsWith("_door")) return false;
+  if (String(wanted.props?.open ?? "false") !== "false") return false;
+  return Boolean(now) && namesMatch(now!.name, wanted.name) && String(now!.open) === "true";
+}
+
+/** The bot walks through the doors and gates it builds; close the ones it left open. */
+export async function closeOpened(
+  instance: BotInstance,
+  jobs: ReadonlyArray<{ wx: number; wy: number; wz: number; name: string; props?: Record<string, string | number | boolean> }>,
+  token: TaskToken
+): Promise<void> {
+  for (let pass = 0; pass < 2; pass++) {
+    let open = 0;
+    for (const job of jobs) {
+      const bot = instance.bot;
+      if (token.cancelled || !bot?.entity) return;
+      const pos = v3(job.wx, job.wy, job.wz);
+      const state = () => {
+        const b = bot.blockAt(pos);
+        return b ? { name: b.name, open: (b.getProperties() as { open?: unknown }).open } : null;
+      };
+      if (!/_(door|fence_gate|trapdoor)$/.test(job.name) || !leftOpen(job, state())) continue;
+      open++;
+      try {
+        if (placeDist(bot, job.wx + 0.5, job.wy + 0.5, job.wz + 0.5) > 4) {
+          await pathNear(instance, job.wx + 0.5, job.wy, job.wz + 0.5, 2.5, token, { clearGoal: true, timeoutMs: 8_000 });
+        }
+        if (occupancyRelation(bot, pos) !== "none") await stepAside(instance, token, pos);
+        const block = bot.blockAt(pos);
+        if (!block || !leftOpen(job, state())) continue;
+        await boundedOp(bot.activateBlock(block), token, PLACE_TIMEOUT_MS, "close door");
+        await sleep(200);
+      } catch (e) {
+        if (token.cancelled) throw e;
+      }
+    }
+    if (!open) return;
+  }
+}
+
 /** The last step into a cell next to the bot; the walk ends just short of it. */
 async function stepInto(bot: Bot, x: number, y: number, z: number, token: TaskToken): Promise<void> {
   const until = Date.now() + 1_000;
