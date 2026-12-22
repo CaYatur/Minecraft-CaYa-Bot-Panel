@@ -9,6 +9,7 @@ import type { Bot } from "mineflayer";
 import {
   DROP_SOURCE_BLOCKS,
   directBlockMatcher,
+  isNaturalGround,
   isOpenBlock,
   isWithinWalk,
   dropMatchesRequested,
@@ -56,6 +57,9 @@ console.log("#46 collect_blocks palette matcher (null position)");
   assert("a block under the open cell is open", isOpenBlock({ position: { x: 1, y: -1, z: 0 } }, cell));
   assert("a buried block is not open", !isOpenBlock({ position: { x: 0, y: -1, z: 0 } }, cell));
   assert("a palette block is not open and does not throw", !isOpenBlock({ position: null }, cell));
+
+  assert("a stuck bot may dig dirt and stone", isNaturalGround("dirt") && isNaturalGround("stone"));
+  assert("but nothing somebody built", !["oak_planks", "stone_bricks", "cobblestone", "chest", "glass"].some(isNaturalGround));
 
   // ground at y 60 and below, a cave at y 40, an oak log at y 70 above x 5
   const land = (x: number, y: number, _z: number) =>

@@ -153,6 +153,27 @@ function entityExists(bot: Bot, id: number | undefined): boolean {
 }
 
 /**
+ * The last step: a path ends one block short, and a drop in the hole that was just dug is too low
+ * to be picked up from there. Only for a drop at most one block down, so the bot never walks off a ledge.
+ */
+async function stepOnto(bot: Bot, drop: DropEntityLike, token: TaskToken): Promise<void> {
+  const until = Date.now() + 900;
+  try {
+    while (!token.cancelled && Date.now() < until && entityExists(bot, drop.id)) {
+      const me = bot.entity.position;
+      const p = drop.position;
+      const flat = Math.hypot(p.x - me.x, p.z - me.z);
+      if (flat < 0.35 || flat > 2.2 || p.y < me.y - 1.4 || p.y > me.y + 1.2) break;
+      await bot.lookAt(p.offset(0, 0.2, 0), true);
+      bot.setControlState("forward", true);
+      await sleep(60);
+    }
+  } finally {
+    bot.setControlState("forward", false);
+  }
+}
+
+/**
  * Yerdeki item entity'lerini gerçekten kaybolmain veya inventory artmain kadar takip eder.
  * Eski kod yalnızca targete yürüdüğü for, pickup gerçekleşmese bile başarı sayıyordu.
  */
@@ -162,7 +183,9 @@ export async function runSmartCollectDrops(
   radius: number,
   token: TaskToken,
   report: ProgressFn,
-  maxDurationMs = 45_000
+  maxDurationMs = 45_000,
+  /** right after a dig: one walk to the drop, no parkour, and no second try when there is no way to it */
+  quick = false
 ): Promise<number> {
   const bot = requireBot(instance);
   const normalizedFilter = filter?.replace(/^minecraft:/, "").toLowerCase();
@@ -177,7 +200,7 @@ export async function runSmartCollectDrops(
       if (bot.entity.position.distanceTo(entity.position) > radius) return false;
       const name = droppedItemName(entity, bot);
       if (!dropMatchesRequested(name, normalizedFilter)) return false;
-      if ((failures.get(entity.id) ?? 0) >= 3) return false;
+      if ((failures.get(entity.id) ?? 0) >= (quick ? 2 : 3)) return false;
       return true;
     });
 
@@ -204,7 +227,16 @@ export async function runSmartCollectDrops(
     });
 
     const dist = bot.entity.position.distanceTo(target.position);
-    const gotoTimeout = Math.max(4_000, Math.min(8_000, 2_500 + dist * 400));
+    const gotoTimeout = quick ? 3_500 : Math.max(4_000, Math.min(8_000, 2_500 + dist * 400));
+    if (quick) {
+      // most drops land a step away; no path search needed for those
+      await stepOnto(bot, target, token);
+      await sleep(120);
+      if (!entityExists(bot, target.id) || totalInventoryCount(bot) > beforeAll) {
+        verified++;
+        continue;
+      }
+    }
     try {
       await runGoto(
         instance,
@@ -214,15 +246,16 @@ export async function runSmartCollectDrops(
         1,
         token,
         () => {},
-        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false }
+        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false, ...(quick ? { parkour: false } : {}) }
       );
     } catch {
-      failures.set(target.id, (failures.get(target.id) ?? 0) + 1);
+      failures.set(target.id, (failures.get(target.id) ?? 0) + (quick ? 3 : 1));
       await sleep(120);
       continue;
     }
 
-    const waitUntil = Date.now() + 2_400;
+    if (quick) await stepOnto(bot, target, token);
+    const waitUntil = Date.now() + (quick ? 900 : 2_400);
     let picked = false;
     while (!token.cancelled && Date.now() < waitUntil) {
       const afterAll = totalInventoryCount(bot);
@@ -266,11 +299,12 @@ export async function runSmartCollectDrops(
 export async function collectDropsAfterDig(
   instance: BotInstance,
   filter: string | undefined,
-  token: TaskToken
+  token: TaskToken,
+  quick = false
 ): Promise<void> {
   await sleep(120);
   try {
-    await runSmartCollectDrops(instance, filter, 8, token, () => {}, 14_000);
+    await runSmartCollectDrops(instance, filter, 8, token, () => {}, quick ? 9_000 : 14_000, quick);
   } catch {
     // Kazma işlemini yalnızca pickup best-effort hatası yüzünden failed sayma.
   }
@@ -440,6 +474,11 @@ export function isWithinWalk(
   });
 }
 
+/** Ground as the world makes it: what a bot stuck in its own pit may dig through to get out. */
+export function isNaturalGround(name: string): boolean {
+  return /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|stone|granite|diorite|andesite|deepslate|tuff|sand|red_sand|gravel|clay|snow|snow_block|netherrack|end_stone)$/.test(name);
+}
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -472,6 +511,7 @@ async function runDirectWorldGather(
     bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
     bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
   let searched = false;
+  let noWay = 0;
   /** Blocks next to one that could not be reached are out of reach too. */
   const skipAround = (p: { x: number; y: number; z: number }) => {
     for (let dx = -2; dx <= 2; dx++)
@@ -510,9 +550,13 @@ async function runDirectWorldGather(
         canDig: false,
         allowPlace: false,
         parkour: true,
-        timeoutMs: 30_000
+        timeoutMs: 30_000,
+        // no way to three in a row: the bot sits in a pit it dug, let it dig itself out
+        ...(noWay >= 3 && instance.config.movement.canDig !== false ? { breakOnly: isNaturalGround } : {})
       });
+      noWay = 0;
     } catch {
+      noWay++;
       skipAround(block.position);
       noProgress++;
       if (noProgress >= 8) throw new Error(`${requested}: no reachable block nearby`);
@@ -550,7 +594,7 @@ async function runDirectWorldGather(
           /* */
         }
       });
-      await collectDropsAfterDig(instance, requested, token);
+      await collectDropsAfterDig(instance, requested, token, true);
     } catch (error) {
       skipped.add(key);
       noProgress++;
@@ -564,6 +608,8 @@ async function runDirectWorldGather(
 
     got = countHave();
     noProgress = got > before ? 0 : noProgress + 1;
+    // the drop fell where the bot cannot get it, down a slope for example: dig somewhere else
+    if (got <= before) skipAround(block.position);
     report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
     if (noProgress >= 8) throw new Error(`${requested}: dug but drop did not enter inventory`);
   }
