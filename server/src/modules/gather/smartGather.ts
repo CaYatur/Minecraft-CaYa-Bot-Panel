@@ -152,18 +152,69 @@ function entityExists(bot: Bot, id: number | undefined): boolean {
   return Boolean(bot.entities[id]);
 }
 
+type Point = { x: number; y: number; z: number };
+type StepWorld = { solid(x: number, y: number, z: number): boolean; hurts(x: number, y: number, z: number): boolean };
+
+const HURTS = /^(lava|flowing_lava|fire|soul_fire|cactus|magma_block|campfire|soul_campfire|sweet_berry_bush|wither_rose|powder_snow|cobweb)$/;
+
+/** The drop lies on something: a falling one would lead the bot over the edge after it. */
+export function dropLanded(world: StepWorld, drop: Point): boolean {
+  return world.solid(Math.floor(drop.x), Math.floor(drop.y - 0.3), Math.floor(drop.z));
+}
+
+/**
+ * Walking straight from `me` to `drop` is safe: every column on the way, and half a block past the
+ * drop, has a floor at most one block below the feet, and nothing that hurts touches the body.
+ */
+export function stepIsSafe(world: StepWorld, me: Point, drop: Point): boolean {
+  const flat = Math.hypot(drop.x - me.x, drop.z - me.z);
+  if (flat === 0) return true;
+  const ux = (drop.x - me.x) / flat;
+  const uz = (drop.z - me.z) / flat;
+  const feet = Math.floor(me.y + 0.01);
+  for (let d = 0; d <= flat + 0.5; d += 0.2) {
+    const x = me.x + ux * d;
+    const z = me.z + uz * d;
+    const floor = [feet, feet - 1, feet - 2].some((y) => world.solid(Math.floor(x), y, Math.floor(z)));
+    if (!floor && d > 0) return false;
+    for (const ox of [-0.31, 0.31]) {
+      for (const oz of [-0.31, 0.31]) {
+        for (let y = feet - 2; y <= feet + 1; y++) {
+          // below a solid block nothing can reach the bot
+          if (y === feet - 2 && world.solid(Math.floor(x + ox), feet - 1, Math.floor(z + oz))) continue;
+          if (world.hurts(Math.floor(x + ox), y, Math.floor(z + oz))) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * The last step: a path ends one block short, and a drop in the hole that was just dug is too low
- * to be picked up from there. Only for a drop at most one block down, so the bot never walks off a ledge.
+ * to be picked up from there. Only on safe ground; everything else is left to the pathfinder.
  */
 async function stepOnto(bot: Bot, drop: DropEntityLike, token: TaskToken): Promise<void> {
   const until = Date.now() + 900;
+  const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z));
+  const world: StepWorld = {
+    solid: (x, y, z) => at(x, y, z)?.boundingBox === "block",
+    // a chunk that is not loaded counts as dangerous
+    hurts: (x, y, z) => HURTS.test(at(x, y, z)?.name ?? "lava")
+  };
   try {
+    bot.setControlState("sprint", false);
     while (!token.cancelled && Date.now() < until && entityExists(bot, drop.id)) {
       const me = bot.entity.position;
       const p = drop.position;
       const flat = Math.hypot(p.x - me.x, p.z - me.z);
       if (flat < 0.35 || flat > 2.2 || p.y < me.y - 1.4 || p.y > me.y + 1.2) break;
+      if (!dropLanded(world, p)) {
+        bot.setControlState("forward", false);
+        await sleep(60);
+        continue;
+      }
+      if (!stepIsSafe(world, me, p)) break;
       await bot.lookAt(p.offset(0, 0.2, 0), true);
       bot.setControlState("forward", true);
       await sleep(60);
