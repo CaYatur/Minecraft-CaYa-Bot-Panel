@@ -20,6 +20,8 @@ export class ScaffoldTracker {
   private stack: ScaffoldRecord[] = [];
   /** structure landed here → never dig */
   private protectedCells = new Set<string>();
+  /** cells the finished build fills; towers stay out of them */
+  private plannedCells = new Set<string>();
 
   get count(): number {
     return this.stack.length;
@@ -38,6 +40,14 @@ export class ScaffoldTracker {
     if (this.protectedCells.has(k)) return; // structure cell is not scaffold
     if (this.stack.some((r) => this.key(r.x, r.y, r.z) === k)) return;
     this.stack.push({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name });
+  }
+
+  setPlanned(cells: Iterable<{ x: number; y: number; z: number }>) {
+    this.plannedCells = new Set([...cells].map((c) => this.key(c.x, c.y, c.z)));
+  }
+
+  isPlanned(x: number, y: number, z: number): boolean {
+    return this.plannedCells.has(this.key(x, y, z));
   }
 
   isProtected(x: number, y: number, z: number): boolean {

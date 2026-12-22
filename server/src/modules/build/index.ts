@@ -6,7 +6,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { distToBlock, itemNameForBlock, pathNear, placeBlockAt, PLACE_REACH } from "./place";
+import { distToBlock, itemNameForBlock, pathNear, placeBlockAt, PLACE_REACH, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
@@ -75,6 +75,7 @@ const ACTIVE_PHASES = new Set(["preparing", "acquiring", "building", "verifying"
  * every next step only waits STALL_RECOVERY_MS, so a stuck cell is recovered
  * or failed in ≤ ~40s wall time (18 + 10 + 10).
  */
+const NEIGHBORS = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
 const STALL_MS = 18_000;
 const STALL_RECOVERY_MS = 10_000;
 /** Recovery-step sub-op budgets (issue #6: 6–8s awaits made cancel feel dead). */
@@ -786,6 +787,7 @@ export class BuildService {
     // Linked token: TaskQueue cancel OR panel stop/hardReset (cancelGate) both abort.
     const token = this.linkToken(rawToken);
     this.runnerActive = true;
+    let stopTracking = () => {};
 
     const version = opts.versionHint || "1.20.4";
     const placeOrder = normalizePlaceOrder(opts.placeOrder);
@@ -909,6 +911,18 @@ export class BuildService {
         `origin ${origin.x},${origin.y},${origin.z} · ${jobs.length} blocks · mode=${placeOrder}${creative ? " · creative" : ""}${rotLabel}`
       );
 
+      // the pathfinder bridges with blocks of its own; they are temporary too
+      const trackPlaced = (_old: unknown, placed: { name: string; position: { x: number; y: number; z: number } } | null) => {
+        if (!placed || !this.instance.config.movement.scaffoldBlocks.includes(placed.name)) return;
+        this.scaffolds.record(placed.position.x, placed.position.y, placed.position.z, placed.name);
+      };
+      const trackedBot = this.instance.bot as unknown as {
+        on(e: string, l: typeof trackPlaced): void;
+        removeListener(e: string, l: typeof trackPlaced): void;
+      };
+      trackedBot.on("blockPlaced", trackPlaced);
+      stopTracking = () => trackedBot.removeListener("blockPlaced", trackPlaced);
+
       // ---- main placement loop ----
       await this.placementLoop(ctx);
 
@@ -933,7 +947,7 @@ export class BuildService {
       this.flushEmit();
       this.setPhase("cleanup", "removing temporary blocks…");
       this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
-      const cleanupRes = await cleanupScaffolds(this.instance, this.scaffolds, token, {
+      const cleanup = () => cleanupScaffolds(this.instance, this.scaffolds, token, {
         onProgress: (cleared, left, total) => {
           this.runtime.scaffoldsCleared = cleared;
           this.runtime.scaffoldsLeft = left;
@@ -949,6 +963,13 @@ export class BuildService {
           }
         }
       });
+      const cleanupRes = await cleanup();
+      // walking to the first ones can take new blocks
+      for (let pass = 0; pass < 2 && this.scaffolds.count > 0 && !token.cancelled; pass++) {
+        const more = await cleanup();
+        cleanupRes.cleared += more.cleared;
+        cleanupRes.left += more.left;
+      }
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
 
@@ -1029,6 +1050,7 @@ export class BuildService {
       this.log().error("Build error/cancelled", msg);
       throw e;
     } finally {
+      stopTracking();
       this.runnerActive = false;
       // If user aborted, one last freeze so residual dig/path cannot leave the bot walking.
       if (this.cancelGate.cancelled || rawToken.cancelled) {
@@ -1062,6 +1084,9 @@ export class BuildService {
       const at = attachOffset(job.name, job.block.properties);
       return worldSolid(job.wx + (at?.[0] ?? 0), job.wy + (at?.[1] ?? -1), job.wz + (at?.[2] ?? 0));
     };
+    const hasNeighbor = (job: BuildJob): boolean =>
+      NEIGHBORS.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z));
+    this.scaffolds.setPlanned(board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz })));
     const jobAt = new Map<string, BuildJob>(board.all.map((j) => [keyOf(j.wx, j.wy, j.wz), j]));
     /**
      * The block this one hangs on (issue #16) is part of the build and still to come: a lantern
@@ -1242,21 +1267,24 @@ export class BuildService {
       if (!bot?.entity) return null;
       const now = Date.now();
       const p = bot.entity.position;
-      const accept = (job: BuildJob) =>
-        job.retryAt <= now && hasItemFor(job.name) && (evenWaiting || !waitsForNeighbor(job));
+      const ready = (job: BuildJob) => hasItemFor(job.name) && (evenWaiting || !waitsForNeighbor(job));
+      // blocks in the air wait for the ones that touch something, even while those wait to be retried
+      const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
+      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job));
 
       if (stickyJob && board.isOpen(stickyJob) && accept(stickyJob)) return stickyJob;
 
       if (placeOrder === "printer") {
         // strict floor-first; look a few layers ahead when the floor is blocked
         for (const y of board.openLayersFrom(4)) {
-          const ready = board.openInLayer(y).filter(accept);
-          if (!ready.length) continue;
+          const inLayer = board.openInLayer(y).filter(accept);
+          if (!inLayer.length) continue;
           let best: BuildJob | null = null;
           let bestScore = Infinity;
-          for (const job of ready) {
+          for (const job of inLayer) {
             const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
-            const supportPen = hasSupport(job) ? 0 : 60_000;
+            // a roof in the air grows from the block that holds it
+            const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
             const score = supportPen + job.ord * 10 + d * 2;
             if (score < bestScore) {
               bestScore = score;
@@ -1273,7 +1301,10 @@ export class BuildService {
 
       // nearby-first: nearest placeable, support preferred
       const withSupport = board.nearestOpen(p.x, p.y, p.z, (j) => accept(j) && hasSupport(j));
-      const chosen = withSupport ?? board.nearestOpen(p.x, p.y, p.z, accept);
+      const chosen =
+        withSupport ??
+        board.nearestOpen(p.x, p.y, p.z, (j) => accept(j) && hasNeighbor(j)) ??
+        board.nearestOpen(p.x, p.y, p.z, accept);
       if (chosen) stickyJob = chosen;
       return chosen;
     };
@@ -1525,8 +1556,10 @@ export class BuildService {
       this.emit();
 
       // walk when far — placing softly whatever comes into reach en route
-      if (dist > PLACE_REACH) {
-        await pathNear(instance, next.wx + 0.5, next.wy, next.wz + 0.5, 2.6, token, {
+      const cell = { x: next.wx, y: next.wy, z: next.wz };
+      const stand = dist > PLACE_REACH ? standFor(instance, cell, this.scaffolds) : "none";
+      if (stand !== "none") {
+        await walkToward(instance, cell, stand, 2.6, token, {
           clearGoal: true,
           timeoutMs: 14_000,
           onTick: async () => {

@@ -19,6 +19,7 @@ import {
 import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
+import { findStand, towerToward, towerWorld, type Cell } from "./tower";
 import { v3 } from "./vec3util";
 
 const FACES: [number, number, number][] = [
@@ -290,10 +291,21 @@ export async function pathNear(
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 }
 
+/**
+ * Distance for reaching a block. Players reach from the eyes, so for a block overhead that is what
+ * counts; measured from the feet the bot thought it was 1.6 blocks too low.
+ */
+export function placeDist(bot: Bot, x: number, y: number, z: number): number {
+  const p = bot.entity.position;
+  const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
+  const dy = Math.min(Math.abs(y - p.y), Math.abs(y - p.y - eyeH));
+  return Math.hypot(x - p.x, dy, z - p.z);
+}
+
 export function distToBlock(instance: BotInstance, x: number, y: number, z: number): number {
   const bot = instance.bot;
   if (!bot?.entity) return 999;
-  return dist3(bot, x + 0.5, y + 0.5, z + 0.5);
+  return placeDist(bot, x + 0.5, y + 0.5, z + 0.5);
 }
 
 /** Schematic block name → inventory item name(s) (liquids / special cases) */
@@ -371,14 +383,17 @@ async function placeBlockAtOnce(
   const soft = Boolean(opts?.softSettle || opts?.skipPath);
 
   // --- 1) out of reach: walk FIRST, never force-place from far ---
-  let d = dist3(bot, tx, ty, tz);
+  let d = placeDist(bot, tx, ty, tz);
   if (d > PLACE_REACH) {
     if (opts?.skipPath) return "outofreach";
-    await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, {
-      clearGoal: true,
-      timeoutMs: 12_000
-    });
-    d = dist3(bot, tx, ty, tz);
+    const stand = standFor(instance, target, scaffolds);
+    if (stand !== "none") {
+      await walkToward(instance, target, stand, PATH_RANGE, token, { clearGoal: true, timeoutMs: 12_000 });
+      d = placeDist(bot, tx, ty, tz);
+    }
+    if (d > PLACE_REACH + 1.2 && (await towerNear(instance, target, token, scaffolds))) {
+      d = placeDist(bot, tx, ty, tz);
+    }
     if (d > PLACE_REACH + 1.2) return "outofreach";
   }
 
@@ -392,7 +407,7 @@ async function placeBlockAtOnce(
 
   // wrong block in the cell → break it, then place the right one
   if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
-    if (opts?.skipPath && dist3(bot, tx, ty, tz) > PLACE_REACH) {
+    if (opts?.skipPath && placeDist(bot, tx, ty, tz) > PLACE_REACH) {
       return "outofreach";
     }
     const wrongName = existing.name;
@@ -409,7 +424,7 @@ async function placeBlockAtOnce(
   const item = bot.inventory.items().find((i) => itemNames.includes(i.name));
   if (!item) return "noitem";
 
-  d = dist3(bot, tx, ty, tz);
+  d = placeDist(bot, tx, ty, tz);
   if (opts?.skipPath && d > PLACE_REACH) return "outofreach";
 
   // --- standing inside / on top of the target cell: step aside; tower-jump only for pillars ---
@@ -424,12 +439,12 @@ async function placeBlockAtOnce(
       }
       return "failed";
     }
-    d = dist3(bot, tx, ty, tz);
+    d = placeDist(bot, tx, ty, tz);
   } else if (occ === "under") {
     if (opts?.skipPath) return "outofreach";
     const moved = await stepAside(instance, token, target);
     if (moved) {
-      d = dist3(bot, tx, ty, tz);
+      d = placeDist(bot, tx, ty, tz);
     } else {
       const jumped = await jumpPlaceOnBelow(instance, target, item, name, scaffolds, token);
       if (jumped) return "placed";
@@ -483,10 +498,10 @@ async function placeBlockAtOnce(
   }
 
   // still out of reach (partial path) → approach once more
-  d = dist3(bot, tx, ty, tz);
+  d = placeDist(bot, tx, ty, tz);
   if (!opts?.skipPath && d > PLACE_REACH) {
     await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, { timeoutMs: 10_000 });
-    d = dist3(bot, tx, ty, tz);
+    d = placeDist(bot, tx, ty, tz);
     if (d > PLACE_REACH + 0.8) return "outofreach";
     await settleForPlacement(bot);
   }
@@ -876,7 +891,7 @@ export async function clearBlockAt(
   const tx = target.x + 0.5;
   const ty = target.y + 0.5;
   const tz = target.z + 0.5;
-  if (dist3(bot, tx, ty, tz) > PLACE_REACH) {
+  if (placeDist(bot, tx, ty, tz) > PLACE_REACH) {
     if (opts?.skipPath) return false;
     await pathNear(instance, tx, target.y, tz, PATH_RANGE, token);
   }
@@ -988,6 +1003,47 @@ async function ensureSupport(
   }
 }
 
+/**
+ * Where to stand for a block above the bot's head: walking just "near" it ends below it, a little
+ * out of reach. "none" means no walk helps and it needs a tower; lower blocks are always "unknown".
+ */
+export function standFor(instance: BotInstance, target: Cell, scaffolds: ScaffoldTracker): Cell | "none" | "unknown" {
+  const bot = instance.bot;
+  if (!bot?.entity || !bot.entity.onGround) return "unknown";
+  const from = bot.entity.position.offset(0, 0.2, 0).floored();
+  if (target.y - from.y < 3) return "unknown";
+  return findStand(towerWorld(instance, scaffolds), target, from);
+}
+
+/** Walk to the standing place found by standFor, or just near the block when there is none known. */
+export async function walkToward(
+  instance: BotInstance,
+  target: Cell,
+  stand: Cell | "unknown",
+  range: number,
+  token: TaskToken,
+  opts: { clearGoal?: boolean; timeoutMs?: number; onTick?: () => void | Promise<void> }
+): Promise<void> {
+  if (stand === "unknown") await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, range, token, opts);
+  else await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+}
+
+async function towerNear(
+  instance: BotInstance,
+  target: Vec3,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker
+): Promise<boolean> {
+  return towerToward(
+    instance,
+    target,
+    token,
+    scaffolds,
+    (x, y, z) => pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000 }),
+    (footY) => climbWithScaffold(instance, footY, token, scaffolds)
+  );
+}
+
 /** Tower up on scaffold blocks until feet reach targetFootY (temporary blocks tracked). */
 export async function climbWithScaffold(
   instance: BotInstance,
@@ -1012,8 +1068,10 @@ export async function climbWithScaffold(
       if (bot.heldItem?.name !== item.name) await equipSafe(bot, item, token);
       const below = bot.blockAt(v3(fx, fy - 1, fz));
       if (below && below.name !== "air") {
+        await bot.look(bot.entity.yaw, -1.5, true);
         bot.setControlState("jump", true);
-        await sleep(120);
+        // the block goes in once the feet are clear of its cell
+        for (let i = 0; i < 25 && bot.entity.position.y < fy + 1.02; i++) await sleep(20);
         try {
           await placeSafe(bot, below, v3(0, 1, 0), token);
           scaffolds.record(fx, fy, fz, scaffoldName);
