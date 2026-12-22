@@ -24,8 +24,12 @@ export interface TowerSpot {
 export interface TowerWorld {
   /** something to stand on */
   solid(x: number, y: number, z: number): boolean;
-  /** the bot's body fits */
+  /** empty, a temporary block can go in */
   free(x: number, y: number, z: number): boolean;
+  /** the bot's body passes: air, flowers, grass, torches */
+  passable(x: number, y: number, z: number): boolean;
+  /** a way only the pathfinder knows: ladder, vine, water, door */
+  special(x: number, y: number, z: number): boolean;
   /** the finished build has a block here */
   planned(x: number, y: number, z: number): boolean;
 }
@@ -38,6 +42,44 @@ const MAX_TOWER = 24;
 /** Distance from the eyes of a bot standing in `foot` to the middle of `target`. */
 const eyeDistance = (target: Cell, x: number, footY: number, z: number) =>
   Math.hypot(target.x - x, target.y + 0.5 - footY - EYE, target.z - z);
+
+/** Cells a plain walk reaches from `c`; null for a way it does not know (a ladder, water, a door). */
+function* walkSteps(world: TowerWorld, c: Cell): Generator<Cell | null> {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const x = c.x + dx;
+    const z = c.z + dz;
+    if (world.special(x, c.y, z)) {
+      yield null;
+    } else if (world.passable(x, c.y, z)) {
+      if (!world.passable(x, c.y + 1, z)) continue;
+      for (let drop = 0; drop <= 3; drop++) {
+        if (world.solid(x, c.y - drop - 1, z)) {
+          yield { x, y: c.y - drop, z };
+          break;
+        }
+        if (!world.passable(x, c.y - drop - 1, z)) break;
+      }
+    } else if (world.passable(x, c.y + 1, z) && world.passable(x, c.y + 2, z) && world.passable(c.x, c.y + 2, c.z)) {
+      yield { x, y: c.y + 1, z };
+    }
+  }
+}
+
+/** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
+export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
+  const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
+  const queue: Cell[] = [from];
+  const seen = new Set([key(from)]);
+  for (let i = 0; i < queue.length && i < 3000; i++) {
+    for (const next of walkSteps(world, queue[i]!)) {
+      if (!next || Math.abs(next.x - from.x) >= range || Math.abs(next.z - from.z) >= range) return false;
+      if (seen.has(key(next))) continue;
+      seen.add(key(next));
+      queue.push(next);
+    }
+  }
+  return queue.length < 3000;
+}
 
 /**
  * Where to walk so the target comes within reach: the nearest cell on foot, "none" when no place
@@ -55,28 +97,13 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell): Cell | "
     const c = queue[i]!;
     const inside = c.x === target.x && c.z === target.z && (c.y === target.y || c.y === target.y - 1);
     if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH) return c;
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      const x = c.x + dx;
-      const z = c.z + dz;
-      if (Math.abs(x - from.x) > RANGE || Math.abs(z - from.z) > RANGE) continue;
-      let y: number | null = null;
-      if (world.free(x, c.y, z)) {
-        if (world.free(x, c.y + 1, z)) {
-          for (let drop = 0; drop <= 3; drop++) {
-            if (world.solid(x, c.y - drop - 1, z)) {
-              y = c.y - drop;
-              break;
-            }
-            if (!world.free(x, c.y - drop - 1, z)) break;
-          }
-        }
-      } else if (world.solid(x, c.y, z)) {
-        if (world.free(x, c.y + 1, z) && world.free(x, c.y + 2, z) && world.free(c.x, c.y + 2, c.z)) y = c.y + 1;
-      } else {
-        open = true; // ladder, water, door, …: the pathfinder knows better
+    for (const next of walkSteps(world, c)) {
+      if (!next) {
+        // the pathfinder knows better; one far from the target does not lead up to it
+        if (Math.hypot(c.x - target.x, c.z - target.z) <= SIDE + 3) open = true;
+        continue;
       }
-      if (y === null) continue;
-      const next = { x, y, z };
+      if (Math.abs(next.x - from.x) > RANGE || Math.abs(next.z - from.z) > RANGE) continue;
       if (seen.has(key(next))) continue;
       seen.add(key(next));
       queue.push(next);
@@ -127,6 +154,8 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
   return spots;
 }
 
+const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_door|.*_trapdoor|.*_fence_gate)$/;
+
 export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): TowerWorld {
   const bot = instance.bot!;
   const at = (x: number, y: number, z: number) => bot.blockAt(v3(x, y, z), false);
@@ -136,6 +165,11 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
       const b = at(x, y, z);
       return Boolean(b) && b!.boundingBox === "empty" && isReplaceableBlock(b!.name) && !isLiquid(b!.name);
     },
+    passable: (x, y, z) => {
+      const b = at(x, y, z);
+      return Boolean(b) && b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name);
+    },
+    special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? ""),
     planned: (x, y, z) => scaffolds.isPlanned(x, y, z)
   };
 }

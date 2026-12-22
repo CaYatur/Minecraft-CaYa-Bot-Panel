@@ -19,7 +19,7 @@ import {
 import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
-import { findStand, towerToward, towerWorld, type Cell } from "./tower";
+import { findStand, isShutIn, towerToward, towerWorld, type Cell } from "./tower";
 import { v3 } from "./vec3util";
 
 const FACES: [number, number, number][] = [
@@ -207,6 +207,14 @@ export async function digCancelable(bot: Bot, block: Block, token: TaskToken): P
  * onTick lets the caller place blocks that come into reach en route.
  * Cancel aborts immediately (does not wait for long onTick/dig).
  */
+/** Structure being built per bot: its finished blocks are no way through for the pathfinder. */
+const structures = new WeakMap<Bot, ScaffoldTracker>();
+
+export function guardStructure(bot: Bot, scaffolds: ScaffoldTracker | null) {
+  if (scaffolds) structures.set(bot, scaffolds);
+  else structures.delete(bot);
+}
+
 export async function pathNear(
   instance: BotInstance,
   x: number,
@@ -223,6 +231,14 @@ export async function pathNear(
 ) {
   const bot = ensureMovement(instance, opts?.movement);
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  const structure = structures.get(bot);
+  let digOut = false;
+  if (structure) {
+    const movements = (bot.pathfinder as unknown as { movements?: { exclusionAreasBreak: Array<(b: Block) => number> } }).movements;
+    movements?.exclusionAreasBreak.push((b) =>
+      !digOut && b?.position && structure.plannedName(b.position.x, b.position.y, b.position.z) === b.name ? 100 : 0
+    );
+  }
   if (dist3(bot, x, y, z) <= range + 0.5) return;
 
   const goal = new goals.GoalNear(x, y, z, range);
@@ -244,6 +260,15 @@ export async function pathNear(
         if (r.path) r.path.length = 0;
         budget++;
         setSearchBudget(bot, budget);
+        setImmediate(() => {
+          if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
+        });
+        return;
+      }
+      // walled in by its own building: only then may it break through (repaired afterwards)
+      if (structure && !digOut && bot.entity && isShutIn(towerWorld(instance, structure), bot.entity.position.floored())) {
+        digOut = true;
+        if (r.path) r.path.length = 0;
         setImmediate(() => {
           if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
         });
@@ -706,11 +731,17 @@ export async function stepAside(
     return db - da;
   });
 
-  for (const [dx, dz] of dirs) {
+  // same height first, then one step down
+  for (const [dx, dz, down] of [0, 1].flatMap((d) => dirs.map(([x, z]) => [x, z, d] as const))) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const nx = fx + dx;
     const nz = fz + dz;
-    const ground = bot.blockAt(v3(nx, fy - 1, nz));
+    if (down) {
+      const step = bot.blockAt(v3(nx, fy - 1, nz));
+      const floor = bot.blockAt(v3(nx, fy - 2, nz));
+      if (!step || !isReplaceableBlock(step.name) || isLiquid(step.name) || !floor || floor.boundingBox !== "block") continue;
+    }
+    const ground = bot.blockAt(v3(nx, fy - 1 - down, nz));
     const atFeet = bot.blockAt(v3(nx, fy, nz));
     const atHead = bot.blockAt(v3(nx, fy + 1, nz));
     if (!ground || isReplaceableBlock(ground.name)) continue;
@@ -718,7 +749,7 @@ export async function stepAside(
     if (atHead && !isReplaceableBlock(atHead.name)) continue;
 
     try {
-      await pathNear(instance, nx + 0.5, fy, nz + 0.5, 0.35, token, { timeoutMs: 2500, clearGoal: true });
+      await pathNear(instance, nx + 0.5, fy - down, nz + 0.5, 0.35, token, { timeoutMs: 2500, clearGoal: true });
     } catch {
       /* */
     }
@@ -1022,10 +1053,46 @@ export async function walkToward(
   stand: Cell | "unknown",
   range: number,
   token: TaskToken,
-  opts: { clearGoal?: boolean; timeoutMs?: number; onTick?: () => void | Promise<void> }
+  opts: { clearGoal?: boolean; timeoutMs?: number; onTick?: () => void | Promise<void>; movement?: EnsureMovementOpts }
 ): Promise<void> {
   if (stand === "unknown") await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, range, token, opts);
   else await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+}
+
+/** Get within reach of a temporary block: on foot, then with a tower, last by any way there is. */
+export async function reachForCleanup(
+  instance: BotInstance,
+  target: Cell,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker,
+  attempt: number
+): Promise<void> {
+  const stand = standFor(instance, target, scaffolds);
+  if (attempt < 3 && stand !== "none") {
+    await walkToward(instance, target, stand, 2.6, token, { clearGoal: true, timeoutMs: 9_000, movement: { allowPlace: false } });
+    return;
+  }
+  if (attempt < 3 && (await towerNear(instance, v3(target.x, target.y, target.z), token, scaffolds))) return;
+  await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, 2.8, token, { clearGoal: true, timeoutMs: 9_000 });
+}
+
+/** The last step into a cell next to the bot; the walk ends just short of it. */
+async function stepInto(bot: Bot, x: number, y: number, z: number, token: TaskToken): Promise<void> {
+  const until = Date.now() + 1_000;
+  try {
+    bot.setControlState("sprint", false);
+    while (!token.cancelled && Date.now() < until) {
+      const p = bot.entity.position;
+      const flat = Math.hypot(x - p.x, z - p.z);
+      if (flat < 0.2 || flat > 1.7 || Math.abs(p.y - y) > 0.6) break;
+      await bot.lookAt(v3(x, p.y + 1.62, z), true);
+      bot.setControlState("forward", true);
+      await sleep(30);
+    }
+  } finally {
+    bot.setControlState("forward", false);
+  }
+  await sleep(120);
 }
 
 async function towerNear(
@@ -1039,7 +1106,10 @@ async function towerNear(
     target,
     token,
     scaffolds,
-    (x, y, z) => pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000 }),
+    async (x, y, z) => {
+      await pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000 });
+      await stepInto(instance.bot!, x, y, z, token);
+    },
     (footY) => climbWithScaffold(instance, footY, token, scaffolds)
   );
 }
@@ -1074,10 +1144,10 @@ export async function climbWithScaffold(
         for (let i = 0; i < 25 && bot.entity.position.y < fy + 1.02; i++) await sleep(20);
         try {
           await placeSafe(bot, below, v3(0, 1, 0), token);
-          scaffolds.record(fx, fy, fz, scaffoldName);
         } catch {
-          /* */
+          /* it may be there all the same */
         }
+        if (bot.blockAt(v3(fx, fy, fz))?.name === scaffoldName) scaffolds.record(fx, fy, fz, scaffoldName);
         bot.setControlState("jump", false);
         await sleep(140);
       } else {

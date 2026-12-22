@@ -1,6 +1,7 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { dist3, isAirLike, sleep } from "./maneuver";
-import { digCancelable, pathNear, PLACE_REACH, stepAside } from "./place";
+import { isCreativeMode } from "./creative";
+import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
 
@@ -18,10 +19,12 @@ export interface ScaffoldRecord {
  */
 export class ScaffoldTracker {
   private stack: ScaffoldRecord[] = [];
+  /** every temporary block of this build, also the removed ones */
+  private history = new Map<string, ScaffoldRecord>();
   /** structure landed here → never dig */
   private protectedCells = new Set<string>();
   /** cells the finished build fills; towers stay out of them */
-  private plannedCells = new Set<string>();
+  private plannedCells = new Map<string, string>();
 
   get count(): number {
     return this.stack.length;
@@ -39,11 +42,27 @@ export class ScaffoldTracker {
     const k = this.key(x, y, z);
     if (this.protectedCells.has(k)) return; // structure cell is not scaffold
     if (this.stack.some((r) => this.key(r.x, r.y, r.z) === k)) return;
-    this.stack.push({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name });
+    const rec = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name };
+    this.stack.push(rec);
+    this.history.set(k, rec);
   }
 
-  setPlanned(cells: Iterable<{ x: number; y: number; z: number }>) {
-    this.plannedCells = new Set([...cells].map((c) => this.key(c.x, c.y, c.z)));
+  /** Blocks counted as removed that are still there (the server took a dig back). Returns how many. */
+  recheck(nameAt: (x: number, y: number, z: number) => string | undefined): number {
+    const before = this.stack.length;
+    for (const r of [...this.history.values()]) {
+      if (nameAt(r.x, r.y, r.z) === r.name && this.plannedName(r.x, r.y, r.z) !== r.name) this.record(r.x, r.y, r.z, r.name);
+    }
+    return this.stack.length - before;
+  }
+
+  setPlanned(cells: Iterable<{ x: number; y: number; z: number; name?: string }>) {
+    this.plannedCells = new Map([...cells].map((c) => [this.key(c.x, c.y, c.z), c.name ?? ""]));
+  }
+
+  /** What the finished build has in this cell. */
+  plannedName(x: number, y: number, z: number): string | undefined {
+    return this.plannedCells.get(this.key(x, y, z));
   }
 
   isPlanned(x: number, y: number, z: number): boolean {
@@ -61,7 +80,11 @@ export class ScaffoldTracker {
     this.stack = this.stack.filter((r) => this.key(r.x, r.y, r.z) !== k);
   }
 
-  /** Take the current records out (cleanup consumes them). */
+  remove(rec: ScaffoldRecord) {
+    this.stack = this.stack.filter((r) => r !== rec);
+  }
+
+  /** Take the current records out. */
   drain(): ScaffoldRecord[] {
     const out = this.stack;
     this.stack = [];
@@ -70,6 +93,7 @@ export class ScaffoldTracker {
 
   clear() {
     this.stack = [];
+    this.history.clear();
     this.protectedCells.clear();
   }
 }
@@ -81,11 +105,36 @@ export interface ScaffoldCleanupResult {
   left: number;
 }
 
+/** Which temporary block to dig next, seen from where the bot stands; null when none is in reach. */
+export function nextToClear<T extends { x: number; y: number; z: number }>(
+  records: readonly T[],
+  feet: { x: number; y: number; z: number },
+  reach: (r: T) => number,
+  /** how far the bot falls once the block under it is gone */
+  fallBelow: (r: T) => number,
+  maxFall: number
+): T | null {
+  const fx = Math.floor(feet.x);
+  const fz = Math.floor(feet.z);
+  let best: T | null = null;
+  let under: T | null = null;
+  for (const r of records) {
+    if (reach(r) > PLACE_REACH) continue;
+    if (r.x === fx && r.z === fz && r.y < feet.y) {
+      if (!under || r.y > under.y) under = r;
+    } else if (!best || r.y > best.y || (r.y === best.y && reach(r) < reach(best))) {
+      best = r;
+    }
+  }
+  // the bot's own tower comes last: it carries the bot down
+  if (best) return best;
+  return under && fallBelow(under) <= maxFall ? under : null;
+}
+
 /**
- * Remove temporary blocks top-down. Unlike the old version this
- * - walks to scaffolds that are out of reach instead of skipping them,
- * - steps aside when standing inside the target cell,
- * - reports blocks it could NOT remove instead of counting them as cleared.
+ * Remove the temporary blocks: everything within reach first, then the tower the bot stands on, block
+ * by block down to the ground, then the ones elsewhere (on foot, or with a new tower next to them).
+ * Blocks it could NOT remove are reported, not counted as cleared.
  * Drop pickup is the caller's job (onDigged hook) to avoid module cycles.
  */
 export async function cleanupScaffolds(
@@ -99,89 +148,99 @@ export async function cleanupScaffolds(
   }
 ): Promise<ScaffoldCleanupResult> {
   const bot = instance.bot;
-  const records = tracker.drain();
-  const total = records.length;
   let cleared = 0;
-  let left = 0;
   if (!bot || instance.status !== "online") {
-    return { cleared: 0, left: total };
+    return { cleared: 0, left: tracker.drain().length };
   }
-
-  // top-down, then near-first inside the same layer
-  const ordered = records.sort(
-    (a, b) => b.y - a.y || dist3(bot, a.x + 0.5, a.y + 0.5, a.z + 0.5) - dist3(bot, b.x + 0.5, b.y + 0.5, b.z + 0.5)
-  );
-
+  const tries = new Map<ScaffoldRecord, number>();
+  const failed: ScaffoldRecord[] = [];
   let digsSinceSweep = 0;
-  for (const rec of ordered) {
-    if (token.cancelled) break;
-    if (tracker.isProtected(rec.x, rec.y, rec.z)) {
-      cleared++; // structure claimed the cell — nothing to remove
-      opts?.onProgress?.(cleared, left, total);
-      continue;
+  const done = (rec: ScaffoldRecord) => {
+    tracker.remove(rec);
+    cleared++;
+  };
+  const giveUp = (rec: ScaffoldRecord) => {
+    tracker.remove(rec);
+    failed.push(rec);
+  };
+  // digging reaches from the eyes
+  const reach = (r: ScaffoldRecord) => {
+    const p = bot.entity.position;
+    return Math.hypot(r.x + 0.5 - p.x, r.y + 0.5 - p.y - 1.62, r.z + 0.5 - p.z);
+  };
+  /** The bot stands on it, high up: first go down some other way. */
+  const underFeet = (r: ScaffoldRecord) => {
+    const p = bot.entity.position;
+    return r.x === Math.floor(p.x) && r.z === Math.floor(p.z) && r.y < p.y ? 1 : 0;
+  };
+  const fallBelow = (r: ScaffoldRecord) => {
+    for (let n = 1; n <= 24; n++) {
+      if (bot.blockAt(v3(r.x, r.y - n, r.z))?.boundingBox === "block") return n;
     }
-    const pos = v3(rec.x, rec.y, rec.z);
-    let b = bot.blockAt(pos);
-    if (!b || isAirLike(b.name)) {
-      cleared++;
-      opts?.onProgress?.(cleared, left, total);
-      continue;
-    }
-    // only dig scaffold-family blocks still in the cell — never structure blocks
-    if (b.name !== rec.name && !isScaffoldFamily(b.name)) {
-      cleared++; // someone replaced it — not ours anymore
-      opts?.onProgress?.(cleared, left, total);
-      continue;
-    }
+    return 99;
+  };
+  const progress = () => opts?.onProgress?.(cleared, failed.length, cleared + failed.length + tracker.count);
 
+  let rechecks = 0;
+  while (!token.cancelled && instance.status === "online") {
+    if (!tracker.count) {
+      if (rechecks++ >= 3 || failed.length) break;
+      await sleep(500);
+      const back = tracker.recheck((x, y, z) => bot.blockAt(v3(x, y, z))?.name);
+      if (!back) break;
+      cleared -= back;
+    }
+    // gone, replaced or claimed by the structure: nothing to remove
+    for (const rec of [...tracker.records]) {
+      const b = bot.blockAt(v3(rec.x, rec.y, rec.z));
+      if (!b) continue; // not loaded: walk there
+      if (tracker.isProtected(rec.x, rec.y, rec.z) || isAirLike(b.name) || (b.name !== rec.name && !isScaffoldFamily(b.name))) done(rec);
+    }
+    progress();
+    if (!tracker.count) continue;
+
+    const creative = isCreativeMode(bot);
+    const next = nextToClear(tracker.records, bot.entity.position, reach, fallBelow, creative ? 99 : 4);
+    const rec =
+      next ?? [...tracker.records].sort((a, b) => underFeet(a) - underFeet(b) || dist3(bot, a.x + 0.5, a.y, a.z + 0.5) - dist3(bot, b.x + 0.5, b.y, b.z + 0.5))[0]!;
+    const n = (tries.get(rec) ?? 0) + 1;
+    tries.set(rec, n);
+    if (n > 3) {
+      giveUp(rec);
+      continue;
+    }
     try {
-      // standing inside the cell → move off first
-      const feet = bot.entity.position;
-      if (Math.floor(feet.x) === rec.x && Math.floor(feet.y) === rec.y && Math.floor(feet.z) === rec.z) {
+      const pos = v3(rec.x, rec.y, rec.z);
+      if (!next && underFeet(rec)) {
+        // nothing else left to go to: step off it
         await stepAside(instance, token, pos);
-      }
-      // out of reach → walk over (old version silently skipped these)
-      if (dist3(bot, rec.x + 0.5, rec.y + 0.5, rec.z + 0.5) > PLACE_REACH) {
-        await pathNear(instance, rec.x + 0.5, rec.y, rec.z + 0.5, 2.8, token, {
-          clearGoal: true,
-          timeoutMs: 9_000
-        });
-      }
-      b = bot.blockAt(pos);
-      if (!b || isAirLike(b.name)) {
-        cleared++;
-        opts?.onProgress?.(cleared, left, total);
+        if (underFeet(rec)) await pathNear(instance, rec.x + 3.5, rec.y - fallBelow(rec) + 1, rec.z + 0.5, 1.5, token, { clearGoal: true, timeoutMs: 9_000 });
         continue;
       }
-      if (!bot.canDigBlock(b)) {
-        left++;
-        opts?.onProgress?.(cleared, left, total);
-        continue;
+      if (!next) {
+        await reachForCleanup(instance, rec, token, tracker, n);
+        continue; // look again at what is in reach from here
       }
+      const b = bot.blockAt(pos);
+      if (!b || !bot.canDigBlock(b)) continue;
       await equipBestToolForBlock(bot, b);
       await digCancelable(bot, b, token);
       await sleep(40);
       const after = bot.blockAt(pos);
-      if (!after || isAirLike(after.name)) {
-        cleared++;
-        digsSinceSweep++;
-        if (digsSinceSweep >= 5 && opts?.onDigged) {
-          digsSinceSweep = 0;
-          try {
-            await opts.onDigged(cleared);
-          } catch {
-            /* drop sweep is best-effort */
-          }
-        }
-      } else {
-        left++;
+      if (after && !isAirLike(after.name)) continue;
+      done(rec);
+      // land before looking for the next one
+      for (let i = 0; i < 40 && !bot.entity.onGround; i++) await sleep(25);
+      if (++digsSinceSweep >= 5 && bot.entity.onGround && opts?.onDigged && !tracker.records.some((r) => r.y < bot.entity.position.y && r.x === Math.floor(bot.entity.position.x) && r.z === Math.floor(bot.entity.position.z))) {
+        digsSinceSweep = 0;
+        await opts.onDigged(cleared);
       }
     } catch {
-      left++;
+      /* tried again, given up after a few times */
     }
-    opts?.onProgress?.(cleared, left, total);
   }
 
+  progress();
   if (opts?.onDigged && digsSinceSweep > 0 && !token.cancelled) {
     try {
       await opts.onDigged(cleared);
@@ -189,7 +248,7 @@ export async function cleanupScaffolds(
       /* */
     }
   }
-  return { cleared, left };
+  return { cleared, left: failed.length + tracker.count };
 }
 
 // re-exports for compatibility (helpers moved to ./tools)

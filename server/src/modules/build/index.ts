@@ -1,3 +1,4 @@
+import type { Block } from "prismarine-block";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { runSmartCollectDrops } from "../gather/smartGather";
@@ -6,7 +7,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { distToBlock, itemNameForBlock, pathNear, placeBlockAt, PLACE_REACH, standFor, walkToward } from "./place";
+import { distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
@@ -911,17 +912,28 @@ export class BuildService {
         `origin ${origin.x},${origin.y},${origin.z} · ${jobs.length} blocks · mode=${placeOrder}${creative ? " · creative" : ""}${rotLabel}`
       );
 
-      // the pathfinder bridges with blocks of its own; they are temporary too
-      const trackPlaced = (_old: unknown, placed: { name: string; position: { x: number; y: number; z: number } } | null) => {
-        if (!placed || !this.instance.config.movement.scaffoldBlocks.includes(placed.name)) return;
-        this.scaffolds.record(placed.position.x, placed.position.y, placed.position.z, placed.name);
+      // The pathfinder bridges with blocks of its own; they are temporary too. Taken from the world, not
+      // from the place call: that one reports a failure when the server confirms late.
+      const trackedBot = this.instance.bot!;
+      const trackPlaced = (old: Block | null, now: Block | null) => {
+        if (!now || !old || old.boundingBox !== "empty" || trackedBot.heldItem?.name !== now.name) return;
+        if (!this.instance.config.movement.scaffoldBlocks.includes(now.name)) return;
+        const { x, y, z } = now.position;
+        if (placeDist(trackedBot, x + 0.5, y + 0.5, z + 0.5) > 6) return;
+        // a dirt or cobblestone block of the structure itself
+        if (this.scaffolds.plannedName(x, y, z) === now.name) return;
+        // somebody else may have put it there
+        const others = Object.values(trackedBot.players).some(
+          (p) => p.entity && p.entity !== trackedBot.entity && p.entity.position.distanceTo(now.position) < 7
+        );
+        if (!others) this.scaffolds.record(x, y, z, now.name);
       };
-      const trackedBot = this.instance.bot as unknown as {
-        on(e: string, l: typeof trackPlaced): void;
-        removeListener(e: string, l: typeof trackPlaced): void;
+      trackedBot.on("blockUpdate", trackPlaced);
+      guardStructure(trackedBot, this.scaffolds);
+      stopTracking = () => {
+        trackedBot.removeListener("blockUpdate", trackPlaced);
+        guardStructure(trackedBot, null);
       };
-      trackedBot.on("blockPlaced", trackPlaced);
-      stopTracking = () => trackedBot.removeListener("blockPlaced", trackPlaced);
 
       // ---- main placement loop ----
       await this.placementLoop(ctx);
@@ -947,7 +959,7 @@ export class BuildService {
       this.flushEmit();
       this.setPhase("cleanup", "removing temporary blocks…");
       this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
-      const cleanup = () => cleanupScaffolds(this.instance, this.scaffolds, token, {
+      const cleanupRes = await cleanupScaffolds(this.instance, this.scaffolds, token, {
         onProgress: (cleared, left, total) => {
           this.runtime.scaffoldsCleared = cleared;
           this.runtime.scaffoldsLeft = left;
@@ -963,13 +975,6 @@ export class BuildService {
           }
         }
       });
-      const cleanupRes = await cleanup();
-      // walking to the first ones can take new blocks
-      for (let pass = 0; pass < 2 && this.scaffolds.count > 0 && !token.cancelled; pass++) {
-        const more = await cleanup();
-        cleanupRes.cleared += more.cleared;
-        cleanupRes.left += more.left;
-      }
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
 
@@ -1086,7 +1091,7 @@ export class BuildService {
     };
     const hasNeighbor = (job: BuildJob): boolean =>
       NEIGHBORS.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z));
-    this.scaffolds.setPlanned(board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz })));
+    this.scaffolds.setPlanned(board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz, name: j.name })));
     const jobAt = new Map<string, BuildJob>(board.all.map((j) => [keyOf(j.wx, j.wy, j.wz), j]));
     /**
      * The block this one hangs on (issue #16) is part of the build and still to come: a lantern

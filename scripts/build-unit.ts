@@ -2,7 +2,8 @@
  * Pure build decisions. No Minecraft server and no compiled dist.
  * These are the current skip, facing, scaffold, and schematic rules.
  */
-import { findStand, towerSpots } from "../server/src/modules/build/tower";
+import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
+import { findStand, isShutIn, towerSpots } from "../server/src/modules/build/tower";
 import * as path from "path";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, shouldSkipBlock } from "../server/src/modules/build/blocks";
@@ -74,22 +75,52 @@ function fakeBot(blocks: Record<string, string>, strict: boolean) {
 
 /** Reaching blocks high in the air (issue #16). */
 function towers() {
-  const world = (solids: Array<[number, number, number]>, planned: Array<[number, number, number]> = []) => {
+  const world = (
+    solids: Array<[number, number, number]>,
+    planned: Array<[number, number, number]> = [],
+    ladders: Array<[number, number, number]> = []
+  ) => {
     const k = (x: number, y: number, z: number) => `${x},${y},${z}`;
     const s = new Set(solids.map((c) => k(...c)));
     const p = new Set(planned.map((c) => k(...c)));
     const solid = (x: number, y: number, z: number) => y < 0 || s.has(k(x, y, z));
-    return { solid, free: (x: number, y: number, z: number) => !solid(x, y, z), planned: (x: number, y: number, z: number) => p.has(k(x, y, z)) };
+    const l = new Set(ladders.map((c) => k(...c)));
+    const special = (x: number, y: number, z: number) => l.has(k(x, y, z));
+    const free = (x: number, y: number, z: number) => !solid(x, y, z) && !special(x, y, z);
+    return { solid, free, passable: free, special, planned: (x: number, y: number, z: number) => p.has(k(x, y, z)) };
   };
   const me = { x: 0, y: 0, z: 0 };
   const target = { x: 5, y: 9, z: 0 };
   assert("a block 9 up cannot be reached on foot", findStand(world([]), target, me) === "none");
+  assert("a ladder nearby is left to the pathfinder", findStand(world([], [], [[2, 0, 0]]), target, me) === "unknown");
+  assert("water far from the target is not", findStand(world([], [], [[-6, 0, 0]]), target, me) === "none");
   const low = findStand(world([]), { x: 5, y: 4, z: 0 }, me);
   assert("a block 4 up is reached from the ground beside it", typeof low === "object" && low.y === 0 && Math.hypot(low.x - 5, 4.5 - 1.62, low.z) <= 4.5, JSON.stringify(low));
   const stairs = Array.from({ length: 7 }, (_, i) => [1, i, i + 1] as [number, number, number]).flatMap(([x, y, z]) => Array.from({ length: y + 1 }, (_v, h) => [x, h, z] as [number, number, number]));
   const up = findStand(world(stairs), { x: 3, y: 9, z: 7 }, me);
   assert("stairs up to it are used", typeof up === "object" && up.y > 0 && Math.hypot(up.x - 3, 9.5 - up.y - 1.62, up.z - 7) <= 4.5, JSON.stringify(up));
   assert("a far block is left to the pathfinder", findStand(world([]), { x: 60, y: 9, z: 0 }, me) === "unknown");
+
+  const room: Array<[number, number, number]> = [];
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let y = 0; y < 3; y++) if (Math.abs(x) === 3 || Math.abs(z) === 3) room.push([x, y, z]);
+  assert("a closed room shuts the bot in", isShutIn(world(room), me));
+  assert("a room with a doorway does not", !isShutIn(world(room.filter(([x, , z]) => !(x === 3 && z === 0))), me));
+
+  {
+    const col = [0, 1, 2, 3].map((y) => ({ x: 0, y, z: 0 }));
+    const side = { x: 2, y: 3, z: 0 };
+    const feet = { x: 0.5, y: 4, z: 0.5 };
+    const near = (r: { x: number; y: number; z: number }) => Math.hypot(r.x - 0.5, r.y - 4, r.z - 0.5);
+    assert("a block beside the tower goes first", nextToClear([...col, side], feet, near, () => 1, 4) === side);
+    assert("then the tower from its top", nextToClear(col, feet, near, () => 1, 4)?.y === 3);
+    assert("the last block over a long drop stays", nextToClear([col[3]!], feet, near, () => 9, 4) === null);
+    const tracker = new ScaffoldTracker();
+    tracker.record(1, 2, 3, "dirt");
+    tracker.remove(tracker.records[0]!);
+    assert("a removed block that is gone stays removed", tracker.recheck(() => "air") === 0);
+    assert("one the server put back is found again", tracker.recheck(() => "dirt") === 1 && tracker.count === 1);
+    assert("nothing in reach", nextToClear([{ x: 20, y: 0, z: 0 }], feet, near, () => 1, 4) === null);
+  }
 
   const roof: Array<[number, number, number]> = [];
   for (let x = 3; x <= 7; x++) for (let z = -2; z <= 2; z++) roof.push([x, 9, z]);
