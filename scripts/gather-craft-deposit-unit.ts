@@ -10,6 +10,7 @@ import {
   DROP_SOURCE_BLOCKS,
   directBlockMatcher,
   isOpenBlock,
+  isWithinWalk,
   dropMatchesRequested,
   makeDirectGatherMatcher
 } from "../server/src/modules/gather/smartGather";
@@ -55,6 +56,14 @@ console.log("#46 collect_blocks palette matcher (null position)");
   assert("a block under the open cell is open", isOpenBlock({ position: { x: 1, y: -1, z: 0 } }, cell));
   assert("a buried block is not open", !isOpenBlock({ position: { x: 0, y: -1, z: 0 } }, cell));
   assert("a palette block is not open and does not throw", !isOpenBlock({ position: null }, cell));
+
+  // ground at y 60 and below, a cave at y 40, an oak log at y 70 above x 5
+  const land = (x: number, y: number, _z: number) =>
+    x === 5 && y === 70 ? { name: "oak_log", boundingBox: "block" } : { name: "stone", boundingBox: y > 60 || y === 40 ? "empty" : "block" };
+  assert("a surface block far below the bot can be walked to", isWithinWalk({ position: { x: 0, y: 60, z: 0 } }, 75, land));
+  assert("a tree above does not hide it", isWithinWalk({ position: { x: 5, y: 60, z: 0 } }, 75, land));
+  assert("a cave block below the bot cannot", !isWithinWalk({ position: { x: 0, y: 39, z: 0 } }, 61, land));
+  assert("the same cave block can when the bot is in the cave", isWithinWalk({ position: { x: 0, y: 39, z: 0 } }, 40, land));
 }
 
 console.log("#47 mine_ore drop matching (raw_iron / raw_copper / raw_gold & existing ores)");

@@ -16,7 +16,7 @@ The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation
 
 ### Fixes
 - **Hanging, wall-mounted and turned blocks in builds** ([#16](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/16)). Upside-down stairs, top slabs, hanging lanterns, ladders, wall torches, buttons and levers are now clicked against the block they belong to, and wait for it when it is still to be built. Stairs, chests, furnaces, doors, gates and beds keep the direction the schematic asks for. Next to a chest, furnace or door the bot sneaks to place instead of opening it. In a test house with 162 blocks, 3.0.9 got 6 to 9 of them wrong; now all of them match.
-- **Gathering dug buried blocks** right under the bot, where the drop could not be picked up. It takes blocks with an open side first.
+- **Gathering dug buried blocks** right under the bot, where the drop could not be picked up. It now takes blocks it can walk up to first, instead of ones buried or in a cave below, and looks around for them before it gives up.
 - **collect_blocks** crashed on a block without a position ([#46](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/46)).
 - **mine_ore** did not pick up raw iron, copper and gold ([#47](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/47)).
 - **craft_item** chose recipes it could not read ([#48](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/48)).
