@@ -5,6 +5,7 @@
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
+import { limitReturnPos } from "../server/src/modules/movement";
 import { Vec3 } from "vec3";
 import {
   findGapLanding,
@@ -55,6 +56,17 @@ const row = (x0: number, x1: number, y: number, z: number) => {
 };
 
 function main() {
+  {
+    let now = 0;
+    const bot = new Vec3(20.5, 70, 3.5);
+    const spot = new Vec3(5, 70, 5);
+    limitReturnPos(spot as never, () => bot, () => now);
+    const middle = () => (kept as Vec3).clone().offset(0.5, 0, 0.5);
+    const kept = spot.clone();
+    assert("after bridging the bot first steps back to its block", middle().equals(new Vec3(5.5, 70, 5.5)));
+    now = 2_000;
+    assert("a way back that takes too long is given up", middle().distanceTo(bot) === 0);
+  }
   console.log("— movement unit —\n");
 
 
