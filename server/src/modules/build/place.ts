@@ -1107,7 +1107,12 @@ export async function closeOpened(
       open++;
       try {
         if (placeDist(bot, job.wx + 0.5, job.wy + 0.5, job.wz + 0.5) > 4) {
-          await pathNear(instance, job.wx + 0.5, job.wy, job.wz + 0.5, 2.5, token, { clearGoal: true, timeoutMs: 8_000 });
+          await pathNear(instance, job.wx + 0.5, job.wy, job.wz + 0.5, 2.5, token, {
+            clearGoal: true,
+            timeoutMs: 8_000,
+            // temporary blocks are already cleaned up: leave no new ones
+            movement: { allowPlace: false, canDig: false }
+          });
         }
         if (occupancyRelation(bot, pos) !== "none") await stepAside(instance, token, pos);
         const block = bot.blockAt(pos);
