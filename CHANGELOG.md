@@ -31,6 +31,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 ### Fixes
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
+- **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 

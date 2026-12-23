@@ -1200,11 +1200,15 @@ export async function climbWithScaffold(
         // the block goes in once the feet are clear of its cell
         for (let i = 0; i < 25 && bot.entity.position.y < fy + 1.02; i++) await sleep(20);
         try {
+          // a block placed on the way here may have changed the hand meanwhile
+          if (bot.heldItem?.name !== item.name) await equipSafe(bot, item, token);
           await placeSafe(bot, below, v3(0, 1, 0), token);
         } catch {
           /* it may be there all the same */
         }
-        if (bot.blockAt(v3(fx, fy, fz))?.name === scaffoldName) scaffolds.record(fx, fy, fz, scaffoldName);
+        // whatever went in is temporary, unless the build wants exactly that here
+        const now = bot.blockAt(v3(fx, fy, fz));
+        if (now?.boundingBox === "block" && (now.name === scaffoldName || scaffolds.plannedName(fx, fy, fz) !== now.name)) scaffolds.record(fx, fy, fz, now.name);
         bot.setControlState("jump", false);
         await sleep(140);
       } else {
