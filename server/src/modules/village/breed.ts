@@ -1,7 +1,7 @@
 import type { Entity } from "prismarine-entity";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
-import { approach, bounded, countOf, GateKeeper, isBaby, online, sleep, stopIfCancelled } from "./common";
+import { bounded, countOf, GateKeeper, isBaby, online, sleep, stopIfCancelled } from "./common";
 
 /** What each animal is fed. Ones that must be tamed first are left out. */
 export const FEED: Record<string, string[]> = {
@@ -61,8 +61,7 @@ export async function runBreed(inst: BotInstance, opts: BreedOpts, state: BreedS
   /** Hands one animal its food; true when it took it. */
   const feed = async (e: Entity): Promise<boolean> => {
     const food = foodFor(e.name!);
-    if (!food || !(await approach(inst, () => (e.isValid ? e.position : null), 3, token, say))) return false;
-    await gates.close(inst, token);
+    if (!food || !(await gates.arrive(inst, () => (e.isValid ? e.position : null), 3, token, say))) return false;
     if (!e.isValid || bot.entity.position.distanceTo(e.position) > 3.5) return false;
     stopIfCancelled(token);
     const item = bot.inventory.items().find((i) => i.name === food);

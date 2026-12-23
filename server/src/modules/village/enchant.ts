@@ -1,7 +1,7 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { readEnchants } from "../inventory/enchants";
-import { approach, bounded, countOf, GateKeeper, online, sleep, stopIfCancelled } from "./common";
+import { bounded, countOf, GateKeeper, online, sleep, stopIfCancelled } from "./common";
 
 export interface EnchantOpts {
   item: string;
@@ -50,8 +50,7 @@ export async function runEnchant(inst: BotInstance, opts: EnchantOpts, token: Ta
   try {
     say("walking to the enchanting table");
     const mid = table.position.offset(0.5, 0.4, 0.5);
-    if (!(await approach(inst, () => mid, 3.8, token, say))) throw new Error("The enchanting table cannot be reached.");
-    await gates.close(inst, token);
+    if (!(await gates.arrive(inst, () => mid, 3.8, token, say))) throw new Error("The enchanting table cannot be reached.");
     say("enchanting");
     const w = (await bounded(bot.openEnchantmentTable(table), token, 8000, "Opening the table")) as unknown as EnchantWindow;
     try {

@@ -3,7 +3,7 @@ import type { Entity } from "prismarine-entity";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { readEnchants } from "../inventory/enchants";
-import { approach, bounded, GateKeeper, isBaby, online, sleep, stopIfCancelled } from "./common";
+import { bounded, GateKeeper, isBaby, online, sleep, stopIfCancelled } from "./common";
 
 const PROFESSIONS = ["none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith"];
 
@@ -167,12 +167,10 @@ export async function runTrade(inst: BotInstance, opts: TradeOpts, state: { made
 
   const visit = async (e: Entity): Promise<void> => {
     say(`walking to a ${professionOf(e)}`);
-    if (!(await approach(inst, () => (e.isValid ? e.position : null), 3, token, say))) {
+    if (!(await gates.arrive(inst, () => (e.isValid ? e.position : null), 3, token, say))) {
       why ||= "A villager could not be reached.";
       return;
     }
-    await gates.close(inst, token);
-    if (!e.isValid || bot.entity.position.distanceTo(e.position) > 4) return;
     visited++;
     let w: VillagerWindow;
     const client = bot._client as unknown as { listeners(e: string): Array<(...a: unknown[]) => void>; removeListener(e: string, f: (...a: unknown[]) => void): void };

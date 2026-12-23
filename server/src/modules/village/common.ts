@@ -96,6 +96,16 @@ export class GateKeeper {
     }
   }
 
+  /** Walks up to a target and shuts what was opened on the way, then goes back to the target. */
+  async arrive(inst: BotInstance, target: () => Vec3 | null, reach: number, token: TaskToken, say: Say): Promise<boolean> {
+    if (!(await approach(inst, target, reach, token, say))) return false;
+    for (let i = 0; i < 2 && this.open.size; i++) {
+      await this.close(inst, token);
+      if (!(await approach(inst, target, reach, token, say))) return false;
+    }
+    return true;
+  }
+
   dispose(): void {
     (this.bot as unknown as { removeListener(e: string, f: unknown): void }).removeListener("blockUpdate", this.watch);
   }
