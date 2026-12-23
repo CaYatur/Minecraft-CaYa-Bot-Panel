@@ -31,6 +31,8 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
 
   if (!bot) return null;
   const online = bot.status === "online";
+  const [fishCount, setFishCount] = useState("0");
+  const [fishDeposit, setFishDeposit] = useState(true);
   const farmTypes = new Set(["till", "plant", "harvest", "farm-cycle"]);
   const farmBusy = Boolean(
     (bot.tasks.current && farmTypes.has(bot.tasks.current.type)) ||
@@ -263,6 +265,29 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
         </div>
         <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.keepItemsHint")}</p>
         <RememberedChests botId={botId} />
+      </div>
+
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
+        <h3 className="mb-2 text-sm font-semibold text-zinc-200">{t("gatherCraft.fishing")}</h3>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm text-zinc-300">
+            {t("gatherCraft.fishCount")}
+            <input type="number" min={0} value={fishCount} onChange={(e) => setFishCount(e.target.value)} className={`mono w-20 ${inputCls}`} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+            <input type="checkbox" checked={fishDeposit} onChange={(e) => setFishDeposit(e.target.checked)} />
+            {t("gatherCraft.fishDeposit")}
+          </label>
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => act({ type: "fishing", count: Number(fishCount) || 0, deposit: fishDeposit }, t("gatherCraft.fishToast"))}
+            className={btnPrimary}
+          >
+            {t("gatherCraft.fishStart")}
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.fishHint")}</p>
       </div>
 
       {/* Faz 19 tarım (issue #5): çapala → ek → hasat → sandığa depola döngüsü */}

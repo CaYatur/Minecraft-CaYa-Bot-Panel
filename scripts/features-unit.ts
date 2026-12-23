@@ -1,0 +1,169 @@
+/** Fishing, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
+import { EventEmitter } from "node:events";
+import { Vec3 } from "vec3";
+import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
+import { clockDue } from "../server/src/modules/automation/RuleEngine";
+import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
+import { findSpot, isBiteMetadata, openness, pickRod, rodUsesLeft } from "../server/src/modules/fishing";
+import { isSeen, readMap } from "../server/src/modules/map";
+
+let failures = 0;
+function assert(name: string, cond: boolean) {
+  if (cond) console.log(`  ok ${name}`);
+  else {
+    failures++;
+    console.log(`  FAIL ${name}`);
+  }
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---- clock rules
+const monday8 = new Date(2026, 11, 21, 8, 5);
+assert("clock: the minute matches", clockDue({ at: "08:05" }, monday8) && clockDue({ at: "8:05", days: [] }, monday8));
+assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && !clockDue({ at: "20:05" }, monday8));
+assert("clock: weekdays", clockDue({ at: "08:05", days: [1] }, monday8) && !clockDue({ at: "08:05", days: [0, 6] }, monday8));
+assert("clock: a wrong time never runs", !["", "25:00", "8", "08:5", "08:05:00"].some((at) => clockDue({ at }, monday8)) && !clockDue({}, monday8));
+
+// ---- fishing
+const rod = (used: number) => ({ name: "fishing_rod", maxDurability: 64, durabilityUsed: used });
+assert("fishing: the worn rod first, the broken one never", pickRod([rod(0), rod(40), rod(63)])?.durabilityUsed === 40);
+assert("fishing: no rod, or a banned one", pickRod([{ name: "stick" }]) === null && pickRod([rod(0)], ["fishing_rod"]) === null && rodUsesLeft(rod(63)) === 1);
+assert("fishing: bite flag", isBiteMetadata([{ key: 8, value: 0 }, { key: 9, value: true }]) && !isBiteMetadata([{ key: 9, value: false }]) && !isBiteMetadata([{ key: 5, value: true }]) && !isBiteMetadata(null));
+assert("fishing: open water count", openness(() => true) === 25 && openness((x) => x < 0) === 10);
+
+/** Grass everywhere at y 63, a 7x7 pond at x 3..9, z -3..3. */
+function pond(at: Vec3) {
+  const block = (p: Vec3) => {
+    const wet = p.x >= 3 && p.x <= 9 && p.z >= -3 && p.z <= 3;
+    const name = p.y > 63 ? "air" : p.y === 63 ? (wet ? "water" : "grass_block") : "stone";
+    return { name, boundingBox: name === "grass_block" || name === "stone" ? "block" : "empty" };
+  };
+  return {
+    entity: { position: at },
+    registry: { blocksByName: { water: { id: 1 } } },
+    blockAt: (p: Vec3) => block(p.floored()),
+    findBlocks: () => Array.from({ length: 49 }, (_, i) => new Vec3(3 + (i % 7), 63, -3 + Math.floor(i / 7)))
+  } as unknown as Parameters<typeof findSpot>[0];
+}
+const near = findSpot(pond(new Vec3(1.5, 64, 0.5)), new Set());
+assert("fishing: casts from where it stands", Boolean(near?.stand.equals(new Vec3(1, 64, 0))) && near!.water.x >= 3);
+const far = findSpot(pond(new Vec3(-12.5, 64, 0.5)), new Set());
+assert("fishing: walks to the shore, not into the water", Boolean(far) && far!.stand.y === 64 && !(far!.stand.x >= 3 && far!.stand.x <= 9 && Math.abs(far!.stand.z) <= 3));
+const second = findSpot(pond(new Vec3(1.5, 64, 0.5)), new Set([`${near!.stand}|${near!.water}`]));
+assert("fishing: a bad place is not tried again", Boolean(second) && `${second!.stand}|${second!.water}` !== `${near!.stand}|${near!.water}`);
+
+// ---- driving
+const input = cleanInput({ keys: { forward: true, jump: 1, evil: true }, yaw: Infinity, pitch: 9 });
+assert("drive: only known keys and sane angles", input.keys?.forward === true && input.keys.jump === false && !("evil" in input.keys) && input.yaw === undefined && input.pitch === Math.PI / 2);
+assert("drive: doors open, iron doors and stone do not", isInteractive("oak_door") && isInteractive("chest") && !isInteractive("iron_door") && !isInteractive("stone"));
+
+function fakeInst(id: string) {
+  const controls: Record<string, boolean> = {};
+  const newBot = () => ({
+    entity: { yaw: 1, pitch: 0, position: new Vec3(0, 64, 0) },
+    pathfinder: {},
+    getControlState: (k: string) => controls[k] === true,
+    setControlState: (k: string, v: boolean) => void (controls[k] = v),
+    clearControlStates: () => Object.keys(controls).forEach((k) => (controls[k] = false)),
+    look: async () => undefined
+  });
+  const tasks = new TaskQueue();
+  const inst = { config: { id, combat: {}, inventory: {} }, status: "online", bot: newBot(), tasks };
+  return { inst: inst as unknown as Parameters<typeof startDrive>[0], raw: inst, controls, newBot };
+}
+async function main() {
+  {
+    const { inst, raw, controls, newBot } = fakeInst("a");
+    startDrive(inst, "page1");
+    await sleep(60);
+    driveInput(inst, "page1", { keys: { forward: true } });
+    await sleep(60);
+    assert("drive: the key reaches the bot", controls.forward === true);
+    controls.forward = false; // other code let go of it
+    await sleep(60);
+    assert("drive: a held key comes back", controls.forward === true);
+    let refused = false;
+    try {
+      startDrive(inst, "page2");
+    } catch {
+      refused = true;
+    }
+    assert("drive: one driver at a time", refused && !driveInput(inst, "page2", {}));
+    await sleep(800);
+    assert("drive: silence lets go of the keys", controls.forward === false);
+
+    // self-defence pushes it aside, then it goes on
+    inst.tasks.enqueue({ type: "defend", label: "d", priority: PRIORITY.DEFENSE, params: {} }, () => async () => void (await sleep(80)));
+    await sleep(200);
+    assert("drive: goes on after self-defence", inst.tasks.currentSummary?.type === "drive" && driveInput(inst, "page1", {}));
+
+    // cleared while pushed aside: must be possible to drive again
+    inst.tasks.enqueue({ type: "defend", label: "d", priority: PRIORITY.DEFENSE, params: {} }, () => async (tk) => {
+      while (!tk.cancelled) await sleep(10);
+    });
+    await sleep(60);
+    inst.tasks.cancelAll("stopped by user");
+    await sleep(60);
+    assert("drive: stop ends it", !driveInput(inst, "page1", {}));
+    startDrive(inst, "page1");
+    await sleep(60);
+    assert("drive: works again after stop", inst.tasks.currentSummary?.type === "drive" && driveInput(inst, "page1", {}));
+
+    raw.bot = newBot(); // reconnected
+    await sleep(100);
+    assert("drive: a new connection ends it", !driveInput(inst, "page1", {}));
+    startDrive(inst, "page1");
+    await sleep(60);
+    assert("drive: works again after a reconnect", driveInput(inst, "page1", {}));
+    dropDriver("page1");
+    await sleep(100);
+    assert("drive: closing the page ends it", inst.tasks.currentSummary === null);
+
+    (raw.config.combat as { hunter?: { enabled: boolean } }).hunter = { enabled: true };
+    let locked = false;
+    try {
+      startDrive(inst, "page1");
+    } catch {
+      locked = true;
+    }
+    assert("drive: Hunter mode keeps its lock", locked);
+  }
+
+  // ---- map
+  assert("map: grass is looked through, water and snow are not", !isSeen("short_grass", "empty") && isSeen("water", "empty") && isSeen("snow", "empty") && isSeen("stone", "block") && !isSeen("cave_air", "empty"));
+  {
+    const names = ["air", "stone", "water"];
+    const world = () =>
+      Object.assign(new EventEmitter(), {
+        top: 70,
+        getColumn(x: number, z: number) {
+          return x === 0 && z === 0 ? { minY: 0, worldHeight: 256, getBlockStateId: (p: { y: number }) => (p.y > this.top ? 0 : 1) } : null;
+        }
+      });
+    const bot = {
+      game: { dimension: "overworld" },
+      entity: { position: new Vec3(8, 71, 8), yaw: 0 },
+      entities: {},
+      world: world(),
+      registry: { blocksByStateId: names.map((name) => ({ name, boundingBox: name === "stone" ? "block" : "empty" })) }
+    };
+    const read = (q: object) => readMap(bot as never, q);
+    const a = read({ radius: 16 });
+    const height = Buffer.from(a.tiles[0]!.d, "base64").readInt16LE(3);
+    assert("map: only loaded chunks, with their height", a.tiles.length === 1 && height === 70 && a.pending === 0);
+    const again = read({ radius: 16, since: a.version, epoch: a.epoch });
+    assert("map: nothing new is sent twice", again.tiles.length === 0 && again.epoch === a.epoch);
+    bot.world.top = 71;
+    bot.world.emit("blockUpdate", null, { position: { x: 3, z: 3 } });
+    assert("map: a changed block is drawn again", read({ radius: 16, since: a.version, epoch: a.epoch }).tiles.length === 1);
+    bot.world = world();
+    const other = read({ radius: 16, since: 999, epoch: a.epoch });
+    assert("map: a new world starts over, also in the same dimension", other.epoch !== a.epoch && other.tiles.length === 1);
+    assert("map: another connection starts over", readMap({ ...bot } as never, { radius: 16, since: 999, epoch: other.epoch }).tiles.length === 1);
+  }
+
+  console.log(failures ? `features unit: ${failures} failed` : "features unit passed");
+  process.exit(failures ? 1 : 0);
+}
+
+void main();

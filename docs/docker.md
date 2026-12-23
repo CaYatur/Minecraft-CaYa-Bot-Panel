@@ -27,6 +27,7 @@ docker compose logs caya-bot-panel | grep "Panel password"
 | `CAYA_PASSWORD` | Panel password, at least 8 characters. When it is set, the panel cannot change it. |
 | `CAYA_SECRET_KEY` | At least 16 characters. Encrypts Microsoft tokens, Discord secrets and server login passwords on disk. Keep a copy: they cannot be read without it. |
 | `CAYA_ALLOWED_HOSTS` | Host names the panel may be opened with, comma separated. Plain IP addresses always work. |
+| `TZ` | Time zone for rules that run at a time of day, for example `Europe/Istanbul`. UTC by default. |
 | `CAYA_PORT` | Port inside the container, 3001 by default. |
 
 Bots, rules, schematics and logs are in the `caya-data` volume. If you mount a folder instead, it must be writable for user id 1000.

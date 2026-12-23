@@ -33,7 +33,9 @@ export const EV = {
   SEND_CHAT: "bot:sendChat",
   BOT_ACTION: "bot:action",
   /** Issue #34 — GUI: { botId, op: "use" | "hotbar" | "click" | "close", ... } */
-  BOT_GUI: "bot:gui"
+  BOT_GUI: "bot:gui",
+  /** Driving by hand: { botId, op: "start" | "input" | "act" | "stop", ... } */
+  BOT_DRIVE: "bot:drive"
 } as const;
 
 export type EventName = (typeof EV)[keyof typeof EV];

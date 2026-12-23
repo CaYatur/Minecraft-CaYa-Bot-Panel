@@ -44,6 +44,7 @@ interface ContextVarDoc {
 }
 
 interface Meta {
+  utcOffset?: number;
   triggers: MetaField[];
   actions: MetaField[];
   conditions?: MetaField[];
@@ -101,8 +102,15 @@ type ActRow = {
   slot?: number | string;
   button?: string;
   waitSeconds?: number | string;
+  deposit?: boolean;
 };
 
+const DAYS = [1, 2, 3, 4, 5, 6, 0];
+/** Fields this form shows. Everything else in an action (coordinates, crop …) is kept as it was. */
+const ACT_FIELDS = new Set([
+  "type", "player", "text", "message", "level", "item", "block", "ore", "count", "countMode", "dropMode", "match", "respectKeepItems", "failIfMissing",
+  "requireCount", "radius", "distance", "mode", "filter", "seconds", "waypoint", "to", "hotbar", "slot", "button", "waitSeconds", "deposit"
+]);
 const emptyCond = (): CondRow => ({ type: "task_idle" });
 
 export function Automations() {
@@ -139,6 +147,8 @@ export function Automations() {
   const [commandPrefix, setCommandPrefix] = useState("!");
   const [threshold, setThreshold] = useState(10);
   const [everyMs, setEveryMs] = useState(60_000);
+  const [at, setAt] = useState("08:00");
+  const [days, setDays] = useState<number[]>([]);
   const [radius, setRadius] = useState(16);
   const [source, setSource] = useState("all");
   const [item, setItem] = useState("oak_log");
@@ -276,6 +286,10 @@ export function Automations() {
       trigger.threshold = threshold;
     }
     if (triggerType === "interval") trigger.everyMs = everyMs;
+    if (triggerType === "clock") {
+      trigger.at = at;
+      if (days.length) trigger.days = days;
+    }
     if (triggerType === "item_count") {
       trigger.item = item;
       trigger.comparison = comparison;
@@ -328,7 +342,7 @@ export function Automations() {
 
     const mapActs = (list: ActRow[]) =>
       list.map((a) => {
-        const o: Record<string, unknown> = { type: a.type };
+        const o: Record<string, unknown> = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined && v !== ""));
         if (a.player != null && a.player !== "") o.player = a.player;
         if (a.text != null) o.text = a.text;
         if (a.message != null) o.message = a.message;
@@ -412,6 +426,7 @@ export function Automations() {
 
   const parseActs = (raw: Array<Record<string, unknown>> | undefined): ActRow[] =>
     (raw ?? []).map((a) => ({
+      ...a,
       type: String(a.type ?? "panel_notify"),
       player: a.player != null ? String(a.player) : undefined,
       text: a.text != null ? String(a.text) : undefined,
@@ -456,6 +471,8 @@ export function Automations() {
     setCommandPrefix(String(tr.commandPrefix ?? "!"));
     setThreshold(Number(tr.threshold ?? 10));
     setEveryMs(Number(tr.everyMs ?? 60_000));
+    setAt(String(tr.at ?? "08:00"));
+    setDays(Array.isArray(tr.days) ? tr.days.map(Number) : []);
     setRadius(Number(tr.radius ?? 16));
     setSource(String(tr.source ?? "all"));
     setItem(String(tr.item ?? "oak_log"));
@@ -571,7 +588,9 @@ export function Automations() {
           onChange={(e) => {
             const nextType = e.target.value;
             onPatch(i, {
+              ...Object.fromEntries(Object.keys(a).filter((k) => !ACT_FIELDS.has(k)).map((k) => [k, undefined])),
               type: nextType,
+              count: nextType === "fishing" ? 0 : a.type === "fishing" ? undefined : a.count,
               countMode: ["collect", "collect_item", "mine"].includes(nextType) ? "add" : a.countMode,
               dropMode: nextType === "drop_items" ? "count" : a.dropMode,
               match: nextType === "drop_items" ? "exact" : a.match,
@@ -680,6 +699,18 @@ export function Automations() {
           className={`${fieldCls} w-20`}
         />
       )}
+      {a.type === "fishing" && (
+        <>
+          <label className="flex flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("gatherCraft.fishCount")}</span>
+            <input value={a.count ?? 0} onChange={(e) => onPatch(i, { count: e.target.value })} className={`${fieldCls} w-24`} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 self-center text-xs text-zinc-300">
+            <input type="checkbox" checked={a.deposit !== false} onChange={(e) => onPatch(i, { deposit: e.target.checked })} />
+            {t("gatherCraft.fishDeposit")}
+          </label>
+        </>
+      )}
       {a.type === "wait" && (
         <input
           type="number"
@@ -772,6 +803,7 @@ export function Automations() {
     if (triggerType === "item_gained")
       return `+${item || t("automations.summaryAny")} (≥${threshold || 1})`;
     if (triggerType === "item_count") return `${item} ${comparison} ${threshold}`;
+    if (triggerType === "clock") return `${at} ${days.length ? DAYS.filter((d) => days.includes(d)).map((d) => t(`automations.day${d}`)).join(" ") : t("automations.everyDay")}`;
     if (triggerType === "attacked") return t("automations.summaryAttacked", { source });
     if (triggerType === "player_far") return `${player || "@follow"} > ${radius}m`;
     if (triggerType === "follow_out_of_range")
@@ -1182,6 +1214,34 @@ export function Automations() {
                 </label>
               )}
 
+              {triggerType === "clock" && (
+                <div className="flex flex-col gap-2 text-sm sm:col-span-2">
+                  <label className="flex flex-wrap items-center gap-2">
+                    <span className="text-zinc-400">{t("automations.clockAt")}</span>
+                    <input type="time" required value={at} onChange={(e) => setAt(e.target.value)} className={fieldCls} />
+                    {meta?.utcOffset !== undefined && (
+                      <span className="text-xs text-zinc-400">
+                        {t("automations.serverTime", { time: new Date(Date.now() + meta.utcOffset * 60_000).toISOString().slice(11, 16) })}
+                      </span>
+                    )}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("automations.clockDays")}>
+                    {DAYS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={days.includes(d)}
+                        onClick={() => setDays((list) => (list.includes(d) ? list.filter((x) => x !== d) : [...list, d]))}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs ${days.includes(d) ? "bg-indigo-600 text-white" : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"}`}
+                      >
+                        {t(`automations.day${d}`)}
+                      </button>
+                    ))}
+                    {days.length === 0 && <span className="ml-1 text-xs text-zinc-400">{t("automations.everyDay")}</span>}
+                  </div>
+                  <p className="text-xs text-zinc-400">{t("automations.clockHint")}</p>
+                </div>
+              )}
               {triggerType === "interval" && (
                 <label className="flex flex-col gap-1 text-sm">
                   <span className="text-zinc-400">{t("automations.everyMs")}</span>

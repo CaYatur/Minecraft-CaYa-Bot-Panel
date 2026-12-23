@@ -11,6 +11,8 @@ const LEAD: Record<string, string> = {
   "fly-to": "fly: ",
   "sleep": "",
   "fish": "",
+  "fishing": "",
+  "drive": "",
   "build-scan": "",
   "build-acquire": "",
   "build": "",

@@ -32,6 +32,7 @@ import { writeLoginSecret } from "../modules/alwaysOn/secrets";
 import { discordPublicState, testWebhook, updateDiscordSettings } from "../modules/discord/hub";
 import { validateTemplate, templateFromRules } from "../modules/templates/schema";
 import { deleteUserTemplate, getTemplate, listTemplates, saveUserTemplate } from "../modules/templates/store";
+import { readMap } from "../modules/map";
 import { describeBot, renderSnapshot, startView, stopView, touchView, viewStatus } from "../modules/view/session";
 import type { AgentService } from "../modules/agent";
 import { runInventoryOp } from "../modules/inventory";
@@ -242,10 +243,18 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
       const inst = manager.mustGet(req.params.id!);
       if (!inst.bot || inst.status !== "online") throw new PanelError("Bot is not online");
       const version = manager.getServer(inst.config.serverId)?.version ?? inst.bot.version;
-      const started = await startView(inst.config.id, inst.bot, version);
+      const started = await startView(inst.config.id, inst.bot, version, req.body?.eyes === true);
       if (!started.ok) throw new PanelError(started.message, 409);
       // `page` works from every device; `url` only on this computer
       res.json({ ...started, page: viewPagePath(inst.config.id) });
+    })
+  );
+  r.get(
+    "/bots/:id/map",
+    h((req, res) => {
+      const inst = manager.mustGet(req.params.id!);
+      if (!inst.bot?.entity || inst.status !== "online") throw new PanelError("Bot is not online");
+      res.json(readMap(inst.bot, req.query));
     })
   );
   r.post(
@@ -675,6 +684,8 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h((_req, res) => {
       res.json({
         triggers: TRIGGER_META,
+        // minutes east of UTC here; "at a time of day" rules follow this clock
+        utcOffset: -new Date().getTimezoneOffset(),
         actions: ACTION_META,
         conditions: CONDITION_META,
         templates: RULE_BLUEPRINTS.map((row) => row.name),

@@ -165,6 +165,7 @@ The project is designed around three principles:
 | **Survival** | Auto-eat, food acquisition, water safety, hazard escape, bucket handling and configurable fall protection |
 | **Smart gathering** | Separate surface and underground strategies, wood collection, ore mining, arbitrary block collection and dropped-item pickup |
 | **Farming** | Till soil with a hoe, plant/harvest/replant wheat, carrots, potatoes, beetroot, melon and pumpkin, and run a continuous farm loop that deposits produce into a chosen chest — from the panel, automations or the AI agent |
+| **Fishing** | Keeps fishing until a number of catches or until stopped: finds open water, stands at the edge, uses up worn rods first without breaking them, and stores the catch in a chest when the inventory is full |
 | **Recursive crafting** | Recipe dependency planning, raw-material acquisition, crafting-table use, furnace chains and storage withdrawal |
 | **Storage** | Chests, trapped chests, barrels, placed shulker boxes and temporary use/recovery of portable shulker boxes — deposits are verified (chest-full is reported honestly) and a specific chest can be targeted by coordinates |
 | **Schematic building** | `.schem`, `.schematic`, `.litematic` and `.caya.json`, rotation, mirroring, material planning, partial building and scaffold cleanup |
@@ -179,6 +180,8 @@ The project is designed around three principles:
 | **Menus & item use** | Right-click the held item (for example a lobby compass), read the menu that opens with custom names and lore, click a slot, switch hotbar slots and close the menu — from the Inventory tab, REST, Socket.IO or MCP. Menu items can be clicked by name or lore text instead of a slot number. Automation rules have the same actions plus a `window_opened` trigger, and the **Join game mode on spawn** blueprint joins a mode automatically after each spawn |
 | **Actions for selected bots** | Checkboxes on Dashboard bot cards and an action bar: start, stop, stop work, chat (`{bot}` placeholder), use held item, hotbar, menu slot click and close menu on many bots at once, with a result per bot. Also `POST /api/bots/bulk-action` and the `bulk_action` MCP tool |
 | **Bot view** | A localhost 3D page, a still first-person PNG, and a text description of what is in view. 26.x bots render with 1.21.4 textures and nearest-block stand-ins; y -64 to 319 is drawn |
+| **Map** | The loaded area from above, drawn like a map in the game, with players, mobs and waypoints. Drag, zoom, and press a place to send the bot there |
+| **Driving by hand** | Take over a bot with W A S D and the mouse, or with buttons on a phone, over the map or in 3D from its eyes. Work in progress waits and goes on afterwards; self-defence stays on |
 | **Persistence** | Server profiles, bot profiles, rules, waypoints, schematic indexes and logs stored locally as JSON/files |
 
 ---
@@ -278,7 +281,7 @@ Every category can be toggled in **Tool Permissions**; info/perception tools are
 | Info / perception (always on) | `list_bots`, `get_status`, `get_inventory`, `get_open_window`, `server_commands` (read-only command tree, optional `filter`), `bulk_action` (each action also needs its own category), `look_around`, `find_blocks`, `get_recent_chat`, `get_tasks`, `get_build_status`, `list_waypoints`, `list_schematics`, `list_trusted_players`, `stop_all`, `account_list`, `account_login_start`, `account_login_status`, `account_remove`, `bot_set_account`, `bot_auth_status` |
 | Chat | `send_chat`, `send_whisper` |
 | Movement | `goto`, `goto_player`, `follow_player`, `goto_waypoint`, `interact_block` |
-| Gathering | `collect_wood`, `mine_ore`, `collect_blocks`, `collect_drops`, `hunt_animals` |
+| Gathering | `collect_wood`, `mine_ore`, `collect_blocks`, `collect_drops`, `hunt_animals`, `go_fishing` |
 | Farming | `till_soil`, `plant_crops`, `harvest_crops`, `farm_cycle` (continuous farm loop with chest deposit) |
 | Crafting & survival | `craft_item`, `preview_craft_plan`, `cook_food`, `eat_now`, `sleep_in_bed`, `wake_up` |
 | Inventory / storage | `deposit_items`, `withdraw_items`, `give_item_to_player`, `drop_items`, `equip_item` |
@@ -345,6 +348,7 @@ Rules can react to events including:
 - Items being gained
 - Inventory becoming full
 - Timed intervals
+- A time of day on chosen weekdays, also for bots that are offline (with the actions *Connect the bot* and *Disconnect the bot*)
 - Bot spawn and death
 - Task completion or failure
 

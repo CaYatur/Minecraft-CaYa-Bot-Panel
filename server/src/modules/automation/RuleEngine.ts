@@ -51,6 +51,8 @@ export type TriggerType =
   | "health_below"
   | "food_below"
   | "interval"
+  /** at a time of day, on chosen weekdays */
+  | "clock"
   | "bot_spawned"
   | "bot_died"
   | "item_count"
@@ -87,6 +89,10 @@ export interface RuleTrigger {
   ore?: string;
   comparison?: "lt" | "lte" | "gt" | "gte" | "eq";
   everyMs?: number;
+  /** clock: "HH:MM" in the server's time zone */
+  at?: string;
+  /** clock: 0 = Sunday … 6 = Saturday; empty = every day */
+  days?: number[];
   radius?: number;
   /** attacked: mob | player | all */
   source?: "mob" | "player" | "all";
@@ -176,11 +182,20 @@ export interface AutomationRule {
   maxTriggersPerMinute: number;
 }
 
+/** Is this the minute? A wrong or missing time never is. */
+export function clockDue(trigger: { at?: string; days?: number[] }, now: Date): boolean {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(trigger.at ?? "").trim());
+  if (!m || Number(m[1]) !== now.getHours() || Number(m[2]) !== now.getMinutes()) return false;
+  return !Array.isArray(trigger.days) || trigger.days.length === 0 || trigger.days.includes(now.getDay());
+}
+
 export class RuleEngine {
   rules: AutomationRule[] = [];
   private lastFire = new Map<string, number>();
   private minuteHits = new Map<string, number[]>();
   private intervals = new Map<string, NodeJS.Timeout>();
+  /** clock: rule id -> the minute it last ran in; survives editing the rule */
+  private clockRan = new Map<string, string>();
   private dryRun = false;
   private knownPlayers = new Map<string, Set<string>>(); // botId -> names
   /** item_gained: botId -> itemName -> last count */
@@ -545,8 +560,9 @@ export class RuleEngine {
    * IF tutmazsa elseActions (varsa); THEN hata verirse onErrorActions.
    * Her ateşte canlı bot durumu (görev, takip, can…) context’e eklenir → {task} sohbette de dolar.
    */
-  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>) {
-    if (!this.rateOk(rule)) return;
+  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>, unlimited = false) {
+    // the limits count per rule, so for "all bots" only the first one would run at its time
+    if (!unlimited && !this.rateOk(rule)) return;
     const full: AutomationContext = {
       ...this.liveBotContext(botId),
       ...(rule.variables ?? {}),
@@ -670,6 +686,25 @@ export class RuleEngine {
       for (const id of this.manager.bots.keys()) this.onDistanceTick(id);
     }, 2_500);
     this.intervals.set("__distance_poll__", distTimer);
+
+    this.intervals.set("__clock_poll__", setInterval(() => this.onClockTick(new Date()), 5_000));
+  }
+
+  /** Runs each due clock rule once in its minute, for every bot it belongs to, online or not. */
+  onClockTick(now: Date) {
+    for (const rule of this.rules) {
+      if (!rule.enabled || rule.trigger.type !== "clock" || !clockDue(rule.trigger, now)) continue;
+      const minute = `${now.toDateString()} ${now.getHours()}:${now.getMinutes()}`;
+      if (this.clockRan.get(rule.id) === minute) continue;
+      this.clockRan.set(rule.id, minute);
+      for (const botId of rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds) {
+        try {
+          this.tryFire(rule, botId, {}, true);
+        } catch (e) {
+          log.error(`Clock rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
   }
 
   /**
@@ -1335,6 +1370,20 @@ export class RuleEngine {
     }
     if (type === "fish") {
       enqueueFish(inst);
+      return;
+    }
+    if (type === "fishing") {
+      const count = Number(interpolate(String(action.count ?? 0), ctx));
+      if (!Number.isFinite(count)) throw new Error("fishing: count is not a number");
+      inst.enqueueAction({ type, count, deposit: action.deposit });
+      return;
+    }
+    if (type === "start_bot") {
+      this.manager.startBot(botId);
+      return;
+    }
+    if (type === "stop_bot") {
+      this.manager.stopBot(botId);
       return;
     }
     if (type === "sleep") {
@@ -2057,6 +2106,12 @@ export const TRIGGER_META: Array<{ type: TriggerType; label: string; fields: str
   },
   { type: "inventory_full", label: "Inventory full", fields: [] },
   { type: "interval", label: "Timer", fields: ["everyMs"] },
+  {
+    type: "clock",
+    label: "At a time of day",
+    fields: ["at", "days"],
+    hint: "at = HH:MM in the server's time zone; days = 0 (Sunday) to 6, empty = every day. Also runs for bots that are offline, e.g. with start_bot"
+  },
   { type: "bot_spawned", label: "Bot spawned", fields: [] },
   { type: "bot_died", label: "Bot died", fields: [] },
   {
@@ -2151,6 +2206,15 @@ export const ACTION_META: Array<{ type: string; label: string; fields: string[];
   { type: "panel_notify", label: "Panel notification", fields: ["message", "level"], category: "Chat" },
   { type: "discord_notify", label: "Discord notification", fields: ["message"], category: "Chat" },
   { type: "fish", label: "Fish once", fields: [], category: "Survival" },
+  {
+    type: "fishing",
+    label: "Keep fishing",
+    fields: ["count", "deposit"],
+    hint: "count = catches, 0 = until stopped. deposit=false: stop when the inventory is full instead of using a chest",
+    category: "Work"
+  },
+  { type: "start_bot", label: "Connect the bot", fields: [], category: "Work" },
+  { type: "stop_bot", label: "Disconnect the bot", fields: [], category: "Work" },
   { type: "sleep", label: "Sleep in a nearby bed", fields: [], category: "Survival" },
   {
     type: "report_status",
@@ -2411,6 +2475,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   inventory_full: [],
   interval: [],
+  clock: [],
   bot_spawned: [],
   bot_died: [],
   window_opened: [

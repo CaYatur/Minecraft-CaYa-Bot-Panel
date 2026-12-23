@@ -743,6 +743,19 @@ const harvestCrops: AgentToolDef = {
   }
 };
 
+const goFishing: AgentToolDef = {
+  name: "go_fishing",
+  description:
+    "Fish with a rod until stopped or until `count` catches. Finds open water within 32 blocks, walks there and stores the catch in the nearest chest when the inventory is full. Needs a fishing_rod. Async task.",
+  category: "gather",
+  inputSchema: S.obj({ count: S.num("catches; empty or 0 = until stopped"), deposit: S.bool("store the catch when full (default true)") }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    const task = ctx.inst.enqueueAction({ type: "fishing", count: aNum(args, "count", 0, 0, 100_000), deposit: aBool(args, "deposit", true) });
+    return taskReply(task);
+  }
+};
+
 const farmCycle: AgentToolDef = {
   name: "farm_cycle",
   description:
@@ -1460,6 +1473,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tillSoil,
   plantCrops,
   harvestCrops,
+  goFishing,
   farmCycle,
   // craft / survival
   craftItem,

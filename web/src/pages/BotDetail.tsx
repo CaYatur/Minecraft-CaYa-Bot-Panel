@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -26,7 +26,8 @@ import { LogPanel } from "../components/LogPanel";
 import { InventoryPanel } from "../components/InventoryPanel";
 import { StatusBadge } from "../components/StatusBadge";
 import { BuildPanel } from "../components/BuildPanel";
-import { AlwaysOnCard, LoginPluginCard, ViewerCard } from "../components/OpsPanels";
+import { AlwaysOnCard, LoginPluginCard } from "../components/OpsPanels";
+import { LiveView } from "../components/LiveView";
 import { BotOverview } from "../components/BotOverview";
 import { SurvivalPanel } from "../components/SurvivalPanel";
 import { TasksPanel } from "../components/TasksPanel";
@@ -54,6 +55,15 @@ export function BotDetail() {
   const tabParam = params.get("tab");
   const tab: Tab = isTab(tabParam) ? tabParam : "overview";
   const setTab = (next: string) => setParams(next === "overview" ? {} : { tab: next }, { replace: true });
+  const strip = useRef<HTMLDivElement>(null);
+  // the open tab may be outside the strip on narrow screens
+  useEffect(() => {
+    const box = strip.current;
+    const open = box?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!box || !open) return;
+    const left = open.offsetLeft - box.offsetLeft;
+    if (left < box.scrollLeft || left + open.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = left - (box.clientWidth - open.offsetWidth) / 2;
+  }, [tab, Boolean(bot)]);
   /** yetkili oyuncular — virgülle ayrılmış metin */
   const [authText, setAuthText] = useState("");
   const [authSaving, setAuthSaving] = useState(false);
@@ -69,7 +79,7 @@ export function BotDetail() {
     { id: "combat", label: t("botDetail.tabs.combat"), icon: Swords },
     { id: "survival", label: t("botDetail.tabs.survival"), icon: Drumstick },
     { id: "tasks", label: t("botDetail.tabs.tasks"), icon: ListChecks },
-    { id: "view", label: t("ops.viewer"), icon: Eye },
+    { id: "view", label: t("live.tab"), icon: Eye },
     { id: "logs", label: t("botDetail.tabs.logs"), icon: ScrollText },
     { id: "settings", label: t("nav.settings"), icon: Wrench }
   ];
@@ -245,7 +255,7 @@ export function BotDetail() {
         </div>
       </div>
 
-      <div className="flex shrink-0 gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800" role="tablist">
+      <div ref={strip} className="flex shrink-0 gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800" role="tablist">
         {TABS.map((item) => (
           <button
             key={item.id}
@@ -381,7 +391,7 @@ export function BotDetail() {
                   </section>
                 </div>
               )}
-              {tab === "view" && <ViewerCard botId={id} />}
+              {tab === "view" && <LiveView botId={id} />}
             </>
           )}
         </div>
