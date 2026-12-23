@@ -1,5 +1,6 @@
 import { io } from "socket.io-client";
 import { setApiSocketId } from "./api";
+import { refreshAuth, useAuth } from "./auth";
 import { useAppStore } from "../stores/useAppStore";
 import { EV } from "./events";
 import type {
@@ -15,8 +16,8 @@ import type {
   TaskSummary
 } from "./types";
 
-// Aynı origin (vite proxy → 3001). Tek socket örneği, modül yüklenince bağlanır.
-export const socket = io({ transports: ["websocket", "polling"] });
+// Same origin (vite proxies to 3001). One socket; App connects it once the panel may be used.
+export const socket = io({ transports: ["websocket", "polling"], autoConnect: false });
 
 const store = () => useAppStore.getState();
 
@@ -24,7 +25,16 @@ socket.on("connect", () => {
   if (socket.id) setApiSocketId(socket.id);
   store().setConnected(true);
 });
-socket.on("disconnect", () => store().setConnected(false));
+socket.on("disconnect", (reason) => {
+  store().setConnected(false);
+  // The server closed it on purpose (password changed, logged out elsewhere): this client does not retry by itself.
+  if (reason === "io server disconnect")
+    void refreshAuth().then(() => {
+      if (useAuth.getState().status?.authed) socket.connect();
+    });
+});
+// Refused or unreachable: find out whether a login is missing.
+socket.on("connect_error", () => void refreshAuth());
 
 socket.on(EV.STATE_SNAPSHOT, (s: StateSnapshot) => store().applySnapshot(s));
 

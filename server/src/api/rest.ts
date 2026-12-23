@@ -19,6 +19,7 @@ import {
   listSchematics,
   loadParsedSchematic
 } from "../modules/build";
+import { viewPagePath } from "../modules/view/proxy";
 import { itemIcon } from "../modules/view/icons";
 import { getCatalog } from "../modules/catalog/minecraftCatalog";
 import {
@@ -243,7 +244,8 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
       const version = manager.getServer(inst.config.serverId)?.version ?? inst.bot.version;
       const started = await startView(inst.config.id, inst.bot, version);
       if (!started.ok) throw new PanelError(started.message, 409);
-      res.json(started);
+      // `page` works from every device; `url` only on this computer
+      res.json({ ...started, page: viewPagePath(inst.config.id) });
     })
   );
   r.post(

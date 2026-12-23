@@ -76,7 +76,16 @@ Optional server environment variables:
 ```text
 CAYA_HOST=127.0.0.1
 CAYA_PORT=3001
+CAYA_PASSWORD=
+CAYA_ALLOWED_HOSTS=
+CAYA_SECRET_KEY=
 ```
+
+### Phone, other computers and Docker
+
+Set a password under **Settings → Password and other devices**, switch on **Use from other devices on my network** and restart the panel. The page then lists the addresses to open on your phone.
+
+To run the panel on a Linux server or NAS, use the included `docker-compose.yml`: see [docs/docker.md](docs/docker.md).
 
 ---
 
@@ -928,10 +937,11 @@ Do not commit real server addresses, private player lists, token caches, or the 
 ## Security notes
 
 - The API binds to `127.0.0.1` by default.
-- There is currently no multi-user login or role-based web authentication.
-- The API, Socket.IO and `/mcp` accept only loopback `Host` names and refuse requests from other web pages (`Origin` check), which blocks DNS rebinding and cross-site requests. To reach the panel by another name on your own network, bind it with `CAYA_HOST` and list the name in `CAYA_ALLOWED_HOSTS` (comma separated).
+- An optional panel password covers the API, the live connection and the 3D view; `/mcp` then always needs its key. It is stored as a salted scrypt hash, and repeated wrong passwords are answered more and more slowly. There is one password for everyone: no separate users or roles.
+- Forgotten password: close the panel, delete `panel-auth.json` in its data folder and start it again.
+- The API, Socket.IO and `/mcp` accept only loopback `Host` names and refuse requests from other web pages (`Origin` check), which blocks DNS rebinding and cross-site requests. With a password set, plain IP addresses are accepted as `Host` too. To reach the panel by a name, list it in `CAYA_ALLOWED_HOSTS` (comma separated).
 - Tokens (including the MCP bearer token), webhook URLs and login passwords are encrypted at rest (see Data and backups).
-- Do not expose port `3001` directly to the public internet.
+- The panel speaks plain HTTP. Do not expose port `3001` to the public internet, not even with a password: use a VPN or a reverse proxy with HTTPS.
 - Restrict chat-command automations to authorized player names.
 - Review automation rules before enabling them on a production server.
 - Keep destructive inventory and build actions behind explicit conditions.

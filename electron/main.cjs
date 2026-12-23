@@ -318,10 +318,12 @@ function startServer(port) {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
     CAYA_PORT: String(port),
-    CAYA_HOST: HOST,
     CAYA_DATA_DIR: dataDir,
     CAYA_SECRET_IPC: "1"
   };
+
+  // The server decides: this computer only, or the network when that is switched on in Settings and a password is set.
+  delete env.CAYA_HOST;
 
   setSplashStatus("Launching backend…");
 

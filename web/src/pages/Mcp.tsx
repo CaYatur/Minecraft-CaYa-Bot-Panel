@@ -359,7 +359,15 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
 
 // ---- MCP endpoint --------------------------------------------------------------------------
 
+/** The server knows itself as 127.0.0.1; from another device its address is the one in the address bar. */
+function here(text: string): string {
+  const { hostname, origin } = window.location;
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") return text;
+  return text.replace(/http:\/\/127\.0\.0\.1:\d+(?=\/mcp)/g, origin);
+}
+
 function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: DeepPartial<McpSettings>) => void }) {
+  const needsKey = status.settings.mcpServer.requireToken || Boolean(status.tokenForced);
   const { t } = useI18n();
   const toast = useAppStore((st) => st.toast);
   const s = status.settings;
@@ -371,13 +379,13 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
 
         <div>
           <div className="mb-1 text-xs text-zinc-400">{t("mcp.endpointUrl")}</div>
-          <CopyLine value={status.endpoint} copyLabel={t("mcp.copy")} copiedLabel={t("mcp.copied")} />
+          <CopyLine value={here(status.endpoint)} copyLabel={t("mcp.copy")} copiedLabel={t("mcp.copied")} />
         </div>
         <div>
           <div className="mb-1 text-xs text-zinc-400">{t("mcp.claudeCmd")}</div>
           <CopyLine
-            value={status.claudeCommand}
-            masked={s.mcpServer.requireToken && s.mcpServer.token ? maskSecret(status.claudeCommand, s.mcpServer.token) : undefined}
+            value={here(status.claudeCommand)}
+            masked={needsKey && s.mcpServer.token ? maskSecret(here(status.claudeCommand), s.mcpServer.token) : undefined}
             revealLabel={t("mcp.reveal")}
             hideLabel={t("mcp.hide")}
             copyLabel={t("mcp.copy")}
@@ -387,11 +395,11 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
 
         <div className="flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-3">
           <Switch
-            checked={s.mcpServer.requireToken}
+            checked={needsKey}
             onChange={(v) => patch({ mcpServer: { requireToken: v } })}
             label={t("mcp.requireToken")}
           />
-          {s.mcpServer.requireToken && (
+          {needsKey && (
             <button
               type="button"
               onClick={() =>
@@ -406,7 +414,7 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
             </button>
           )}
         </div>
-        {s.mcpServer.requireToken && (
+        {needsKey && (
           <CopyLine
             value={`Authorization: Bearer ${s.mcpServer.token}`}
             masked={maskSecret(`Authorization: Bearer ${s.mcpServer.token}`, s.mcpServer.token)}
@@ -416,7 +424,7 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
             copiedLabel={t("mcp.copied")}
           />
         )}
-        <p className="text-xs text-zinc-400">{t("mcp.tokenHint")}</p>
+        <p className="text-xs text-zinc-400">{status.tokenForced ? t("access.mcpForced") : t("mcp.tokenHint")}</p>
       </div>
     </Card>
   );

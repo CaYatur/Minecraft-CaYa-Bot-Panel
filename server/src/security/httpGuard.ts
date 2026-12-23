@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "http";
+import { isIP } from "net";
 import type { NextFunction, Request, Response } from "express";
 import { createLogger } from "../utils/logger";
 
@@ -23,6 +24,11 @@ export interface GuardOptions {
   bindHost: string;
   /** Extra host names allowed, from CAYA_ALLOWED_HOSTS (comma separated). */
   allowedHosts?: string[];
+  /**
+   * True when a password protects the panel. Then any plain IP address is fine as Host: DNS
+   * rebinding needs a name, and the address of a container or a router is not known here.
+   */
+  passwordSet?: () => boolean;
 }
 
 export function parseAllowedHosts(raw: string | undefined): string[] {
@@ -58,6 +64,10 @@ function hostAllowed(name: string, opts: GuardOptions): boolean {
   return bind !== "0.0.0.0" && bind !== "::" && !isLoopbackName(bind) && name === bind;
 }
 
+function isIpAddress(name: string): boolean {
+  return isIP(name.replace(/^\[|\]$/g, "")) !== 0;
+}
+
 export interface GuardVerdict {
   ok: boolean;
   reason?: string;
@@ -68,7 +78,7 @@ export function checkRequest(
   opts: GuardOptions
 ): GuardVerdict {
   const host = hostName(headers.host);
-  if (!host || !hostAllowed(host, opts)) return { ok: false, reason: "host" };
+  if (!host || !(hostAllowed(host, opts) || (isIpAddress(host) && opts.passwordSet?.()))) return { ok: false, reason: "host" };
   const origin = typeof headers.origin === "string" ? headers.origin.trim() : "";
   if (origin && origin !== "null") {
     let url: URL;
@@ -102,11 +112,12 @@ export function httpGuard(opts: GuardOptions) {
   };
 }
 
-/** socket.io `allowRequest` hook using the same rules. */
-export function socketGuard(opts: GuardOptions) {
+/** socket.io `allowRequest` hook using the same rules, plus the login when there is one. */
+export function socketGuard(opts: GuardOptions, loggedIn: (req: IncomingMessage) => boolean = () => true) {
   return (req: IncomingMessage, callback: (err: string | null | undefined, success: boolean) => void) => {
     const verdict = checkRequest(req.headers as Record<string, string>, opts);
     if (!verdict.ok) log.warn(`Blocked socket connection (${verdict.reason} check failed)`);
-    callback(verdict.ok ? null : "forbidden", verdict.ok);
+    const ok = verdict.ok && loggedIn(req);
+    callback(ok ? null : "forbidden", ok);
   };
 }

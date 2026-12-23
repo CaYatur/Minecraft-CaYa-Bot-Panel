@@ -61,6 +61,11 @@ export function MicrosoftAuthDialog() {
   };
 
   const open = async () => {
+    // The desktop app asks the server to open the real browser. A browser opens it itself: the server may be another computer.
+    if (!/Electron/i.test(navigator.userAgent)) {
+      window.open(prompt.verificationUri, "_blank", "noopener,noreferrer");
+      return;
+    }
     try {
       await api.post("/api/system/open-url", { url: prompt.verificationUri });
     } catch (e) {

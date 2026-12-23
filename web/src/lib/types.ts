@@ -487,6 +487,8 @@ export interface McpBotStatus {
 export interface McpStatusPayload {
   settings: McpSettings;
   endpoint: string;
+  /** A panel password is set: the key is always needed. */
+  tokenForced?: boolean;
   claudeCommand: string;
   bots: McpBotStatus[];
   tools: Array<{ name: string; category: string; description: string; enabled: boolean }>;

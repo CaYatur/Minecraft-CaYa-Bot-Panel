@@ -3,6 +3,7 @@ import { BotLogo } from "../components/BotLogo";
 import { useI18n } from "../i18n/useI18n";
 import type { LocalePreference } from "../i18n";
 import { useAppStore } from "../stores/useAppStore";
+import { AccessCard } from "../components/AccessCard";
 import { DiscordCard } from "../components/OpsPanels";
 
 /** Faz 12 — Ayarlar (+ dil seçimi) */
@@ -31,6 +32,7 @@ export function Settings() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <AccessCard />
         {/* Language */}
         <div className="rounded-xl border border-indigo-900/40 bg-indigo-950/15 p-4 lg:col-span-2">
           <div className="mb-1 flex items-center gap-1 text-xs font-semibold tracking-wide text-indigo-300/90 uppercase">

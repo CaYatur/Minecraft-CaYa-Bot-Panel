@@ -409,9 +409,9 @@ export function ViewerCard({ botId }: { botId: string }) {
     setViewError(null);
     setViewNote(null);
     void api
-      .post<{ url: string; note?: string }>(`/api/bots/${botId}/view/start`)
+      .post<{ page: string; note?: string }>(`/api/bots/${botId}/view/start`)
       .then((row) => {
-        setUrl(row.url);
+        setUrl(row.page);
         setViewNote(row.note ?? null);
       })
       .catch((err) => {
