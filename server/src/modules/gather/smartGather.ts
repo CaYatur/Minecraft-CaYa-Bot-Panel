@@ -3,7 +3,7 @@ import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
-import { boundedOp, digCancelable } from "../build/place";
+import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { runGoto } from "../movement";
 import { ringSearch } from "./ringSearch";
 
@@ -549,7 +549,8 @@ async function runDirectWorldGather(
   report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
   let noProgress = 0;
   const skipped = new Set<string>();
-  const matchCandidate = makeDirectGatherMatcher(matcher, skipped);
+  const direct = makeDirectGatherMatcher(matcher, skipped);
+  const matchCandidate: typeof direct = (block) => direct(block) && !partOfBuild(bot, block);
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
   const walkable = (maxDistance: number) =>
     bot.findBlock({

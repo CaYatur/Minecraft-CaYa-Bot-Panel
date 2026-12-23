@@ -215,6 +215,12 @@ export function guardStructure(bot: Bot, scaffolds: ScaffoldTracker | null) {
   else structures.delete(bot);
 }
 
+/** A finished block of what the bot is building right now: never a source of material. */
+export function partOfBuild(bot: Bot, block: { name?: string; position?: { x: number; y: number; z: number } | null } | null | undefined): boolean {
+  const p = block?.position;
+  return Boolean(p) && structures.get(bot)?.plannedName(p!.x, p!.y, p!.z) === block!.name;
+}
+
 export async function pathNear(
   instance: BotInstance,
   x: number,

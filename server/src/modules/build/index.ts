@@ -104,6 +104,8 @@ const RECOVERY_COLLECT_MS = 5_000;
 const REPAIR_TICK_MS = 12_000;
 /** World-search budget per material — an unfindable block must not eat the whole build (issue #3 "loop" feel). */
 const MATERIAL_GATHER_BUDGET_MS = 120_000;
+/** In a team the others may be waiting for this bot: no search for one material goes on longer. */
+const TEAM_SEARCH_MS = 240_000;
 
 /** Token that also cancels when a time budget runs out (structural TaskToken). */
 function budgetToken(parent: TaskToken, budgetMs: number, reason: string): TaskToken {
@@ -1989,17 +1991,27 @@ export class BuildService {
       if (got > 0) return this.hasItemForBlock(job.name);
     }
 
+    const team = ctx.team?.team;
+    if (team && ctx.collectMissing) {
+      if (team.notFound.has(job.name)) return false;
+      // a search can take minutes: first place what there is material for
+      job.putOff ??= Date.now();
+      const other = ctx.board.openJobs().some((j) => j.name !== job.name && (this.hasItemForBlock(j.name) || this.stock.stockOf([...itemNameForBlock(j.name), j.name]) > 0));
+      if (other && Date.now() - job.putOff < 60_000) return false;
+    }
     if (ctx.collectMissing) {
+      const had = this.countHaveItem(names);
       try {
         const addCount = Math.min(remainingNeed, 64);
         this.setActivity(`Acquiring: ${job.name} ×${addCount}`, job.name);
-        await this.acquireOneMaterial(job.name, addCount, token, ctx.report, () =>
+        await this.acquireOneMaterial(job.name, addCount, team ? budgetToken(token, TEAM_SEARCH_MS, `${job.name}: search budget exceeded`) : token, ctx.report, () =>
           this.refreshMaterialsFromLedger(needLedger, true)
         );
       } catch (e) {
         if (token.cancelled) throw e;
         this.log().warn(`Mid-build acquire failed: ${job.name}`, e instanceof Error ? e.message : String(e));
       }
+      if (!token.cancelled && this.countHaveItem(names) <= had) team?.notFound.add(job.name);
       this.refreshMaterialsFromLedger(needLedger, true);
       return this.hasItemForBlock(job.name);
     }
@@ -2097,10 +2109,12 @@ export class BuildService {
     }
 
     if (ctx.collectMissing) {
-      for (const m of missing.slice(0, 2)) {
+      const team = ctx.team?.team;
+      for (const m of missing.filter((x) => !team?.notFound.has(x.name)).slice(0, 2)) {
         if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+        const had = this.countHaveItem(itemNameForBlock(m.name));
         try {
-          await this.acquireOneMaterial(m.name, Math.min(m.missing || 1, 64), token, ctx.report, () =>
+          await this.acquireOneMaterial(m.name, Math.min(m.missing || 1, 64), team ? budgetToken(token, TEAM_SEARCH_MS, `${m.name}: search budget exceeded`) : token, ctx.report, () =>
             this.refreshMaterialsFromLedger(needLedger, true)
           );
         } catch (e) {
@@ -2110,6 +2124,7 @@ export class BuildService {
             e instanceof Error ? e.message : String(e)
           );
         }
+        if (!token.cancelled && this.countHaveItem(itemNameForBlock(m.name)) <= had) team?.notFound.add(m.name);
       }
     }
 

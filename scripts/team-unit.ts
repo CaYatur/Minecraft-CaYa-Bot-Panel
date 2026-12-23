@@ -1,5 +1,6 @@
 /** Several bots on one build: how the work is cut, handed out and taken back. No Minecraft server needed. */
 import { BuildTeam, bandsOf, cutShares, type TeamCell } from "../server/src/modules/build/team";
+import { guardStructure, partOfBuild } from "../server/src/modules/build/place";
 
 let failed = 0;
 const assert = (name: string, ok: boolean, detail = "") => {
@@ -180,6 +181,24 @@ function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) =>
     team.handBack(b, { failed: [], progress: false, noMaterial: names });
   }
   assert("nobody has material: it ends and says so", team.next("a", { x: 0, z: 0 }).kind === "verify" && team.failed === plan.length);
+}
+{
+  const team = new BuildTeam("t", 1);
+  team.join("a", "a");
+  team.setPlan(house(9, 5));
+  for (let round = 0; round < 6 && !team.finished; round++) {
+    team.cells.forEach((_, i) => team.mark("a", i, true, true));
+    team.handBack("a", { failed: [], progress: true });
+    if (team.next("a", { x: 0, z: 0 }).kind === "verify") team.verified("a", [7]);
+  }
+  assert("a block that stays broken is reported, not counted as done", team.finished && team.failed === 1 && team.done === team.cells.length - 1, `${team.failed} ${team.done}`);
+}
+{
+  const bot = {} as Parameters<typeof partOfBuild>[0];
+  const log = { name: "oak_log", position: { x: 1, y: 2, z: 3 } };
+  assert("without a build every block may be gathered", !partOfBuild(bot, log));
+  guardStructure(bot, { plannedName: (x: number, y: number, z: number) => (x === 1 && y === 2 && z === 3 ? "oak_log" : undefined) } as unknown as Parameters<typeof guardStructure>[1]);
+  assert("the posts of its own house are no trees", partOfBuild(bot, log) && !partOfBuild(bot, { ...log, position: { x: 1, y: 2, z: 4 } }) && !partOfBuild(bot, { name: "dirt", position: log.position }) && !partOfBuild(bot, { name: "oak_log", position: null }));
 }
 {
   const team = new BuildTeam("t", 2);

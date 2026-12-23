@@ -162,6 +162,8 @@ export class BuildTeam {
   /** what the material check said; null = not made yet */
   materials: "ok" | null = null;
   error: string | null = null;
+  /** one bot searched the world for these and found none: the others need not search again */
+  readonly notFound = new Set<string>();
   finished = false;
   emptySince = 0;
   private at = new Map<string, number>();
@@ -322,6 +324,10 @@ export class BuildTeam {
     if (this.verifier !== id) return;
     this.verifier = null;
     if (!damaged.length || this.rounds++ >= VERIFY_ROUNDS) {
+      for (const c of damaged) {
+        this.mark(id, c, false, false);
+        this.cells[c]!.state = "failed"; // still wrong after the last repair: say so
+      }
       this.finished = true;
       return;
     }

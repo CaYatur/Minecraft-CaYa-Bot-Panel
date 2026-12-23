@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { creativeEnsureItem } from "../build/creative";
-import { boundedOp, digCancelable } from "../build/place";
+import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { ensureMovement, runGoto, type GotoOptions } from "../movement";
 import { ringSearch } from "./ringSearch";
 // caya-build-resource-storage-v1: gather
@@ -255,7 +255,7 @@ export class GatherService {
     let skippedLava = 0;
     while (got < target && !token.cancelled) {
       let block = bot.findBlock({
-        matching: (candidate) => blockNames.includes(candidate.name),
+        matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(bot, candidate),
         maxDistance: mode === "utility" ? 64 : 32
       });
 
@@ -267,14 +267,14 @@ export class GatherService {
           probe: (probeBot) =>
             Boolean(
               probeBot.findBlock({
-                matching: (candidate) => blockNames.includes(candidate.name),
+                matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(probeBot, candidate),
                 maxDistance: 18
               })
             )
         });
         if (!found) throw new Error(`${oreName} ore not found`);
         block = bot.findBlock({
-          matching: (candidate) => blockNames.includes(candidate.name),
+          matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(bot, candidate),
           maxDistance: 36
         });
       }
@@ -324,6 +324,7 @@ export class GatherService {
         if (!below || !match(below.name)) break;
         current = below;
       }
+      if (partOfBuild(bot, current)) continue;
       const key = posKey(current.position);
       if ((blocked.get(key) ?? 0) >= 2) continue;
       unique.set(key, current);
@@ -373,7 +374,7 @@ export class GatherService {
       maxDistance: 8,
       count: 96
     });
-    const connected = connectedTreePositions(bot, base.position, positions, match)
+    const connected = connectedTreePositions(bot, base.position, positions.filter((p) => !partOfBuild(bot, bot.blockAt(p))), match)
       .sort((a, b) => a.y - b.y || bot.entity.position.distanceTo(a) - bot.entity.position.distanceTo(b))
       .slice(0, Math.min(32, remaining + 4));
 
@@ -405,7 +406,7 @@ export class GatherService {
     const seen = new Set<string>();
     const candidates: Block[] = [];
     const consider = (block: Block | null) => {
-      if (!block || !isTreeObstacle(block.name)) return;
+      if (!block || !isTreeObstacle(block.name) || partOfBuild(bot, block)) return;
       const key = posKey(block.position);
       if (seen.has(key)) return;
       seen.add(key);
@@ -720,6 +721,7 @@ export class GatherService {
   }
 
   private async timedDig(bot: Bot, block: Block, token: TaskToken) {
+    if (partOfBuild(bot, block)) throw new Error(`${block.name} belongs to the build`);
     const wait = typeof bot.digTime === "function" ? bot.digTime(block) : 1_000;
     const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
     await boundedOp(digCancelable(bot, block, token), token, ms, `dig ${block.name}`, () => {

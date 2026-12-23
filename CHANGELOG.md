@@ -8,6 +8,32 @@ The release after **1.0.4** is **3.0.5**. There was never a 2.x release and no 3
 
 The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation templates, the bot view and the Windows installer) was first marked 1.0.5. That tag was withdrawn before it was published, and the batch was released as 3.0.5 instead, because it changed how the panel is used far more than a patch release would suggest (sign-in, stored secrets, a desktop installer). Nothing was skipped: every change between 1.0.4 and 3.0.5 is listed under 3.0.5 below. From 3.0.5 on, versions move one step at a time again.
 
+## 3.1.0 — 2026-12-24
+
+A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading and enchanting.
+
+### Added
+- **Several bots share one build.** Choose helpers in the Build tab (bots online on the same server). Each takes a part, helps with the rest when it is done, and takes over when another one leaves, is stopped or has to fight. They use what is in their inventories and in the chests nearby, and clean up their temporary blocks. A 447-block house took three bots 105 seconds; one bot needs 150 to 200. *Stop for all bots* ends it for everyone. Agent tools: `build_schematic` with `helpers`, `stop_build` with `team`.
+- **Panel password and other devices.** Set a password under *Settings → Password and other devices* and open the panel from your phone or another computer in your network. Without a password nothing changes: the panel only answers on this computer.
+- **Docker.** `docker-compose.yml` for a Linux server or NAS, see [docs/docker.md](docs/docker.md).
+- **Fishing.** Until a number of catches or until stopped. The bot finds open water, uses up worn rods first without breaking them, and puts the catch in a chest when the inventory is full.
+- **Breeding.** Feeds pairs of grown animals with food it carries, up to a herd size you set, and closes the gates it opens.
+- **Villager trading.** Lists what the villagers nearby offer and trades one offer, or everything that gives or takes an item, up to a price.
+- **Enchanting.** The best offer at a table nearby that experience and lapis lazuli allow, or only from a level you set.
+- **Map.** The loaded area from above with players, mobs and waypoints; press a place to send the bot there.
+- **Driving by hand.** Take over a bot with W A S D and the mouse, or with buttons on a phone, over the map or from its eyes. Work in progress waits and goes on afterwards.
+- **Rules at a time of day,** on chosen weekdays, also for bots that are offline, with new actions to connect and disconnect a bot. Fishing, breeding, trading and enchanting can be used in rules too.
+- Five more agent tools (99 in all): `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item`.
+
+### Changed
+- **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
+
+### Fixes
+- **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
+- **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
+- **Enchantments of items** show again on 1.20.5 and newer, also those in books.
+- **Editing a rule** kept only the fields the form shows; the others are now kept.
+
 ## 3.0.10 — 2026-12-22
 
 Building, storage and gathering ([#16](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/16), [#19](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/19)), and fixes for the MCP tools ([#46](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/46)–[#49](https://github.com/CaYatur/Minecraft-CaYa-Bot-Panel/issues/49)).

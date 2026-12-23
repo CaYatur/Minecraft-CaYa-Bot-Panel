@@ -21,6 +21,8 @@ export interface BuildJob {
   retryAt: number;
   /** walk-then-still-out-of-reach count — poison target detection */
   unreachable: number;
+  /** team: when it was first put off because material for it has to be searched for */
+  putOff?: number;
   /** re-opened by a repair sweep at least once */
   reopened: boolean;
 }
