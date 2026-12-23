@@ -8,7 +8,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { closeOpened, distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
+import { closeOpened, distToBlock, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
@@ -1027,7 +1027,9 @@ export class BuildService {
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
+      const freePlacing = guardRoutePlacing(trackedBot, (name) => this.instance.config.movement.scaffoldBlocks.includes(name));
       stopTracking = () => {
+        freePlacing();
         trackedBot.removeListener("blockUpdate", trackPlaced);
         guardStructure(trackedBot, null);
       };
@@ -1081,6 +1083,7 @@ export class BuildService {
           }
         }
       });
+      cleanupRes.left += await putSlabsBack(this.instance, token, this.scaffolds);
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
       // in a team the last one shuts the doors

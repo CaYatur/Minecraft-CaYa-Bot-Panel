@@ -32,6 +32,8 @@ export interface TowerWorld {
   special(x: number, y: number, z: number): boolean;
   /** the finished build has a block here */
   planned(x: number, y: number, z: number): boolean;
+  /** ground a tower harms: a path or farmland turns to dirt, a slab has to be taken out for it */
+  delicate?(x: number, y: number, z: number): boolean;
 }
 
 const EYE = 1.62;
@@ -140,7 +142,8 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
           Math.abs(groundY - from.y) * 3 +
           // from the target's own height the bot can step onto what it builds
           (target.y - footY) * 1.5 +
-          (world.planned(x, footY, z) || world.planned(x, footY + 1, z) ? 15 : 0);
+          (world.planned(x, footY, z) || world.planned(x, footY + 1, z) ? 15 : 0) +
+          (height > 0 && world.delicate?.(x, groundY - 1, z) ? 8 : 0);
         found.push({ x, z, groundY, footY, score });
       }
     }
@@ -152,6 +155,11 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
     if (!spots.some((s) => s.x === spot.x && s.z === spot.z)) spots.push(spot);
   }
   return spots;
+}
+
+/** How high the block fills its cell. */
+export function topOf(b: { shapes?: number[][] }): number {
+  return Math.max(0, ...(b.shapes ?? []).map((s) => s[4] ?? 0));
 }
 
 const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_door|.*_trapdoor|.*_fence_gate)$/;
@@ -170,7 +178,11 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
       return Boolean(b) && b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name);
     },
     special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? ""),
-    planned: (x, y, z) => scaffolds.isPlanned(x, y, z)
+    planned: (x, y, z) => scaffolds.isPlanned(x, y, z),
+    delicate: (x, y, z) => {
+      const b = at(x, y, z);
+      return Boolean(b) && (/^(dirt_path|grass_path|farmland)$/.test(b!.name) || topOf(b!) < 0.8);
+    }
   };
 }
 

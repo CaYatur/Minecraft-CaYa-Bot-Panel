@@ -17,6 +17,7 @@ import {
   waitForBlockMatch
 } from "./maneuver";
 import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
+import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
 import { findStand, isShutIn, towerToward, towerWorld, type Cell } from "./tower";
@@ -562,6 +563,29 @@ async function placeBlockAtOnce(
     await climbWithScaffold(instance, target.y - 1, token, scaffolds);
   }
 
+  // the route finder is just clicking with a bridge block of its own
+  if (!(await handFree(bot, "route", opts?.skipPath ? 0 : 1_000)) && opts?.skipPath) return "outofreach";
+  const hand = handOf(bot);
+  hand.build++;
+  try {
+    return await placeFromHand(bot, target, name, item, ref, axis, prefer, token, scaffolds, opts);
+  } finally {
+    hand.build--;
+  }
+}
+
+async function placeFromHand(
+  bot: Bot,
+  target: Vec3,
+  name: string,
+  item: ReturnType<Bot["inventory"]["items"]>[number],
+  ref: NonNullable<ReturnType<typeof findReference>>,
+  axis: string | null,
+  prefer: ReturnType<typeof preferredOffsets>,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker,
+  opts?: PlaceOptions
+): Promise<PlaceResult> {
   try {
     if (bot.heldItem?.name !== item.name) await equipSafe(bot, item as never, token);
   } catch (e) {
@@ -1171,6 +1195,83 @@ async function towerNear(
   );
 }
 
+/**
+ * A tower cannot start on a slab, so the slab makes room for the first temporary block and is put back
+ * after the cleanup. Only when digging is allowed and the bot gets the slab back.
+ */
+async function takeOutSlab(instance: BotInstance, x: number, y: number, z: number, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const bot = instance.bot!;
+  const pos = v3(x, y, z);
+  const slab = bot.blockAt(pos);
+  if (!slab || !slab.name.endsWith("_slab") || instance.config.movement.canDig === false || scaffolds.isPlanned(x, y, z)) return false;
+  if (bot.blockAt(v3(x, y - 1, z))?.boundingBox !== "block") return false;
+  await equipBestToolForBlock(bot, slab);
+  if (!isCreativeMode(bot) && !slab.canHarvest(bot.heldItem?.type ?? null)) return false;
+  const props = slab.getProperties() as BlockProps;
+  await digCancelable(bot, slab, token);
+  if (bot.blockAt(pos)?.name === slab.name) return false;
+  scaffolds.putBack.push({ x, y, z, name: slab.name, props });
+  for (let i = 0; i < 40 && !bot.entity.onGround; i++) await sleep(25);
+  await sleep(300); // the drop lands in the inventory
+  return true;
+}
+
+/** The slabs a tower stood on go back in. Returns how many are missing. */
+export async function putSlabsBack(instance: BotInstance, token: TaskToken, scaffolds: ScaffoldTracker): Promise<number> {
+  let missing = 0;
+  for (const s of scaffolds.putBack.splice(0)) {
+    if (token.cancelled) return missing;
+    try {
+      if (instance.bot && isCreativeMode(instance.bot)) await creativeEnsureItem(instance.bot, s.name, 1);
+      const res = await placeBlockAt(instance, s.x, s.y, s.z, s.name, token, scaffolds, { props: s.props, retries: 3 });
+      if (res !== "placed" && res !== "skipped") missing++;
+    } catch (e) {
+      if (token.cancelled) throw e;
+      missing++;
+    }
+  }
+  return missing;
+}
+
+/** Who is using the hand between taking a block and clicking with it. */
+const hands = new WeakMap<Bot, { build: number; route: number }>();
+function handOf(bot: Bot) {
+  let h = hands.get(bot);
+  if (!h) hands.set(bot, (h = { build: 0, route: 0 }));
+  return h;
+}
+async function handFree(bot: Bot, by: "build" | "route", ms: number): Promise<boolean> {
+  const h = handOf(bot);
+  for (const until = Date.now() + ms; h[by] > 0; await sleep(15)) if (Date.now() > until) return false;
+  return true;
+}
+
+/**
+ * The route finder bridges while the build places what comes into reach, both with the same hand: it turns
+ * to its block, the build takes a plank, and the plank hangs in the air on the way. So they take turns, and
+ * the route finder never clicks with anything but its own blocks. Returns how to undo it.
+ */
+export function guardRoutePlacing(bot: Bot, allowed: (name: string) => boolean): () => void {
+  const place = bot.placeBlock;
+  const guarded = async function (...args: Parameters<Bot["placeBlock"]>) {
+    if (!(new Error().stack ?? "").includes("mineflayer-pathfinder")) return place.apply(bot, args);
+    await handFree(bot, "build", 1_000);
+    const held = bot.heldItem?.name;
+    if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
+    const h = handOf(bot);
+    h.route++;
+    try {
+      return await place.apply(bot, args);
+    } finally {
+      h.route--;
+    }
+  } as Bot["placeBlock"];
+  bot.placeBlock = guarded;
+  return () => {
+    if (bot.placeBlock === guarded) bot.placeBlock = place;
+  };
+}
+
 /** Tower up on scaffold blocks until feet reach targetFootY (temporary blocks tracked). */
 export async function climbWithScaffold(
   instance: BotInstance,
@@ -1189,11 +1290,19 @@ export async function climbWithScaffold(
     if (!item) break;
 
     const fx = Math.floor(bot.entity.position.x);
-    const fy = Math.floor(bot.entity.position.y);
     const fz = Math.floor(bot.entity.position.z);
+    // on a path the feet are a little below the top of its cell; the block goes on top of it
+    const fy = Math.floor(bot.entity.position.y + 0.2);
     try {
+      // from the top of a slab no jump clears a whole block
+      if (bot.entity.position.y - fy > 0.2 && bot.blockAt(v3(fx, fy, fz))?.boundingBox === "block") {
+        if (!(await takeOutSlab(instance, fx, fy, fz, token, scaffolds))) break;
+        continue;
+      }
       if (bot.heldItem?.name !== item.name) await equipSafe(bot, item, token);
       const below = bot.blockAt(v3(fx, fy - 1, fz));
+      // standing on a path or slab the feet are inside a block that was here before
+      const before = bot.blockAt(v3(fx, fy, fz))?.stateId;
       if (below && below.name !== "air") {
         await bot.look(bot.entity.yaw, -1.5, true);
         bot.setControlState("jump", true);
@@ -1208,7 +1317,7 @@ export async function climbWithScaffold(
         }
         // whatever went in is temporary, unless the build wants exactly that here
         const now = bot.blockAt(v3(fx, fy, fz));
-        if (now?.boundingBox === "block" && (now.name === scaffoldName || scaffolds.plannedName(fx, fy, fz) !== now.name)) scaffolds.record(fx, fy, fz, now.name);
+        if (now?.boundingBox === "block" && now.stateId !== before && (now.name === scaffoldName || scaffolds.plannedName(fx, fy, fz) !== now.name)) scaffolds.record(fx, fy, fz, now.name);
         bot.setControlState("jump", false);
         await sleep(140);
       } else {
