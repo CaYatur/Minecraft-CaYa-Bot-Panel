@@ -382,6 +382,25 @@ function pathfinderHasGoal(bot: Bot): boolean {
   }
 }
 
+/**
+ * The next step is up into a doorway one block higher. Seen from below, that door is out of the usual
+ * range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
+ * What counts is the side the bot comes from; the route may turn right behind the door.
+ */
+function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNullable<ReturnType<Bot["blockAt"]>> | null {
+  const p = bot.entity.position;
+  const block = bot.blockAt(new Vec3(Math.floor(next.x), Math.floor(next.y), Math.floor(next.z)));
+  if (!block || !isDoorOrGateBlock(block) || isIronDoorBlock(block)) return null;
+  const door = resolveDoorActivateTarget(bot, block);
+  const up = door.position.y - p.y;
+  if (up < 0.6 || up > 1.25) return null;
+  const dx = door.position.x + 0.5 - p.x;
+  const dz = door.position.z + 0.5 - p.z;
+  if (Math.hypot(dx, dz) > 1.6 || propsOf(door).open === true) return null;
+  const shut = (Math.abs(dx) > 0.5 && shouldToggleDoor(bot, door, { dx, dz: 0 })) || (Math.abs(dz) > 0.5 && shouldToggleDoor(bot, door, { dx: 0, dz }));
+  return shut ? door : null;
+}
+
 /** Installed once per bot. Centers door waypoints and unsticks from the slab. */
 export function installDoorMovementAssist(bot: Bot): void {
   if (installedBots.has(bot)) return;
@@ -466,7 +485,15 @@ export function installDoorMovementAssist(bot: Bot): void {
     }
 
     const door = findNearbyDoor(bot, 1.6, { includeOpen: true, doorsAndGatesOnly: true });
-    if (!door) return;
+    if (!door) {
+      const raised = nextDoor && entity.onGround ? raisedDoor(bot, next!) : null;
+      if (raised && now - lastActivateAt >= ACTIVATE_COOLDOWN_MS && !isDoorOnCooldown(bot, raised.position, now)) {
+        lastActivateAt = now;
+        noteDoorToggle(bot, raised.position, now);
+        void bot.activateBlock(raised).catch(() => {});
+      }
+      return;
+    }
     const live = bot.blockAt(door.position);
     const target = live ? resolveDoorActivateTarget(bot, live) : door;
     const name = String(target.name ?? "").toLowerCase();
