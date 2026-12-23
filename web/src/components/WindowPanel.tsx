@@ -6,6 +6,7 @@ import { EV } from "../lib/events";
 import { socket } from "../lib/socket";
 import type { WindowItem, WindowSnapshot } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
+import { ItemIcon } from "./ItemIcon";
 
 type ClickButton = "left" | "right" | "shift";
 
@@ -75,29 +76,28 @@ export function WindowPanel({ botId }: { botId: string }) {
           ? [it.customName || it.displayName, `${it.name} ×${it.count}`, ...it.lore, t("gui.slotHint", { slot })].join("\n")
           : t("gui.slotHint", { slot })
       }
-      className={`relative flex h-14 w-14 flex-col items-center justify-center rounded-lg border text-center transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+      className={`relative flex aspect-square w-full max-w-14 flex-col items-center justify-center rounded-lg border text-center transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
         it ? "border-zinc-700 bg-zinc-800/80 hover:border-indigo-400 hover:bg-zinc-700/80" : "border-dashed border-zinc-800 bg-zinc-900/40 hover:border-zinc-700"
       }`}
     >
       {it && (
         <>
-          <span className="line-clamp-2 px-0.5 text-[9px] leading-tight text-zinc-100">{it.customName || it.displayName}</span>
-          {it.customName && it.customName !== it.displayName && (
-            <span className="line-clamp-1 px-0.5 text-[8px] leading-tight text-zinc-500">{it.displayName}</span>
-          )}
+          {/* menu buttons are told apart by their own name, so that stays readable next to the picture */}
+          <ItemIcon name={it.name} size={it.customName ? 22 : 32} fallback={it.customName ? null : <span className="line-clamp-2 w-full px-0.5 text-[9px] leading-tight break-words text-zinc-100 sm:text-[11px]">{it.displayName}</span>} />
+          {it.customName && <span className="line-clamp-2 w-full px-0.5 text-[9px] leading-tight break-words text-zinc-100 sm:text-[11px]">{it.customName}</span>}
           {it.count > 1 && (
-            <span className="mono absolute right-0.5 bottom-0.5 rounded bg-zinc-950/80 px-1 text-[9px] font-bold text-zinc-100">{it.count}</span>
+            <span className="mono absolute right-0.5 bottom-0.5 rounded bg-zinc-950/80 px-1 text-xs font-bold text-zinc-100">{it.count}</span>
           )}
         </>
       )}
-      <span className="mono absolute top-0.5 left-1 text-[8px] text-zinc-600">{slot}</span>
+      <span className="mono absolute top-0.5 left-1 text-[8px] text-zinc-400">{slot}</span>
     </button>
   );
 
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("gui.title")}</span>
+        <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("gui.title")}</span>
         <button
           type="button"
           disabled={!online || busy}
@@ -137,27 +137,27 @@ export function WindowPanel({ botId }: { botId: string }) {
         )}
       </div>
       {!online ? (
-        <p className="text-xs text-zinc-600 italic">{t("gui.offline")}</p>
+        <p className="text-xs text-zinc-400 italic">{t("gui.offline")}</p>
       ) : !open ? (
-        <p className="text-xs text-zinc-600 italic">{t("gui.none")}</p>
+        <p className="text-xs text-zinc-400 italic">{t("gui.none")}</p>
       ) : (
         <div className="flex flex-col gap-2" aria-busy={busy}>
           <div className="text-sm text-zinc-200">
-            <b>{win!.title}</b> <span className="mono text-[10px] text-zinc-500">({win!.type} · id {win!.id})</span>
+            <b>{win!.title}</b> <span className="mono text-xs text-zinc-400">({win!.type} · id {win!.id})</span>
           </div>
-          <div className="grid w-max grid-cols-9 gap-1.5">
+          <div className="grid w-full max-w-[34.5rem] grid-cols-9 gap-1 sm:gap-1.5">
             {menu.map((it, i) => (
               <Slot key={i} it={it} slot={i} />
             ))}
           </div>
           {showInventory && lower.length > 0 && (
-            <div className="grid w-max grid-cols-9 gap-1.5 border-t border-zinc-800 pt-2">
+            <div className="grid w-full max-w-[34.5rem] grid-cols-9 gap-1 sm:gap-1.5 border-t border-zinc-800 pt-2">
               {lower.map((it, i) => (
                 <Slot key={i} it={it} slot={win!.containerSlots + i} />
               ))}
             </div>
           )}
-          <p className="text-[11px] text-zinc-500">{t("gui.clickHelp")}</p>
+          <p className="text-xs text-zinc-400">{t("gui.clickHelp")}</p>
         </div>
       )}
     </div>

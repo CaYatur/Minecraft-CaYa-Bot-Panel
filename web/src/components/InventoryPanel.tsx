@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import type { InventoryItem, StateSnapshot } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
+import { ItemIcon } from "./ItemIcon";
 import { WindowPanel } from "./WindowPanel";
 const OFFHAND = 45;
 const MAIN = Array.from({ length: 27 }, (_, i) => 9 + i);
@@ -96,7 +97,7 @@ export function InventoryPanel({ botId }: { botId: string }) {
               (keep ? ` · ${t("inventory.protected")}` : "")
             : (label ?? t("inventory.emptySlot"))
         }
-        className={`relative flex h-14 w-14 flex-col items-center justify-center rounded-lg border text-center transition-colors ${
+        className={`relative flex aspect-square w-full max-w-14 flex-col items-center justify-center rounded-lg border text-center transition-colors ${
           isSel
             ? "border-indigo-400 bg-indigo-950/50"
             : it
@@ -106,9 +107,9 @@ export function InventoryPanel({ botId }: { botId: string }) {
       >
         {it ? (
           <>
-            <span className="line-clamp-2 px-0.5 text-[9px] leading-tight text-zinc-200">{it.displayName}</span>
+            <ItemIcon name={it.name} fallback={<span className="line-clamp-2 w-full px-0.5 text-[9px] leading-tight break-words text-zinc-200 sm:text-[11px]">{it.displayName}</span>} />
             {it.count > 1 && (
-              <span className="mono absolute right-0.5 bottom-0.5 rounded bg-zinc-950/80 px-1 text-[9px] font-bold text-zinc-100">
+              <span className="mono absolute right-0.5 bottom-0.5 rounded bg-zinc-950/80 px-1 text-xs font-bold text-zinc-100">
                 {it.count}
               </span>
             )}
@@ -119,10 +120,10 @@ export function InventoryPanel({ botId }: { botId: string }) {
             )}
           </>
         ) : (
-          <span className="text-[8px] text-zinc-700">{label ?? ""}</span>
+          <span className="text-[10px] leading-tight break-all text-zinc-500">{label ?? ""}</span>
         )}
         {hotbarIndex !== undefined && (
-          <span className="mono absolute top-0.5 left-1 text-[8px] text-zinc-600">{hotbarIndex + 1}</span>
+          <span className="mono absolute top-0.5 left-1 text-[8px] text-zinc-400">{hotbarIndex + 1}</span>
         )}
       </button>
     );
@@ -141,33 +142,33 @@ export function InventoryPanel({ botId }: { botId: string }) {
 
       <div className="flex flex-wrap items-start gap-6">
         {/* zırh + offhand */}
-        <div className="flex flex-col gap-1.5">
-          <div className="mb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("inventory.armorLabel")}</div>
-          {ARMOR.map((a) => (
-            <SlotBox key={a.slot} slot={a.slot} label={a.label} />
+        <div className="flex w-full flex-row flex-wrap gap-1.5 md:w-14 md:flex-col">
+          <div className="mb-0.5 w-full text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("inventory.armorLabel")}</div>
+          {[...ARMOR, { slot: OFFHAND, label: t("inventory.shield") }].map((a) => (
+            <div key={a.slot} className={`w-12 md:w-14 ${a.slot === OFFHAND ? "md:mt-3" : ""}`} title={a.slot === OFFHAND ? t("inventory.offhandLabel") : undefined}>
+              <SlotBox slot={a.slot} label={a.label} />
+            </div>
           ))}
-          <div className="mt-1 mb-0.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("inventory.offhandLabel")}</div>
-          <SlotBox slot={OFFHAND} label={t("inventory.shield")} />
         </div>
 
         {/* ana envanter + hotbar */}
-        <div className="flex flex-col gap-3">
+        <div className="flex w-full max-w-[34.5rem] flex-col gap-3">
           <div>
             <div className="mb-1 flex items-center gap-2">
-              <span className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("inventory.inventoryLabel")}</span>
-              <span className={`mono text-[10px] ${used >= 36 ? "text-red-400" : used >= 30 ? "text-amber-400" : "text-zinc-600"}`}>
+              <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("inventory.inventoryLabel")}</span>
+              <span className={`mono text-xs ${used >= 36 ? "text-red-400" : used >= 30 ? "text-amber-400" : "text-zinc-400"}`}>
                 {t("inventory.slotsFull", { used })}
               </span>
             </div>
-            <div className="grid grid-cols-9 gap-1.5">
+            <div className="grid grid-cols-9 gap-1 sm:gap-1.5">
               {MAIN.map((s) => (
                 <SlotBox key={s} slot={s} />
               ))}
             </div>
           </div>
           <div>
-            <div className="mb-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("inventory.hotbarLabel")}</div>
-            <div className="grid grid-cols-9 gap-1.5">
+            <div className="mb-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("inventory.hotbarLabel")}</div>
+            <div className="grid grid-cols-9 gap-1 sm:gap-1.5">
               {HOTBAR.map((s, i) => (
                 <SlotBox key={s} slot={s} hotbarIndex={i} />
               ))}
@@ -177,7 +178,7 @@ export function InventoryPanel({ botId }: { botId: string }) {
 
         {/* ayarlar */}
         <div className="min-w-48 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("inventory.autoLabel")}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("inventory.autoLabel")}</div>
           <label className="flex items-center gap-2 text-sm text-zinc-300" title={t("inventory.autoBestGearHint")}>
             <input
               type="checkbox"
@@ -194,32 +195,32 @@ export function InventoryPanel({ botId }: { botId: string }) {
             />
             {t("inventory.autoPlaceChest")}
           </label>
-          <div className="mt-3 mb-1 flex items-center gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+          <div className="mt-3 mb-1 flex items-center gap-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
             <Ban className="h-3 w-3" /> {t("inventory.bannedLabel")}
           </div>
           <div className="flex flex-wrap gap-1">
-            {bannedItems.length === 0 && <span className="text-xs text-zinc-600 italic">{t("inventory.none")}</span>}
+            {bannedItems.length === 0 && <span className="text-xs text-zinc-400 italic">{t("inventory.none")}</span>}
             {bannedItems.map((n) => (
               <button
                 key={n}
                 onClick={() => toggleList("bannedItems", n)}
-                className="mono rounded bg-red-950/60 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-900/60"
+                className="mono rounded bg-red-950/60 px-1.5 py-0.5 text-xs text-red-300 hover:bg-red-900/60"
                 title={t("inventory.removeBan")}
               >
                 {n} ×
               </button>
             ))}
           </div>
-          <div className="mt-3 mb-1 flex items-center gap-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+          <div className="mt-3 mb-1 flex items-center gap-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
             <Pin className="h-3 w-3" /> {t("inventory.keptLabel")}
           </div>
           <div className="flex flex-wrap gap-1">
-            {keepItems.length === 0 && <span className="text-xs text-zinc-600 italic">{t("inventory.none")}</span>}
+            {keepItems.length === 0 && <span className="text-xs text-zinc-400 italic">{t("inventory.none")}</span>}
             {keepItems.map((n) => (
               <button
                 key={n}
                 onClick={() => toggleList("keepItems", n)}
-                className="mono rounded bg-indigo-950/60 px-1.5 py-0.5 text-[10px] text-indigo-300 hover:bg-indigo-900/60"
+                className="mono rounded bg-indigo-950/60 px-1.5 py-0.5 text-xs text-indigo-300 hover:bg-indigo-900/60"
                 title={t("inventory.removeKeep")}
               >
                 {n} ×
@@ -233,7 +234,8 @@ export function InventoryPanel({ botId }: { botId: string }) {
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
         {selectedItem ? (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-2 text-sm text-zinc-200">
+            <span className="mr-2 flex items-center gap-1.5 text-sm text-zinc-200">
+              <ItemIcon name={selectedItem.name} size={24} />
               <b>{selectedItem.displayName}</b> ×{selectedItem.count}
               {selectedItem.enchants.length > 0 && (
                 <span className="ml-2 text-xs text-purple-300">{selectedItem.enchants.join(", ")}</span>
@@ -280,7 +282,7 @@ export function InventoryPanel({ botId }: { botId: string }) {
             </ActionBtn>
           </div>
         ) : (
-          <span className="text-xs text-zinc-600 italic">{t("inventory.selectItemHint")}</span>
+          <span className="text-xs text-zinc-400 italic">{t("inventory.selectItemHint")}</span>
         )}
       </div>
     </div>

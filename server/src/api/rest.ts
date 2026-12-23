@@ -19,6 +19,7 @@ import {
   listSchematics,
   loadParsedSchematic
 } from "../modules/build";
+import { itemIcon } from "../modules/view/icons";
 import { getCatalog } from "../modules/catalog/minecraftCatalog";
 import {
   accounts,
@@ -650,6 +651,14 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
   );
 
   // ---- catalog (Faz 13) — sürüme göre item/ore listesi ---------------------------
+  // item picture; 204 = none, the panel shows the name
+  r.get("/icon/:name", (req, res) => {
+    const png = itemIcon(String(req.params.name));
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    if (!png) return void res.status(204).end();
+    res.type("png").send(png);
+  });
+
   r.get(
     "/catalog",
     h((req, res) => {

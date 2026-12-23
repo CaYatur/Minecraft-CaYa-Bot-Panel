@@ -94,11 +94,11 @@ export function MicrosoftAuthDialog() {
             <p className="mt-2 text-sm text-zinc-400">{t("accounts.switchTitle")}</p>
             <div className="mt-4 rounded-lg border border-indigo-900/50 bg-indigo-950/30 px-4 py-3 text-center">
               <div className="font-mono text-2xl tracking-[0.3em] text-indigo-200">{prompt.userCode}</div>
-              <div className={`mt-1 text-xs ${left === 0 ? "text-red-300" : "text-zinc-500"}`}>
+              <div className={`mt-1 text-xs ${left === 0 ? "text-red-300" : "text-zinc-400"}`}>
                 {left === 0 ? t("accounts.codeExpired") : t("accounts.codeExpires", { time: `${minutes}:${seconds}` })}
               </div>
             </div>
-            <p className="mt-3 break-all text-xs text-zinc-500">{prompt.verificationUri}</p>
+            <p className="mt-3 break-all text-xs text-zinc-400">{prompt.verificationUri}</p>
           </>
         )}
         <div className="mt-4 flex flex-wrap justify-end gap-2">

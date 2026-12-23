@@ -140,7 +140,7 @@ export function Servers() {
         )}
       </div>
 
-      <p className="-mt-3 max-w-3xl text-xs text-zinc-500">{t("servers.viaProxyHelp")}</p>
+      <p className="-mt-3 max-w-3xl text-xs text-zinc-400">{t("servers.viaProxyHelp")}</p>
 
       {((form.host.trim() && !hostOk) || !portOk) && (
         <p role="alert" className="-mt-4 text-xs text-red-300">
@@ -150,7 +150,7 @@ export function Servers() {
 
       <div className="overflow-x-auto rounded-xl border border-zinc-800">
         <table className="w-full text-left text-sm">
-          <thead className="bg-zinc-900 text-xs text-zinc-500 uppercase">
+          <thead className="bg-zinc-900 text-xs text-zinc-400 uppercase">
             <tr>
               <th className="px-4 py-2.5">{t("servers.name")}</th>
               <th className="px-4 py-2.5">{t("servers.addressLabel")}</th>
@@ -162,7 +162,7 @@ export function Servers() {
           <tbody className="divide-y divide-zinc-800/60">
             {servers.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-zinc-600">
+                <td colSpan={5} className="px-4 py-8 text-center text-zinc-400">
                   {t("servers.empty")}
                 </td>
               </tr>
@@ -176,7 +176,7 @@ export function Servers() {
                 <td className="px-4 py-2.5 text-zinc-400">
                   {s.version}
                   {s.viaProxy === "always" && <span className="ml-2 text-xs text-indigo-300">ViaProxy</span>}
-                  {s.viaProxy === "off" && <span className="ml-2 text-xs text-zinc-600">ViaProxy {t("servers.viaProxyOff")}</span>}
+                  {s.viaProxy === "off" && <span className="ml-2 text-xs text-zinc-400">ViaProxy {t("servers.viaProxyOff")}</span>}
                 </td>
                 <td className="px-4 py-2.5 text-zinc-400">{botCount(s.id)}</td>
                 <td className="px-4 py-2.5 text-right">

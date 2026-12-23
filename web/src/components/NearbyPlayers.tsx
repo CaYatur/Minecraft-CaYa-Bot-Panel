@@ -31,7 +31,7 @@ const defaultCompanion = (): CompanionState => ({
   }
 });
 
-const btnBase = "rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40";
+const btnBase = "rounded-lg px-2 py-0.5 text-xs font-medium transition-colors disabled:opacity-40";
 const btnIdle = `${btnBase} bg-zinc-800 text-zinc-300 hover:bg-zinc-700`;
 const btnFollowOn = `${btnBase} bg-emerald-600 text-white ring-1 ring-emerald-400/50`;
 const btnAttackOn = `${btnBase} bg-red-600 text-white ring-1 ring-red-400/50`;
@@ -50,7 +50,7 @@ function nearbyKey(list: NearbyPlayer[]): string {
     .join("|");
 }
 
-export function NearbyPlayers({ botId }: { botId: string }) {
+export function NearbyPlayers({ botId, inline }: { botId: string; inline?: boolean }) {
   const { t } = useI18n();
   const bot = useAppStore((s) => s.bots[botId]);
   const toast = useAppStore((s) => s.toast);
@@ -58,7 +58,8 @@ export function NearbyPlayers({ botId }: { botId: string }) {
   const [players, setPlayers] = useState<NearbyPlayer[]>([]);
   const [radius, setRadius] = useState(48);
   const [followDist, setFollowDist] = useState(3);
-  const [open, setOpen] = useState(false);
+  const [opened, setOpen] = useState(false);
+  const open = inline || opened;
   const boxRef = useRef<HTMLDivElement>(null);
 
   const companion = bot?.combat?.companion ?? defaultCompanion();
@@ -206,6 +207,9 @@ export function NearbyPlayers({ botId }: { botId: string }) {
   return (
     <div ref={boxRef} className="relative z-20 shrink-0">
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 px-3 py-1.5">
+        {inline ? (
+          <h2 className="text-sm font-semibold text-zinc-200">{t("nearby.title")}</h2>
+        ) : (
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -215,16 +219,17 @@ export function NearbyPlayers({ botId }: { botId: string }) {
           {t("nearby.title")}
           <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
-        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400">
+        )}
+        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
           {t("nearby.inRangeCount", { n: inRange.length })}
           {tabOnly.length ? ` · ${t("nearby.tabCount", { n: tabOnly.length })}` : ""}
         </span>
         {activeLine && (
-          <span className="truncate rounded-full bg-indigo-950/50 px-2 py-0.5 text-[10px] text-indigo-300">
+          <span className="truncate rounded-full bg-indigo-950/50 px-2 py-0.5 text-xs text-indigo-300">
             {activeLine}
           </span>
         )}
-        <label className="ml-auto flex items-center gap-1.5 text-[10px] text-zinc-500">
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-400">
           {t("nearby.listRadius")}
           <input
             type="number"
@@ -235,7 +240,7 @@ export function NearbyPlayers({ botId }: { botId: string }) {
             className="mono w-14 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
           />
         </label>
-        <label className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+        <label className="flex items-center gap-1.5 text-xs text-zinc-400">
           {t("nearby.followDistance")}
           <input
             type="number"
@@ -250,9 +255,9 @@ export function NearbyPlayers({ botId }: { botId: string }) {
       </div>
 
       {open && (
-        <div className="absolute top-full right-0 left-0 z-30 mt-1 max-h-72 space-y-1.5 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-xl shadow-black/40">
+        <div className={inline ? "mt-2 max-h-96 space-y-1.5 overflow-y-auto" : "absolute top-full right-0 left-0 z-30 mt-1 max-h-72 space-y-1.5 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-xl shadow-black/40"}>
       {wards.length > 0 && (
-        <p className="text-[10px] leading-relaxed text-zinc-500">
+        <p className="text-xs leading-relaxed text-zinc-400">
           {t("nearby.protectLine")} <span className="text-indigo-300">{wards.join(", ")}</span>
           {companion.followPlayer ? (
             <>
@@ -266,10 +271,10 @@ export function NearbyPlayers({ botId }: { botId: string }) {
         </p>
       )}
 
-      {!online && <p className="text-xs text-zinc-600 italic">{t("nearby.offlineHint")}</p>}
+      {!online && <p className="text-xs text-zinc-400 italic">{t("nearby.offlineHint")}</p>}
 
       {online && inRange.length === 0 && tabOnly.length === 0 && (
-        <p className="text-xs text-zinc-600 italic">{t("nearby.emptyInRange")}</p>
+        <p className="text-xs text-zinc-400 italic">{t("nearby.emptyInRange")}</p>
       )}
         {inRange.map((p) => {
           const fOn = isFollow(p.username);
@@ -286,13 +291,13 @@ export function NearbyPlayers({ botId }: { botId: string }) {
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
                 {p.username}
                 {main && (
-                  <span className="ml-1 text-[10px] font-normal text-amber-400">{t("nearby.mainBadge")}</span>
+                  <span className="ml-1 text-xs font-normal text-amber-400">{t("nearby.mainBadge")}</span>
                 )}
                 {pOn && !main && (
-                  <span className="ml-1 text-[10px] font-normal text-indigo-400">{t("nearby.protectBadge")}</span>
+                  <span className="ml-1 text-xs font-normal text-indigo-400">{t("nearby.protectBadge")}</span>
                 )}
               </span>
-              <span className="mono text-[10px] text-zinc-500">{p.distance?.toFixed(1)} m</span>
+              <span className="mono text-xs text-zinc-400">{p.distance?.toFixed(1)} m</span>
               <button
                 type="button"
                 disabled={!online}
@@ -351,7 +356,7 @@ export function NearbyPlayers({ botId }: { botId: string }) {
             className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-zinc-800 px-2 py-1.5 opacity-80"
           >
             <span className="min-w-0 flex-1 truncate text-sm text-zinc-400">{p.username}</span>
-            <span className="text-[10px] text-zinc-600">{t("nearby.tabNoPos")}</span>
+            <span className="text-xs text-zinc-400">{t("nearby.tabNoPos")}</span>
             <button
               type="button"
               disabled={!online}

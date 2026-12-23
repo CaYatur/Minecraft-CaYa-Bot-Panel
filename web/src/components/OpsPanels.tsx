@@ -83,7 +83,7 @@ export function AlwaysOnCard({ botId }: { botId: string }) {
           <input type="checkbox" checked={autostart} onChange={(e) => void patch({ autostart: e.target.checked })} />
           {t("botDetail.autostart")}
         </label>
-        <p className="text-xs leading-relaxed text-zinc-500">{t("ops.autostartHelp")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("ops.autostartHelp")}</p>
         <label className="flex w-40 flex-col gap-1 text-xs text-zinc-400">
           {t("ops.autostartDelay")}
           <input
@@ -97,7 +97,7 @@ export function AlwaysOnCard({ botId }: { botId: string }) {
             className={fieldClass}
           />
         </label>
-        <p className="text-xs leading-relaxed text-zinc-500">{t("ops.autostartRetry")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("ops.autostartRetry")}</p>
       </section>
       <section className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
         <label className="flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-sm text-zinc-200 hover:border-indigo-400 hover:bg-zinc-700">
@@ -149,9 +149,9 @@ export function AlwaysOnCard({ botId }: { botId: string }) {
             />
           </label>
         </div>
-        <p className="text-xs leading-relaxed text-zinc-500">{t("ops.antiAfkHelp")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("ops.antiAfkHelp")}</p>
       </section>
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs text-zinc-400">
         {t("ops.uptime", {
           now: Math.round((status?.uptime?.currentMs ?? 0) / 1000),
           total: Math.round((status?.uptime?.totalMs ?? 0) / 1000),
@@ -197,7 +197,7 @@ export function LoginPluginCard({ botId }: { botId: string }) {
 
   return (
     <div className="flex flex-col gap-3 border-t border-zinc-800 pt-3">
-      <div className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("ops.loginPlugin")}</div>
+      <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("ops.loginPlugin")}</div>
       <label className="flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-sm text-zinc-200 hover:border-indigo-400 hover:bg-zinc-700">
         <input type="checkbox" checked={Boolean(status?.config?.loginPlugin?.enabled)} onChange={(e) => void patch({ enabled: e.target.checked })} />
         {t("ops.loginPlugin")}
@@ -300,8 +300,8 @@ export function LoginPluginCard({ botId }: { botId: string }) {
           )}
         </label>
       )}
-      <p className="text-xs text-zinc-500">{t("ops.loginTemplateHint")}</p>
-      <p className="text-xs text-zinc-500" id={`login-pw-state-${botId}`}>{status?.hasPassword ? t("ops.passwordSaved") : t("ops.passwordMissing")}</p>
+      <p className="text-xs text-zinc-400">{t("ops.loginTemplateHint")}</p>
+      <p className="text-xs text-zinc-400" id={`login-pw-state-${botId}`}>{status?.hasPassword ? t("ops.passwordSaved") : t("ops.passwordMissing")}</p>
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
@@ -476,7 +476,7 @@ export function ViewerCard({ botId }: { botId: string }) {
           <iframe title={t("ops.viewer")} src={url} className={full ? "min-h-0 w-full flex-1 border-0" : "aspect-video min-h-[16rem] w-full rounded border border-zinc-800 bg-black sm:min-h-[24rem] lg:aspect-auto lg:h-[min(70vh,40rem)]"} />
         </div>
       )}
-      {scene && <pre className="mt-2 max-h-32 overflow-auto text-[11px] text-zinc-400">{scene}</pre>}
+      {scene && <pre className="mt-2 max-h-32 overflow-auto text-xs text-zinc-400">{scene}</pre>}
     </div>
   );
 }
@@ -586,7 +586,7 @@ export function DiscordCard() {
   if (!state) {
     return (
       <div className="flex flex-col gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 lg:col-span-2" aria-busy={!loadError}>
-        <div className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("ops.discord")}</div>
+        <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("ops.discord")}</div>
         {loadError ? (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-300">
             {t("ops.discordLoadFailed")} ({loadError})
@@ -595,7 +595,7 @@ export function DiscordCard() {
             </button>
           </div>
         ) : (
-          <p className="text-sm text-zinc-500">{t("common.loading")}</p>
+          <p className="text-sm text-zinc-400">{t("common.loading")}</p>
         )}
       </div>
     );
@@ -604,7 +604,7 @@ export function DiscordCard() {
   return (
     <div className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 lg:col-span-2">
       <div>
-        <div className="mb-1 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("ops.discord")}</div>
+        <div className="mb-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("ops.discord")}</div>
         <p className="text-xs text-zinc-400">
           {t("ops.discordState", { gateway: t(`ops.gateway.${state?.gateway ?? "off"}`), webhook: state?.webhookMasked || (state?.hasWebhook ? t("ops.saved") : t("ops.missing")) })}
           {state?.gatewayError ? ` — ${state.gatewayError}` : ""}

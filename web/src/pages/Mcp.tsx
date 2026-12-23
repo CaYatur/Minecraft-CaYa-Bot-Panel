@@ -49,7 +49,7 @@ export function Mcp() {
 
   if (!status) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-zinc-500">{t("common.loading")}</div>
+      <div className="flex h-full items-center justify-center text-sm text-zinc-400">{t("common.loading")}</div>
     );
   }
   const s = status.settings;
@@ -60,7 +60,7 @@ export function Mcp() {
       <div className="flex flex-wrap items-center gap-3">
         <BrainCircuit className="h-6 w-6 text-indigo-400" />
         <h1 className="text-xl font-bold text-zinc-100">{t("mcp.title")}</h1>
-        <span className="text-xs text-zinc-500">{t("mcp.subtitle")}</span>
+        <span className="text-xs text-zinc-400">{t("mcp.subtitle")}</span>
         <div className="ml-auto">
           <Switch checked={s.enabled} onChange={(v) => patch({ enabled: v })} label={t("mcp.masterEnable")} big />
         </div>
@@ -220,7 +220,7 @@ function CopyLine({
   const [revealed, setRevealed] = useState(false);
   return (
     <div className="flex items-center gap-2">
-      <code className="mono min-w-0 flex-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] whitespace-nowrap text-emerald-300/90">
+      <code className="mono min-w-0 flex-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-xs whitespace-nowrap text-emerald-300/90">
         {masked && !revealed ? masked : value}
       </code>
       {masked && (
@@ -228,7 +228,7 @@ function CopyLine({
           type="button"
           aria-pressed={revealed}
           onClick={() => setRevealed((v) => !v)}
-          className="shrink-0 rounded-lg bg-zinc-800 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-700"
+          className="shrink-0 rounded-lg bg-zinc-800 px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700"
         >
           {revealed ? hideLabel : revealLabel}
         </button>
@@ -241,7 +241,7 @@ function CopyLine({
             setTimeout(() => setCopied(false), 1500);
           });
         }}
-        className="flex shrink-0 items-center gap-1 rounded-lg bg-zinc-800 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-700"
+        className="flex shrink-0 items-center gap-1 rounded-lg bg-zinc-800 px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700"
       >
         {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
         {copied ? copiedLabel : copyLabel}
@@ -286,7 +286,7 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
         <div className="flex items-center justify-between gap-2">
           <Switch checked={s.ollama.enabled} onChange={(v) => patch({ ollama: { enabled: v } })} label={t("mcp.ollamaEnable")} />
         </div>
-        <p className="text-[11px] leading-relaxed text-zinc-500">{t("mcp.ollamaHint")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("mcp.ollamaHint")}</p>
 
         <label className="block text-xs text-zinc-400">
           {t("mcp.ollamaHost")}
@@ -341,12 +341,12 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
           </button>
         </div>
 
-        {models !== null && models.length === 0 && <p className="text-[11px] text-amber-400/90">{t("mcp.ollamaNoModels")}</p>}
-        {modelMissing && <p className="text-[11px] text-amber-400/90">{t("mcp.ollamaModelMissing")}</p>}
+        {models !== null && models.length === 0 && <p className="text-xs text-amber-400/90">{t("mcp.ollamaNoModels")}</p>}
+        {modelMissing && <p className="text-xs text-amber-400/90">{t("mcp.ollamaModelMissing")}</p>}
         {testMsg && (
-          <p className={`text-[11px] ${testMsg.ok ? "text-emerald-400/90" : "text-red-400/90"}`}>{testMsg.text}</p>
+          <p className={`text-xs ${testMsg.ok ? "text-emerald-400/90" : "text-red-400/90"}`}>{testMsg.text}</p>
         )}
-        <p className="text-[11px] text-zinc-600">{t("mcp.toolSupportNote")}</p>
+        <p className="text-xs text-zinc-400">{t("mcp.toolSupportNote")}</p>
 
         <div className="grid grid-cols-2 gap-3 border-t border-zinc-800/70 pt-3">
           <NumField label={t("mcp.ollamaTemp")} value={s.ollama.temperature} min={0} max={2} step={0.1} onCommit={(v) => patch({ ollama: { temperature: v } })} />
@@ -367,14 +367,14 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
     <Card icon={<Plug className="h-3.5 w-3.5" />} title={t("mcp.endpointTitle")} tone="emerald">
       <div className="space-y-3">
         <Switch checked={s.mcpServer.enabled} onChange={(v) => patch({ mcpServer: { enabled: v } })} label={t("mcp.endpointEnable")} />
-        <p className="text-[11px] leading-relaxed text-zinc-500">{t("mcp.endpointHint")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("mcp.endpointHint")}</p>
 
         <div>
-          <div className="mb-1 text-[11px] text-zinc-500">{t("mcp.endpointUrl")}</div>
+          <div className="mb-1 text-xs text-zinc-400">{t("mcp.endpointUrl")}</div>
           <CopyLine value={status.endpoint} copyLabel={t("mcp.copy")} copiedLabel={t("mcp.copied")} />
         </div>
         <div>
-          <div className="mb-1 text-[11px] text-zinc-500">{t("mcp.claudeCmd")}</div>
+          <div className="mb-1 text-xs text-zinc-400">{t("mcp.claudeCmd")}</div>
           <CopyLine
             value={status.claudeCommand}
             masked={s.mcpServer.requireToken && s.mcpServer.token ? maskSecret(status.claudeCommand, s.mcpServer.token) : undefined}
@@ -400,7 +400,7 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
                   .then(() => toast("success", t("toast.saved")))
                   .catch((err) => toast("error", err.message))
               }
-              className="flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-700"
+              className="flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700"
             >
               <RefreshCw className="h-3 w-3" /> {t("mcp.regenToken")}
             </button>
@@ -416,7 +416,7 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
             copiedLabel={t("mcp.copied")}
           />
         )}
-        <p className="text-[11px] text-zinc-600">{t("mcp.tokenHint")}</p>
+        <p className="text-xs text-zinc-400">{t("mcp.tokenHint")}</p>
       </div>
     </Card>
   );
@@ -432,14 +432,14 @@ function ChatCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSett
     <Card icon={<MessageSquare className="h-3.5 w-3.5" />} title={t("mcp.chatTitle")}>
       <div className="space-y-2.5">
         <Switch checked={s.chat.respondInGame} onChange={(v) => patch({ chat: { respondInGame: v } })} label={t("mcp.respondInGame")} />
-        <p className="pl-1 text-[11px] leading-relaxed text-zinc-500">{t("mcp.respondInGameHint")}</p>
+        <p className="pl-1 text-xs leading-relaxed text-zinc-400">{t("mcp.respondInGameHint")}</p>
         <Switch
           checked={s.chat.onlyWhenAddressed}
           onChange={(v) => patch({ chat: { onlyWhenAddressed: v } })}
           label={t("mcp.onlyWhenAddressed")}
           disabled={!s.chat.respondInGame}
         />
-        <p className="pl-1 text-[11px] text-zinc-600">{t("mcp.onlyWhenAddressedHint")}</p>
+        <p className="pl-1 text-xs text-zinc-400">{t("mcp.onlyWhenAddressedHint")}</p>
         <Switch
           checked={s.chat.respondToWhisper}
           onChange={(v) => patch({ chat: { respondToWhisper: v } })}
@@ -497,13 +497,13 @@ function TrustCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSet
     <Card icon={<Shield className="h-3.5 w-3.5" />} title={t("mcp.trustTitle")}>
       <div className="space-y-2.5">
         <Switch checked={s.trust.enabled} onChange={(v) => patch({ trust: { enabled: v } })} label={t("mcp.trustEnable")} />
-        <p className="pl-1 text-[11px] leading-relaxed text-zinc-500">{t("mcp.trustHint")}</p>
+        <p className="pl-1 text-xs leading-relaxed text-zinc-400">{t("mcp.trustHint")}</p>
 
         <div className="text-xs text-zinc-400">{t("mcp.trustedPlayers")}</div>
         <div className="flex flex-wrap gap-1.5">
-          {s.trust.trustedPlayers.length === 0 && <span className="text-[11px] text-zinc-600">—</span>}
+          {s.trust.trustedPlayers.length === 0 && <span className="text-xs text-zinc-400">—</span>}
           {s.trust.trustedPlayers.map((p) => (
-            <span key={p} className="inline-flex items-center gap-1 rounded-full border border-emerald-900/60 bg-emerald-950/30 px-2 py-0.5 text-[11px] text-emerald-300">
+            <span key={p} className="inline-flex items-center gap-1 rounded-full border border-emerald-900/60 bg-emerald-950/30 px-2 py-0.5 text-xs text-emerald-300">
               {p}
               <button
                 type="button"
@@ -530,7 +530,7 @@ function TrustCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSet
 
         <div className="border-t border-zinc-800/70 pt-2">
           <Switch checked={s.trust.allowModelToTrust} onChange={(v) => patch({ trust: { allowModelToTrust: v } })} label={t("mcp.allowModelTrust")} />
-          <p className="pl-1 text-[11px] text-zinc-600">{t("mcp.allowModelTrustHint")}</p>
+          <p className="pl-1 text-xs text-zinc-400">{t("mcp.allowModelTrustHint")}</p>
         </div>
         <label className="block text-xs text-zinc-400">
           {t("mcp.untrustedPolicy")}
@@ -561,7 +561,7 @@ function UtilityCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpS
         </div>
         <Switch checked={u.enabled} onChange={(v) => patch({ utility: { enabled: v } })} label={t("mcp.utilityEnable")} />
       </div>
-      <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">{t("mcp.utilityHint")}</p>
+      <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("mcp.utilityHint")}</p>
       <div className="grid gap-1.5 sm:grid-cols-3">
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5">
           <Switch
@@ -570,7 +570,7 @@ function UtilityCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpS
             label={t("mcp.utilityCommands")}
             disabled={!u.enabled}
           />
-          <p className="pl-1 text-[10px] text-zinc-600">{t("mcp.utilityCommandsHint")}</p>
+          <p className="pl-1 text-xs text-zinc-400">{t("mcp.utilityCommandsHint")}</p>
         </div>
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5">
           <Switch
@@ -579,7 +579,7 @@ function UtilityCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpS
             label={t("mcp.utilityFly")}
             disabled={!u.enabled}
           />
-          <p className="pl-1 text-[10px] text-zinc-600">{t("mcp.utilityFlyHint")}</p>
+          <p className="pl-1 text-xs text-zinc-400">{t("mcp.utilityFlyHint")}</p>
         </div>
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5">
           <Switch
@@ -588,10 +588,10 @@ function UtilityCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpS
             label={t("mcp.utilityMining")}
             disabled={!u.enabled}
           />
-          <p className="pl-1 text-[10px] text-zinc-600">{t("mcp.utilityMiningHint")}</p>
+          <p className="pl-1 text-xs text-zinc-400">{t("mcp.utilityMiningHint")}</p>
         </div>
       </div>
-      <p className="mt-2 text-[11px] text-emerald-500/80">{t("mcp.utilityCombatNote")}</p>
+      <p className="mt-2 text-xs text-emerald-500/80">{t("mcp.utilityCombatNote")}</p>
     </div>
   );
 }
@@ -623,18 +623,18 @@ function ToolsCard({ status, patch }: { status: McpStatusPayload; patch: (p: Dee
   }, [status.tools]);
   return (
     <Card icon={<Wrench className="h-3.5 w-3.5" />} title={t("mcp.toolsTitle")}>
-      <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">{t("mcp.toolsHint")}</p>
+      <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("mcp.toolsHint")}</p>
       <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5 opacity-70">
           <span className="text-xs text-zinc-300">{t("mcp.cat_info")}</span>
-          <span className="text-[10px] text-zinc-500">
+          <span className="text-xs text-zinc-400">
             {t("mcp.toolCount", { n: counts.get("info") ?? 0 })} · {t("common.enabled")}
           </span>
         </div>
         {CATEGORY_ORDER.map((key) => (
           <div key={key} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5">
             <Switch checked={s.tools[key]} onChange={(v) => patch({ tools: { [key]: v } as never })} label={t(`mcp.cat_${key}`)} />
-            <span className="text-[10px] text-zinc-500">{t("mcp.toolCount", { n: counts.get(key) ?? 0 })}</span>
+            <span className="text-xs text-zinc-400">{t("mcp.toolCount", { n: counts.get(key) ?? 0 })}</span>
           </div>
         ))}
       </div>
@@ -657,8 +657,8 @@ function BotsCard({ status }: { status: McpStatusPayload }) {
 
   return (
     <Card icon={<Bot className="h-3.5 w-3.5" />} title={t("mcp.botsTitle")}>
-      <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">{t("mcp.botsHint")}</p>
-      {status.bots.length === 0 && <p className="text-xs text-zinc-600">{t("mcp.noBots")}</p>}
+      <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("mcp.botsHint")}</p>
+      {status.bots.length === 0 && <p className="text-xs text-zinc-400">{t("mcp.noBots")}</p>}
       <div className="space-y-2">
         {status.bots.map((b) => (
           <BotAgentRow key={b.botId} bot={b} onPatch={(p) => patchBot(b.botId, p)} />
@@ -684,9 +684,9 @@ function BotAgentRow({
       <div className="flex min-w-40 items-center gap-2">
         <span className={`inline-block h-2 w-2 rounded-full ${online ? "bg-emerald-500" : "bg-zinc-600"}`} />
         <span className="text-sm font-medium text-zinc-200">{bot.username}</span>
-        <span className="text-[10px] text-zinc-500">{statusLabel(bot.status)}</span>
+        <span className="text-xs text-zinc-400">{statusLabel(bot.status)}</span>
         {bot.busy && (
-          <span className="rounded-full bg-indigo-600/20 px-1.5 py-0.5 text-[10px] text-indigo-300">{t("mcp.busy")}…</span>
+          <span className="rounded-full bg-indigo-600/20 px-1.5 py-0.5 text-xs text-indigo-300">{t("mcp.busy")}…</span>
         )}
       </div>
       <Switch checked={bot.agentEnabled} onChange={(v) => onPatch({ agentEnabled: v })} label={t("mcp.agentEnabled")} />
@@ -703,7 +703,7 @@ function BotAgentRow({
           <button
             type="button"
             onClick={() => onPatch({ goal })}
-            className="rounded-lg bg-indigo-600/80 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-600"
+            className="rounded-lg bg-indigo-600/80 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-600"
           >
             {t("mcp.goalSave")}
           </button>
@@ -782,9 +782,9 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
           <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-indigo-300/90 uppercase">
             <MessageSquare className="h-3.5 w-3.5" /> {t("mcp.consoleTitle")}
           </div>
-          <span className="text-[11px] text-zinc-500">{t("mcp.consoleHint")}</span>
+          <span className="text-xs text-zinc-400">{t("mcp.consoleHint")}</span>
           <div className="ml-auto flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+            <label className="flex items-center gap-1.5 text-xs text-zinc-400">
               {t("mcp.consoleBot")}
               <select
                 value={effectiveBotId}
@@ -825,12 +825,12 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
         </div>
 
         <div ref={scrollRef} className="h-80 space-y-2 overflow-y-auto rounded-lg border border-zinc-800/70 bg-zinc-950/50 p-3">
-          {messages.length === 0 && <p className="text-xs text-zinc-600">{t("mcp.consoleEmpty")}</p>}
+          {messages.length === 0 && <p className="text-xs text-zinc-400">{t("mcp.consoleEmpty")}</p>}
           {messages.map((m) => (
             <TranscriptRow key={m.id} m={m} />
           ))}
           {sending && (
-            <div className="flex items-center gap-2 text-[11px] text-indigo-300/80">
+            <div className="flex items-center gap-2 text-xs text-indigo-300/80">
               <RefreshCw className="h-3 w-3 animate-spin" /> {t("mcp.consoleThinking")}
             </div>
           )}
@@ -862,12 +862,12 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
           <Activity className="h-3.5 w-3.5" /> {t("mcp.activityTitle")}
         </div>
         <div className="h-80 space-y-1.5 overflow-y-auto">
-          {activity.length === 0 && <p className="text-xs text-zinc-600">{t("mcp.activityEmpty")}</p>}
+          {activity.length === 0 && <p className="text-xs text-zinc-400">{t("mcp.activityEmpty")}</p>}
           {activity
             .slice()
             .reverse()
             .map((a, i) => (
-              <div key={`${a.ts}-${i}`} className="rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5 text-[11px]">
+              <div key={`${a.ts}-${i}`} className="rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5 text-xs">
                 <div className="flex items-center gap-1.5">
                   {a.kind === "tool-call" ? (
                     <Hammer className="h-3 w-3 text-amber-400" />
@@ -879,9 +879,9 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
                     <Check className="h-3 w-3 text-indigo-400" />
                   )}
                   <span className="font-medium text-zinc-300">{a.toolName ?? a.kind}</span>
-                  <span className="ml-auto text-[10px] text-zinc-600">{new Date(a.ts).toLocaleTimeString()}</span>
+                  <span className="ml-auto text-xs text-zinc-400">{new Date(a.ts).toLocaleTimeString()}</span>
                 </div>
-                {a.text && <div className="mono mt-0.5 break-all text-zinc-500">{a.text.slice(0, 220)}</div>}
+                {a.text && <div className="mono mt-0.5 break-all text-zinc-400">{a.text.slice(0, 220)}</div>}
               </div>
             ))}
         </div>
@@ -894,8 +894,8 @@ function TranscriptRow({ m }: { m: McpTranscriptMsg }) {
   const { t } = useI18n();
   if (m.role === "tool") {
     return (
-      <div className="ml-6 rounded-lg border border-amber-900/30 bg-amber-950/10 px-2.5 py-1.5 text-[11px]">
-        <span className="mr-1.5 rounded bg-amber-600/20 px-1 py-0.5 text-[10px] font-medium text-amber-300">
+      <div className="ml-6 rounded-lg border border-amber-900/30 bg-amber-950/10 px-2.5 py-1.5 text-xs">
+        <span className="mr-1.5 rounded bg-amber-600/20 px-1 py-0.5 text-xs font-medium text-amber-300">
           {t("mcp.roleTool")}: {m.toolName}
         </span>
         <span className={m.isError ? "text-red-300/90" : "text-zinc-400"}>{m.text.slice(0, 400)}</span>
@@ -903,7 +903,7 @@ function TranscriptRow({ m }: { m: McpTranscriptMsg }) {
     );
   }
   if (m.role === "event") {
-    return <div className={`px-1 text-[11px] italic ${m.isError ? "text-red-400/80" : "text-zinc-600"}`}>· {m.text}</div>;
+    return <div className={`px-1 text-xs italic ${m.isError ? "text-red-400/80" : "text-zinc-400"}`}>· {m.text}</div>;
   }
   const isUser = m.role === "user";
   const srcLabel = m.source === "game" ? t("mcp.srcGame") : m.source === "autopilot" ? t("mcp.srcAuto") : t("mcp.srcPanel");
@@ -914,7 +914,7 @@ function TranscriptRow({ m }: { m: McpTranscriptMsg }) {
           isUser ? "bg-indigo-600/25 text-indigo-100" : "bg-zinc-800/80 text-zinc-200"
         }`}
       >
-        <div className="mb-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
+        <div className="mb-0.5 flex items-center gap-1.5 text-xs text-zinc-400">
           {isUser ? (m.from ? `${m.from} · ${srcLabel}` : srcLabel) : "AI"}
           <span>{new Date(m.ts).toLocaleTimeString()}</span>
         </div>

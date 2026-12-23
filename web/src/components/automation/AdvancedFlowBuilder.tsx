@@ -168,27 +168,27 @@ export function AdvancedFlowBuilder(props: Props) {
     <div className="space-y-3 rounded-lg border border-indigo-900/50 bg-indigo-950/10 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <div>
-          <div className="text-[11px] font-semibold tracking-wide text-indigo-300 uppercase">
+          <div className="text-xs font-semibold tracking-wide text-indigo-300 uppercase">
             {props.t("automations.advanced.flowTitle")}
           </div>
-          <p className="mt-0.5 text-[10px] text-zinc-500">{props.t("automations.advanced.flowHint")}</p>
+          <p className="mt-0.5 text-xs text-zinc-400">{props.t("automations.advanced.flowHint")}</p>
         </div>
-        <span className="ml-auto rounded bg-zinc-900 px-2 py-1 text-[10px] text-zinc-400">
+        <span className="ml-auto rounded bg-zinc-900 px-2 py-1 text-xs text-zinc-400">
           {props.t("automations.advanced.nodeCount", { n: countFlowNodes(props.value) })}
         </span>
       </div>
-      <div className="rounded-lg border border-indigo-900/40 bg-zinc-950/50 px-3 py-2 text-[10px] leading-relaxed text-zinc-500">
+      <div className="rounded-lg border border-indigo-900/40 bg-zinc-950/50 px-3 py-2 text-xs leading-relaxed text-zinc-400">
         <div className="font-medium text-indigo-300">{props.t("automations.advanced.resultTitle")}</div>
         <div>{props.t("automations.advanced.resultHint")}</div>
-        <code className="mt-1 block text-[10px] text-zinc-400">
+        <code className="mt-1 block text-xs text-zinc-400">
           {"{mineResult.status} · {mineResult.taskId} · {mineResult.error} · {last.status}"}
         </code>
       </div>
       <details className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
-        <summary className="cursor-pointer text-[10px] font-medium text-zinc-400">
+        <summary className="cursor-pointer text-xs font-medium text-zinc-400">
           {props.t("automations.advanced.flowJson")}
         </summary>
-        <p className="my-1 text-[10px] text-zinc-600">{props.t("automations.advanced.flowJsonHint")}</p>
+        <p className="my-1 text-xs text-zinc-400">{props.t("automations.advanced.flowJsonHint")}</p>
         <textarea
           key={JSON.stringify(props.value)}
           defaultValue={JSON.stringify(props.value, null, 2)}
@@ -204,7 +204,7 @@ export function AdvancedFlowBuilder(props: Props) {
           }}
           className={`${fieldCls} mono mt-2 min-h-48 w-full`}
         />
-        {flowJsonError && <p className="mt-1 text-[10px] text-red-400">{flowJsonError}</p>}
+        {flowJsonError && <p className="mt-1 text-xs text-red-400">{flowJsonError}</p>}
       </details>
       <FlowList {...props} nodes={props.value} onChange={props.onChange} depth={0} />
     </div>
@@ -245,9 +245,9 @@ function FlowList({ nodes, onChange, depth, title, tone, ...props }: FlowListPro
 
   return (
     <div className={`space-y-2 rounded-lg border p-2 ${toneClass}`}>
-      {title && <div className="text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">{title}</div>}
+      {title && <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{title}</div>}
       {nodes.length === 0 && (
-        <p className="rounded border border-dashed border-zinc-800 px-3 py-4 text-center text-[10px] text-zinc-600">
+        <p className="rounded border border-dashed border-zinc-800 px-3 py-4 text-center text-xs text-zinc-400">
           {props.t("automations.advanced.emptyBranch")}
         </p>
       )}
@@ -343,7 +343,7 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
             />
           </Field>
         </div>
-        <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-zinc-400">
+        <div className="mt-2 flex flex-wrap gap-4 text-xs text-zinc-400">
           <Check
             checked={Boolean(node.waitForTask)}
             onChange={(checked) => onChange({ ...node, waitForTask: checked })}
@@ -370,7 +370,7 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           <button
             type="button"
             onClick={() => onChange({ ...node, onError: [makeFlowNode("action")] })}
-            className="mt-2 text-[10px] text-red-400 hover:underline"
+            className="mt-2 text-xs text-red-400 hover:underline"
           >
             + {props.t("automations.advanced.addNodeOnError")}
           </button>
@@ -409,7 +409,7 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
         <button
           type="button"
           onClick={() => onChange({ ...node, else: [...(node.else ?? []), makeFlowNode("if")] })}
-          className="mt-2 text-[10px] text-violet-300 hover:underline"
+          className="mt-2 text-xs text-violet-300 hover:underline"
         >
           + {props.t("automations.advanced.addElseIf")}
         </button>
@@ -447,14 +447,14 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           <button
             type="button"
             onClick={() => onChange({ ...node, until: undefined, seconds: node.seconds ?? 1 })}
-            className={`rounded px-2 py-1 text-[10px] ${!untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
+            className={`rounded px-2 py-1 text-xs ${!untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
           >
             {props.t("automations.advanced.waitDuration")}
           </button>
           <button
             type="button"
             onClick={() => onChange({ ...node, until: node.until ?? emptyConditionGroup() })}
-            className={`rounded px-2 py-1 text-[10px] ${untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
+            className={`rounded px-2 py-1 text-xs ${untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
           >
             {props.t("automations.advanced.waitUntil")}
           </button>
@@ -539,12 +539,12 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
 function NodeHeading({ title, node, onChange, t }: { title: string; node: FlowNode; onChange: (node: FlowNode) => void; t: Translate }) {
   return (
     <div className="mb-2 flex min-w-0 items-center gap-2 pr-8">
-      <span className="rounded bg-zinc-950 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">{title}</span>
+      <span className="rounded bg-zinc-950 px-2 py-0.5 text-xs font-semibold text-zinc-300">{title}</span>
       <input
         value={node.label ?? ""}
         onChange={(event) => onChange({ ...node, label: event.target.value })}
         placeholder={t("automations.advanced.nodeLabel")}
-        className="min-w-0 flex-1 border-b border-transparent bg-transparent px-1 text-[10px] text-zinc-500 outline-none focus:border-zinc-700"
+        className="min-w-0 flex-1 border-b border-transparent bg-transparent px-1 text-xs text-zinc-400 outline-none focus:border-zinc-700"
       />
       <Check checked={!node.disabled} onChange={(checked) => onChange({ ...node, disabled: !checked })} label={t("automations.active")} />
     </div>
@@ -558,7 +558,7 @@ function ConditionGroupEditor({ group, onChange, ...props }: Omit<Props, "value"
   return (
     <div className="space-y-2 rounded border border-sky-900/40 bg-zinc-950/35 p-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] text-zinc-500">{props.t("automations.advanced.groupMode")}</span>
+        <span className="text-xs text-zinc-400">{props.t("automations.advanced.groupMode")}</span>
         <select value={group.operator} onChange={(event) => onChange({ ...group, operator: event.target.value as ConditionGroup["operator"] })} className={fieldCls}>
           <option value="all">{props.t("automations.advanced.all")}</option>
           <option value="any">{props.t("automations.advanced.any")}</option>
@@ -775,7 +775,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
             )}
           </>
         )}
-        <button type="button" onClick={() => setJsonOpen((open) => !open)} className="rounded bg-zinc-800 px-2 py-1.5 text-[10px] text-zinc-400 hover:text-zinc-200">{props.t("automations.advanced.extraJson")}</button>
+        <button type="button" onClick={() => setJsonOpen((open) => !open)} className="rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-400 hover:text-zinc-200">{props.t("automations.advanced.extraJson")}</button>
       </div>
       {jsonOpen && (
         <div>
@@ -793,7 +793,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
             }}
             className={`${fieldCls} mono min-h-28 w-full`}
           />
-          {jsonError && <p className="mt-1 text-[10px] text-red-400">{jsonError}</p>}
+          {jsonError && <p className="mt-1 text-xs text-red-400">{jsonError}</p>}
         </div>
       )}
     </div>
@@ -813,17 +813,17 @@ function cloneNode(node: FlowNode): FlowNode {
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-zinc-500"><span>{label}</span>{children}</label>;
+  return <label className="flex min-w-0 flex-col gap-0.5 text-xs text-zinc-400"><span>{label}</span>{children}</label>;
 }
 
 function Check({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
-  return <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-zinc-400"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900" />{label}</label>;
+  return <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900" />{label}</label>;
 }
 
 function AddButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
-  return <button type="button" onClick={onClick} className="rounded bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-700">{children}</button>;
+  return <button type="button" onClick={onClick} className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700">{children}</button>;
 }
 
 function MiniButton({ onClick, children, title, disabled, danger }: { onClick: () => void; children: ReactNode; title: string; disabled?: boolean; danger?: boolean }) {
-  return <button type="button" disabled={disabled} onClick={onClick} title={title} className={`rounded bg-zinc-950/90 px-1.5 py-0.5 text-[10px] disabled:opacity-20 ${danger ? "text-red-400 hover:bg-red-950" : "text-zinc-500 hover:text-zinc-200"}`}>{children}</button>;
+  return <button type="button" disabled={disabled} onClick={onClick} title={title} className={`rounded bg-zinc-950/90 px-1.5 py-0.5 text-xs disabled:opacity-20 ${danger ? "text-red-400 hover:bg-red-950" : "text-zinc-400 hover:text-zinc-200"}`}>{children}</button>;
 }

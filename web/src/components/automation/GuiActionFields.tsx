@@ -18,7 +18,7 @@ export function GuiActionFields({ action, patch, t, fieldCls }: Props) {
   if (!(GUI_ACTION_TYPES as readonly string[]).includes(type) || type === "close_window") return null;
   const label = (text: string, child: ReactNode) => (
     <label className="flex flex-col gap-0.5 text-xs">
-      <span className="text-zinc-500">{text}</span>
+      <span className="text-zinc-400">{text}</span>
       {child}
     </label>
   );

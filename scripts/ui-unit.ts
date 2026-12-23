@@ -5,6 +5,11 @@
 import { maskSecret } from "../web/src/lib/secrets";
 import { looksLikeDiscordWebhook, templateValid } from "../web/src/lib/validate";
 import { isTopmost, nextTrapIndex, pickReturnTarget } from "../web/src/lib/dialog";
+import { taskName } from "../web/src/lib/taskName";
+import { translate } from "../web/src/i18n";
+import { en } from "../web/src/i18n/dict/en";
+import { tr } from "../web/src/i18n/dict/tr";
+import { iconCandidates, itemIcon } from "../server/src/modules/view/icons";
 import { isBrowserNavigation } from "../server/src/modules/agent/mcpHttp";
 
 let failures = 0;
@@ -46,6 +51,24 @@ assert("MCP SSE probe is not a navigation", !nav({ accept: "text/event-stream" }
 assert("MCP client with both types is not a navigation", !nav({ accept: "text/html, text/event-stream" }));
 assert("MCP session header is not a navigation", !nav({ accept: "text/html", "mcp-session-id": "x" }));
 assert("JSON client is not a navigation", !nav({ accept: "application/json" }));
+
+const enT = (k: string) => translate("en", k);
+assert("task name is translated and keeps the item", taskName({ type: "collect-block", label: "topla dirt +20" }, enT) === "Collecting dirt +20");
+assert("a task without details has a plain name", taskName({ type: "fish", label: "AFK fish" }, enT) === "Fishing");
+assert("no colon is left when the detail is missing", !taskName({ type: "craft", label: "?" }, (k) => translate("tr", k)).endsWith(":"));
+assert("an unknown task keeps its own label", taskName({ type: "custom", label: "abc" }, enT) === "abc");
+
+// both languages carry the same texts, so nothing shows up as a raw key
+const keys = (o: object, p = ""): string[] =>
+  Object.entries(o).flatMap(([k, v]) => (v && typeof v === "object" ? keys(v as object, `${p}${k}.`) : [p + k]));
+const [a, b] = [new Set(keys(en)), new Set(keys(tr))];
+const odd = [...a].filter((k) => !b.has(k)).concat([...b].filter((k) => !a.has(k)));
+assert(`English and Turkish have the same keys${odd.length ? ` (${odd.slice(0, 5).join(", ")})` : ""}`, odd.length === 0);
+
+assert("icon: an item's own picture comes first", iconCandidates("diamond_pickaxe")[0] === "diamond_pickaxe");
+assert("icon: a slab looks like its planks", iconCandidates("oak_slab").includes("oak_planks"));
+assert("icon: no path can be smuggled in", iconCandidates("../../package").length === 0 && itemIcon("..%2f") === null);
+assert("icon: common items have a picture", ["dirt", "oak_log", "iron_ingot", "crafting_table", "oak_stairs", "bread"].every((n) => itemIcon(n)?.subarray(1, 4).toString() === "PNG"));
 
 if (failures) {
   console.log(`\n${failures} ui check(s) failed`);
