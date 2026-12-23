@@ -1,3 +1,4 @@
+import { forgetBuilder } from "../modules/build";
 import { secretStatus } from "../security/secretBox";
 import { normalizeViaProxyMode } from "../modules/versions/viaProxy";
 import { EventEmitter } from "events";
@@ -262,6 +263,7 @@ export class BotManager extends EventEmitter {
 
   removeBot(id: string) {
     const inst = this.mustGet(id);
+    forgetBuilder(id);
     inst.dispose();
     deleteLoginSecret(id);
     void stopView(id);

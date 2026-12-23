@@ -837,7 +837,8 @@ export class BotInstance extends EventEmitter {
           versionHint,
           rotateY: action.rotateY != null ? Number(action.rotateY) : 0,
           mirrorX: action.mirrorX === true || action.mirrorX === "true",
-          mirrorZ: action.mirrorZ === true || action.mirrorZ === "true"
+          mirrorZ: action.mirrorZ === true || action.mirrorZ === "true",
+          helpers: Array.isArray(action.helpers) ? action.helpers.map(String) : undefined
         });
       }
       case "collect-build-materials":
@@ -862,7 +863,8 @@ export class BotInstance extends EventEmitter {
         });
       }
       case "stop-build":
-        this.build.stopBuild("panel");
+        if (action.team === true) this.build.stopTeam("panel");
+        else this.build.stopBuild("panel");
         return null;
       case "scan-storage":
       case "mark-storage":

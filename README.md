@@ -166,6 +166,7 @@ The project is designed around three principles:
 | **Smart gathering** | Separate surface and underground strategies, wood collection, ore mining, arbitrary block collection and dropped-item pickup |
 | **Farming** | Till soil with a hoe, plant/harvest/replant wheat, carrots, potatoes, beetroot, melon and pumpkin, and run a continuous farm loop that deposits produce into a chosen chest — from the panel, automations or the AI agent |
 | **Fishing** | Keeps fishing until a number of catches or until stopped: finds open water, stands at the edge, uses up worn rods first without breaking them, and stores the catch in a chest when the inventory is full |
+| **Building together** | Several bots share one build: each takes a part, helps the others when it is done, and takes over when one leaves. They share the chests nearby and clean up their temporary blocks |
 | **Recursive crafting** | Recipe dependency planning, raw-material acquisition, crafting-table use, furnace chains and storage withdrawal |
 | **Storage** | Chests, trapped chests, barrels, placed shulker boxes and temporary use/recovery of portable shulker boxes — deposits are verified (chest-full is reported honestly) and a specific chest can be targeted by coordinates |
 | **Schematic building** | `.schem`, `.schematic`, `.litematic` and `.caya.json`, rotation, mirroring, material planning, partial building and scaffold cleanup |

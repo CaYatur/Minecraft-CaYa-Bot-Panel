@@ -79,12 +79,17 @@ export function BuildPanel({ botId }: { botId: string }) {
   const [rotateY, setRotateY] = useState<0 | 90 | 180 | 270>(0);
   const [mirrorX, setMirrorX] = useState(false);
   const [mirrorZ, setMirrorZ] = useState(false);
+  const [helpers, setHelpers] = useState<string[]>([]);
+  const bots = useAppStore((s) => s.bots);
   const [preview, setPreview] = useState<{
     materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
     blockCount: number;
     size: { w: number; h: number; l: number };
   } | null>(null);
 
+  /** other bots that can build along: connected to the same server */
+  const mates = Object.values(bots).filter((b) => b.config.id !== botId && b.config.serverId === bot?.config.serverId && b.status === "online");
+  const chosen = helpers.filter((h) => mates.some((m) => m.config.id === h));
   const build = bot?.build ?? emptyBuild();
   const online = bot?.status === "online";
   const busy =
@@ -172,7 +177,8 @@ export function BuildPanel({ botId }: { botId: string }) {
         resumeOnReconnect,
         rotateY,
         mirrorX,
-        mirrorZ
+        mirrorZ,
+        helpers: chosen
       });
       toast("info", collectMissing ? t("build.queuedCollectAndBuild") : t("build.queuedBuild"));
     } catch (e) {
@@ -199,9 +205,9 @@ export function BuildPanel({ botId }: { botId: string }) {
     }
   };
 
-  const stop = async () => {
+  const stop = async (team = false) => {
     try {
-      await api.post(`/api/bots/${botId}/action`, { type: "stop-build" });
+      await api.post(`/api/bots/${botId}/action`, { type: "stop-build", team });
       toast("info", t("build.stopped"));
     } catch (e) {
       toast("error", e instanceof Error ? e.message : String(e));
@@ -378,6 +384,39 @@ export function BuildPanel({ botId }: { botId: string }) {
         </select>
       </label>
 
+      {mates.length > 0 && !busy && (
+        <fieldset className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2">
+          <legend className="px-1 text-xs font-semibold text-zinc-300">{t("build.helpers")}</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {mates.map((m) => (
+              <label key={m.config.id} className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(m.config.id)}
+                  onChange={(e) => setHelpers(e.target.checked ? [...chosen, m.config.id] : chosen.filter((h) => h !== m.config.id))}
+                />
+                {m.config.username}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1.5 text-xs text-zinc-400">{t("build.helpersHint")}</p>
+        </fieldset>
+      )}
+
+      {build.team && build.team.members.length > 0 && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-300">
+          <div className="font-semibold">{t("build.teamProgress", { done: build.team.done, total: build.team.total })}</div>
+          <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            {build.team.members.map((m) => (
+              <li key={m.id} className="flex items-center gap-1.5">
+                <span className={`inline-block h-2 w-2 rounded-full ${m.working ? "bg-emerald-400" : "bg-zinc-600"}`} aria-hidden />
+                {t("build.teamMember", { name: m.name, n: m.placed })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* status badges: creative / resume / stuck / repair stats */}
       {(build.creative || build.resumePending || build.stuck || (build.repaired ?? 0) > 0 || (build.fixedWrong ?? 0) > 0 || (build.scaffoldsLeft ?? 0) > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -450,6 +489,15 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.stop")}
         </button>
+        {busy && (build.team?.members.length ?? 0) > 1 && (
+          <button
+            type="button"
+            onClick={() => void stop(true)}
+            className="rounded-lg bg-red-900/50 px-4 py-1.5 text-sm font-medium text-red-200 hover:bg-red-900/70"
+          >
+            {t("build.stopAll")}
+          </button>
+        )}
         <button
           type="button"
           disabled={!online || busy}

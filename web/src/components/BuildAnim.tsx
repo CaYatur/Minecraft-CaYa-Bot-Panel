@@ -6,7 +6,7 @@ export function BuildAnim({ build }: { build: BuildRuntime }) {
   const { t } = useI18n();
   const last = build.lastBlock;
   const recent = build.recentBlocks ?? [];
-  const processed = build.placed + (build.skipped || 0) + (build.failed || 0);
+  const processed = build.team ? build.team.done : build.placed + (build.skipped || 0) + (build.failed || 0);
   const pct = build.total > 0 ? Math.min(100, Math.round((processed / build.total) * 100)) : 0;
   const busy =
     build.phase === "building" ||

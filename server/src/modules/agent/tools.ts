@@ -1197,6 +1197,7 @@ const buildSchematic: AgentToolDef = {
       z: S.num("origin z (coords)"),
       player: S.str("anchor player (origin_mode=player)"),
       rotate_y: S.num("rotate 0/90/180/270"),
+      helpers: S.str("names of other online bots that build along, separated by commas"),
       collect_missing: S.bool("gather/craft missing materials (default true)"),
       allow_partial: S.bool("start even if materials missing (default true)")
     },
@@ -1211,6 +1212,12 @@ const buildSchematic: AgentToolDef = {
       metas.find((m) => m.name.toLowerCase() === q) ??
       metas.find((m) => m.name.toLowerCase().includes(q));
     if (!meta) return `Schematic "${q}" not found. Use list_schematics.`;
+    const helpers: string[] = [];
+    for (const n of String(args.helpers ?? "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean)) {
+      const mate = [...ctx.manager.bots.values()].find((b) => b.config.username.toLowerCase() === n);
+      if (!mate) return `Bot "${n}" not found. See list_bots.`;
+      helpers.push(mate.config.id);
+    }
     const task = ctx.inst.enqueueAction({
       type: "build-schematic",
       schematicId: meta.id,
@@ -1220,6 +1227,7 @@ const buildSchematic: AgentToolDef = {
       z: args.z,
       player: args.player,
       rotateY: args.rotate_y != null ? Number(args.rotate_y) : 0,
+      helpers,
       collectMissing: aBool(args, "collect_missing", true),
       allowPartial: aBool(args, "allow_partial", true)
     });
@@ -1229,11 +1237,11 @@ const buildSchematic: AgentToolDef = {
 
 const stopBuild: AgentToolDef = {
   name: "stop_build",
-  description: "Stop the current build (scaffolds are cleaned up).",
+  description: "Stop the current build (scaffolds are cleaned up). When several bots build together the others go on, unless team=true.",
   category: "build",
-  inputSchema: S.obj({}),
-  async execute(ctx) {
-    ctx.inst.enqueueAction({ type: "stop-build" });
+  inputSchema: S.obj({ team: S.bool("also stop the other bots of this build") }),
+  async execute(ctx, args) {
+    ctx.inst.enqueueAction({ type: "stop-build", team: aBool(args, "team", false) });
     return "Build stop requested.";
   }
 };

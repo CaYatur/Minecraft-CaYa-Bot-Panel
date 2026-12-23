@@ -58,6 +58,8 @@ export interface BuildOrigin {
   player?: string;
 }
 
+import type { TeamInfo } from "./team";
+
 export type BuildPhase =
   | "idle"
   | "preparing"
@@ -138,6 +140,8 @@ export interface BuildRuntime {
   activity?: string | null;
   /** material currently being worked on */
   activityMaterial?: string | null;
+  /** the bots building together, with the progress of all of them */
+  team?: TeamInfo | null;
 }
 
 export function emptyBuildRuntime(): BuildRuntime {
