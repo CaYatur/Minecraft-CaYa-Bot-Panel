@@ -288,7 +288,7 @@ export function NearbyPlayers({ botId, inline }: { botId: string; inline?: boole
                 pOn ? "border-indigo-800/60 bg-indigo-950/20" : "border-zinc-800 bg-zinc-950/40"
               }`}
             >
-              <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
+              <span className="min-w-32 flex-1 truncate text-sm font-medium text-zinc-100">
                 {p.username}
                 {main && (
                   <span className="ml-1 text-xs font-normal text-amber-400">{t("nearby.mainBadge")}</span>
@@ -355,7 +355,7 @@ export function NearbyPlayers({ botId, inline }: { botId: string; inline?: boole
             key={`tab-${p.username}`}
             className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-zinc-800 px-2 py-1.5 opacity-80"
           >
-            <span className="min-w-0 flex-1 truncate text-sm text-zinc-400">{p.username}</span>
+            <span className="min-w-32 flex-1 truncate text-sm text-zinc-400">{p.username}</span>
             <span className="text-xs text-zinc-400">{t("nearby.tabNoPos")}</span>
             <button
               type="button"

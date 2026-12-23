@@ -1840,9 +1840,11 @@ export function Automations() {
                 {r.conditions?.length
                   ? ` · ${t("automations.pipelineIf")} ${r.conditions.length}`
                   : ""}
-                {` · ${t("automations.pipelineThen")} ${r.actions
-                  ?.map((a) => metaLabel("actions", String((a as { type?: string }).type ?? ""), String((a as { type?: string }).type ?? "")))
-                  .join(", ")}`}
+                {r.flow?.length
+                  ? ` · ${t("automations.advanced.advancedMode")}`
+                  : ` · ${t("automations.pipelineThen")} ${r.actions
+                      ?.map((a) => metaLabel("actions", String((a as { type?: string }).type ?? ""), String((a as { type?: string }).type ?? "")))
+                      .join(", ")}`}
                 {(r.elseActions?.length ?? 0) > 0
                   ? ` · ${t("automations.pipelineElse")}`
                   : ""}

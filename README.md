@@ -91,50 +91,58 @@ To run the panel on a Linux server or NAS, use the included `docker-compose.yml`
 
 ## Screenshots
 
-> Captured directly from the current application interface in **English** using seeded local demonstration data. The screenshots do not contain real server credentials or private player data.
+> Taken in the current app, in **English**, on a local test server.
+
+### Several bots, one build
+
+Three bots put up a house together, seen in 3D from a fourth bot (5 times faster than real).
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="CaYa Bot Panel dashboard and advanced automation overview" width="100%" />
+  <img src="docs/screenshots/building-together.gif" alt="Three bots building a house together in the 3D view of CaYa Bot Panel" width="100%" />
 </p>
 
-### Multi-bot dashboard and live system logs
-
-Monitor bot status, health, hunger, position, latency, active work, and application events from one screen.
+The Build tab shows what everyone has placed, next to transforms, origin, material collection and scaffold cleanup.
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="CaYa Bot Panel multi-bot dashboard" width="100%" />
+  <img src="docs/screenshots/build-system.png" alt="Build tab with the shared progress of three bots" width="100%" />
 </p>
 
-### Advanced automation rule configuration
+### All bots at a glance
 
-Configure trigger permissions, cooldowns, concurrency policy, runtime limits, initial variables, and reusable event context.
+Health, hunger, current work, position and latency of every bot, with the logs and the chat below.
 
 <p align="center">
-  <img src="docs/screenshots/automation-overview.png" alt="CaYa Bot Panel advanced automation rule editor" width="100%" />
+  <img src="docs/screenshots/dashboard.png" alt="CaYa Bot Panel dashboard with four bots online" width="100%" />
 </p>
 
-### Nested IF/ELSE and task-result flow
+### Map
 
-Build nested `AND`/`OR` condition groups, wait for queued work, save results, retry failed actions, and branch by task status.
+The loaded area from above. Press a place to send the bot there, or take over and drive it by hand.
 
 <p align="center">
-  <img src="docs/screenshots/automation-flow.png" alt="CaYa Bot Panel nested automation flow" width="100%" />
+  <img src="docs/screenshots/map.png" alt="Map of the area around a bot with players and animals" width="100%" />
 </p>
 
-### Drop-specific-items automation
+### On your phone
 
-Drop an exact amount, every matching stack, or only the amount above a retained inventory threshold. Protected items can be preserved and the discarded count can be used by later nodes.
+The same panel, laid out for a small screen.
 
 <p align="center">
-  <img src="docs/screenshots/automation-drop-items.png" alt="CaYa Bot Panel drop specific items automation" width="100%" />
+  <img src="docs/screenshots/phone.png" alt="Dashboard, overview, build and map on a phone" width="100%" />
 </p>
 
-### Schematic construction
+### Automation rules
 
-The build workspace includes transforms, origin selection, live progress, material deficits, partial-build behavior, collection controls, and scaffold cleanup.
+Rules start on chat, hunger, a time of day and many other triggers.
 
 <p align="center">
-  <img src="docs/screenshots/build-system.png" alt="CaYa Bot Panel schematic construction workspace" width="100%" />
+  <img src="docs/screenshots/automation-overview.png" alt="Rule that sends a bot fishing on weekends at nine" width="100%" />
+</p>
+
+The advanced flow adds nested `AND`/`OR` conditions, waits for queued work, saves results, retries failed actions and branches by the outcome.
+
+<p align="center">
+  <img src="docs/screenshots/automation-flow.png" alt="Advanced flow that mines iron and answers depending on the result" width="100%" />
 </p>
 
 ---

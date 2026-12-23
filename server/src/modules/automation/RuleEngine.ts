@@ -2414,7 +2414,7 @@ export const CONTEXT_VARS_COMMON: ContextVarDoc[] = [
   { name: "error", desc: "ON ERROR: error message" },
   { name: "failedAction", desc: "ON ERROR: failed action type" },
   { name: "runId", desc: "Advanced flow run id" },
-  { name: "last.status", desc: "Son aksiyon: completed | queued | done | failed | cancelled | timeout" },
+  { name: "last.status", desc: "Last action: completed | queued | done | failed | cancelled | timeout" },
   { name: "last.taskId", desc: "Task id created by last action" },
   { name: "last.taskType", desc: "Last action task type" },
   { name: "last.label", desc: "Last action task label" },
@@ -2451,7 +2451,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   follow_out_of_range: [
     { name: "player", desc: "Followed player" },
-    { name: "distance", desc: "Mesafe veya ∞" },
+    { name: "distance", desc: "Distance or ∞" },
     { name: "radius", desc: "Distance threshold" },
     { name: "followDistance", desc: "Configured follow distance" }
   ],

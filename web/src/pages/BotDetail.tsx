@@ -249,8 +249,10 @@ export function BotDetail() {
           <span className="text-zinc-400">·</span>
           <span>{bot.runtime.ping} ms</span>
         </div>
-        <div className="mono flex items-center gap-1 text-xs text-zinc-400">
-          <MapPin className="h-3.5 w-3.5 shrink-0" /> {fmtPos(bot.runtime.position)}{" "}
+        <div className="mono flex flex-wrap items-center gap-x-1 text-xs text-zinc-400">
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <MapPin className="h-3.5 w-3.5 shrink-0" /> {fmtPos(bot.runtime.position)}
+          </span>
           <span className="text-zinc-400">({dimensionLabel(bot.runtime.dimension, locale)})</span>
         </div>
       </div>
