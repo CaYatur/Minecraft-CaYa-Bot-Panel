@@ -35,7 +35,11 @@ const LEAD: Record<string, string> = {
   "eat": "",
   "hunt": "avlan ",
   "cook": "",
-  "acquire-food": ""
+  "acquire-food": "",
+  "breed": "breed ",
+  "look-trades": "",
+  "trade": "trade ",
+  "enchant": "enchant "
 };
 
 export function taskName(task: { type: string; label: string }, t: (key: string) => string): string {

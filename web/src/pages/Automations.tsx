@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Settings2, X } from "lucide-react";
 import { Advanced } from "../components/Advanced";
+import { ANIMALS } from "../components/VillagePanel";
 import { ItemPicker } from "../components/ItemPicker";
 import { GuiActionFields } from "../components/automation/GuiActionFields";
 import {
@@ -103,14 +104,23 @@ type ActRow = {
   button?: string;
   waitSeconds?: number | string;
   deposit?: boolean;
+  animal?: string;
+  limit?: number | string;
+  get?: string;
+  give?: string;
+  maxPrice?: number | string;
+  minLevel?: number | string;
 };
 
 const DAYS = [1, 2, 3, 4, 5, 6, 0];
 /** Fields this form shows. Everything else in an action (coordinates, crop …) is kept as it was. */
 const ACT_FIELDS = new Set([
   "type", "player", "text", "message", "level", "item", "block", "ore", "count", "countMode", "dropMode", "match", "respectKeepItems", "failIfMissing",
-  "requireCount", "radius", "distance", "mode", "filter", "seconds", "waypoint", "to", "hotbar", "slot", "button", "waitSeconds", "deposit"
+  "requireCount", "radius", "distance", "mode", "filter", "seconds", "waypoint", "to", "hotbar", "slot", "button", "waitSeconds", "deposit",
+  "animal", "limit", "get", "give", "maxPrice", "minLevel"
 ]);
+/** Actions whose count means something else than an amount of items. */
+const OWN_COUNT: Record<string, number> = { fishing: 0, breed: 0, trade: 1 };
 const emptyCond = (): CondRow => ({ type: "task_idle" });
 
 export function Automations() {
@@ -572,6 +582,12 @@ export function Automations() {
     setEditorMode("advanced");
   };
 
+  const numField = (text: string, value: number | string, onValue: (v: string) => void) => (
+    <label className="flex flex-col gap-0.5 text-xs">
+      <span className="text-zinc-400">{text}</span>
+      <input value={value} onChange={(e) => onValue(e.target.value)} className={`${fieldCls} w-24`} />
+    </label>
+  );
   /** Tek satır aksiyon editörü (THEN / ELSE / ON ERROR) */
   const renderActRow = (
     a: ActRow,
@@ -590,7 +606,7 @@ export function Automations() {
             onPatch(i, {
               ...Object.fromEntries(Object.keys(a).filter((k) => !ACT_FIELDS.has(k)).map((k) => [k, undefined])),
               type: nextType,
-              count: nextType === "fishing" ? 0 : a.type === "fishing" ? undefined : a.count,
+              count: OWN_COUNT[nextType] ?? (a.type in OWN_COUNT ? undefined : a.count),
               countMode: ["collect", "collect_item", "mine"].includes(nextType) ? "add" : a.countMode,
               dropMode: nextType === "drop_items" ? "count" : a.dropMode,
               match: nextType === "drop_items" ? "exact" : a.match,
@@ -709,6 +725,43 @@ export function Automations() {
             <input type="checkbox" checked={a.deposit !== false} onChange={(e) => onPatch(i, { deposit: e.target.checked })} />
             {t("gatherCraft.fishDeposit")}
           </label>
+        </>
+      )}
+      {a.type === "breed" && (
+        <>
+          <select value={a.animal ?? ""} onChange={(e) => onPatch(i, { animal: e.target.value })} aria-label={t("village.animal")} className={fieldCls}>
+            <option value="">{t("village.anyAnimal")}</option>
+            {ANIMALS.map((n) => (
+              <option key={n} value={n}>
+                {t(`village.animals.${n}`)}
+              </option>
+            ))}
+          </select>
+          {numField(t("village.pairs"), a.count ?? 0, (v) => onPatch(i, { count: v }))}
+          {numField(t("village.limit"), a.limit ?? 24, (v) => onPatch(i, { limit: v }))}
+        </>
+      )}
+      {a.type === "trade" && (
+        <>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.get")}</span>
+            <ItemPicker version={catalogVersion} kind="items" clearable value={a.get ?? ""} onChange={(n) => onPatch(i, { get: n })} />
+          </div>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.give")}</span>
+            <ItemPicker version={catalogVersion} kind="items" clearable value={a.give ?? ""} onChange={(n) => onPatch(i, { give: n })} />
+          </div>
+          {numField(t("village.times"), a.count ?? 1, (v) => onPatch(i, { count: v }))}
+          {numField(t("village.maxPrice"), a.maxPrice ?? 0, (v) => onPatch(i, { maxPrice: v }))}
+        </>
+      )}
+      {a.type === "enchant" && (
+        <>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.enchantItem")}</span>
+            <ItemPicker version={catalogVersion} kind="items" value={a.item ?? ""} onChange={(n) => onPatch(i, { item: n })} />
+          </div>
+          {numField(t("village.minLevel"), a.minLevel ?? 0, (v) => onPatch(i, { minLevel: v }))}
         </>
       )}
       {a.type === "wait" && (

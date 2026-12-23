@@ -32,6 +32,7 @@ import { writeLoginSecret } from "../modules/alwaysOn/secrets";
 import { discordPublicState, testWebhook, updateDiscordSettings } from "../modules/discord/hub";
 import { validateTemplate, templateFromRules } from "../modules/templates/schema";
 import { deleteUserTemplate, getTemplate, listTemplates, saveUserTemplate } from "../modules/templates/store";
+import { knownVillagers } from "../modules/village/trade";
 import { readMap } from "../modules/map";
 import { describeBot, renderSnapshot, startView, stopView, touchView, viewStatus } from "../modules/view/session";
 import type { AgentService } from "../modules/agent";
@@ -247,6 +248,13 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
       if (!started.ok) throw new PanelError(started.message, 409);
       // `page` works from every device; `url` only on this computer
       res.json({ ...started, page: viewPagePath(inst.config.id) });
+    })
+  );
+  r.get(
+    "/bots/:id/trades",
+    h((req, res) => {
+      const bot = manager.mustGet(req.params.id!).bot;
+      res.json({ villagers: bot ? knownVillagers(bot) : [] });
     })
   );
   r.get(

@@ -1,3 +1,4 @@
+import { knownVillagers } from "../village/trade";
 import { Vec3 } from "vec3";
 import { accounts } from "../auth/accounts";
 import { redactGameCommand } from "../alwaysOn/loginPrompt";
@@ -743,6 +744,72 @@ const harvestCrops: AgentToolDef = {
   }
 };
 
+const breedAnimals: AgentToolDef = {
+  name: "breed_animals",
+  description:
+    "Feed pairs of grown animals nearby so they have young (cow, sheep, goat, pig, chicken, rabbit, turtle …). Uses the food in the inventory and closes gates behind it. Async task.",
+  category: "farm",
+  inputSchema: S.obj({
+    animal: S.str("one kind, e.g. cow; empty = every kind there is food for"),
+    pairs: S.num("pairs to breed; empty = all that are ready"),
+    limit: S.num("no more once this many of the kind are around (default 24)")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ type: "breed", animal: args.animal, count: args.pairs, limit: args.limit }));
+  }
+};
+
+const lookTrades: AgentToolDef = {
+  name: "look_at_trades",
+  description:
+    "What villagers nearby offer. Returns the offers seen so far; with refresh=true the bot walks to every villager with a job within 32 blocks and looks again (async task, call this again afterwards).",
+  category: "inventory",
+  inputSchema: S.obj({ refresh: S.bool("visit the villagers again (default: only when nothing is known)") }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    const known = knownVillagers(ctx.inst.bot!);
+    if (aBool(args, "refresh", known.length === 0)) return taskReply(ctx.inst.enqueueAction({ type: "look-trades" }), "Call look_at_trades again when it is done.");
+    return known
+      .map((v) => `villager ${v.id} ${v.profession} @${v.x},${v.y},${v.z}\n` + v.offers.map((o) => `  offer ${o.index}: ${o.give.map((g) => `${g.count} ${g.name}`).join(" + ")} -> ${o.get.count} ${o.get.name}${o.get.detail ? ` (${o.get.detail})` : ""}, ${o.left} left`).join("\n"))
+      .join("\n");
+  }
+};
+
+const tradeVillager: AgentToolDef = {
+  name: "trade_with_villager",
+  description:
+    "Trade with villagers nearby. Say what to receive (get) and/or what to hand over (give), or one offer by villager and offer number from look_at_trades. Items on the protected list are not given away. Async task.",
+  category: "inventory",
+  inputSchema: S.obj({
+    get: S.str("item to receive, e.g. bread"),
+    give: S.str("item to hand over, e.g. wheat"),
+    villager: S.num("villager number"),
+    offer: S.num("offer number of that villager"),
+    count: S.num("trades (default 1, 0 = as many as possible)"),
+    max_price: S.num("highest price in the first item")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    if (!args.get && !args.give && args.offer === undefined) return "Say what to get or give, or an offer. See look_at_trades.";
+    return taskReply(
+      ctx.inst.enqueueAction({ type: "trade", get: args.get, give: args.give, villager: args.villager, offer: args.offer, count: args.count, maxPrice: args.max_price })
+    );
+  }
+};
+
+const enchantItem: AgentToolDef = {
+  name: "enchant_item",
+  description:
+    "Enchant an item from the inventory at an enchanting table within 32 blocks. Takes the best offer that experience and lapis lazuli allow; min_level 30 refuses weaker ones. Async task.",
+  category: "craft",
+  inputSchema: S.obj({ item: S.str("item name, e.g. diamond_sword"), min_level: S.num("lowest level to accept (default any)") }, ["item"]),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ type: "enchant", item: normName(aStr(args, "item")), minLevel: args.min_level }));
+  }
+};
+
 const goFishing: AgentToolDef = {
   name: "go_fishing",
   description:
@@ -1474,6 +1541,10 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   plantCrops,
   harvestCrops,
   goFishing,
+  breedAnimals,
+  lookTrades,
+  tradeVillager,
+  enchantItem,
   farmCycle,
   // craft / survival
   craftItem,

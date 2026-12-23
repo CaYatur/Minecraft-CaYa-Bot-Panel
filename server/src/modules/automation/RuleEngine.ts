@@ -1378,6 +1378,12 @@ export class RuleEngine {
       inst.enqueueAction({ type, count, deposit: action.deposit });
       return;
     }
+    if (type === "breed" || type === "trade" || type === "enchant") {
+      const filled: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(action)) filled[k] = typeof v === "string" ? interpolate(v, ctx) : v;
+      inst.enqueueAction({ ...filled, type });
+      return;
+    }
     if (type === "start_bot") {
       this.manager.startBot(botId);
       return;
@@ -2211,6 +2217,27 @@ export const ACTION_META: Array<{ type: string; label: string; fields: string[];
     label: "Keep fishing",
     fields: ["count", "deposit"],
     hint: "count = catches, 0 = until stopped. deposit=false: stop when the inventory is full instead of using a chest",
+    category: "Work"
+  },
+  {
+    type: "breed",
+    label: "Breed animals",
+    fields: ["animal", "count", "limit", "radius"],
+    hint: "animal empty = every kind there is food for; count = pairs, 0 = all that are ready; limit = no more once that many of the kind are around",
+    category: "Farm"
+  },
+  {
+    type: "trade",
+    label: "Trade with villagers",
+    fields: ["get", "give", "count", "maxPrice", "radius"],
+    hint: "get = item to receive and/or give = item to hand over; count = trades, 0 = as many as possible; maxPrice = highest price",
+    category: "Work"
+  },
+  {
+    type: "enchant",
+    label: "Enchant an item",
+    fields: ["item", "minLevel"],
+    hint: "Needs an enchanting table within 32 blocks, lapis lazuli and experience. minLevel 30 = only the best offers",
     category: "Work"
   },
   { type: "start_bot", label: "Connect the bot", fields: [], category: "Work" },

@@ -1,3 +1,4 @@
+import { readEnchants } from "./enchants";
 import type { Bot, EquipmentDestination } from "mineflayer";
 import type { Item } from "prismarine-item";
 import type { BotInstance } from "../../core/BotInstance";
@@ -43,13 +44,7 @@ function serializeItem(bot: Bot, item: Item): InventoryItem {
     /* bazı eşyalarda nbt ayrıştırması sürpriz yapabilir — dayanıklılıksız göster */
   }
 
-  let enchants: string[] = [];
-  try {
-    const raw = (item as unknown as { enchants?: Array<{ name: string; lvl: number }> }).enchants;
-    if (Array.isArray(raw)) enchants = raw.map((e) => `${e.name} ${e.lvl}`);
-  } catch {
-    /* noop */
-  }
+  const enchants = readEnchants((bot as unknown as { registry?: unknown }).registry, item).map((e) => `${e.name} ${e.level}`);
 
   return {
     slot: item.slot,

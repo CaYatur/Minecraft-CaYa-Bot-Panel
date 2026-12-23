@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { useAppStore } from "../stores/useAppStore";
 import { ItemPicker } from "./ItemPicker";
 import { RememberedChests } from "./RememberedChests";
+import { VillagePanel } from "./VillagePanel";
 
 export function GatherCraftPanel({ botId }: { botId: string }) {
   const { t } = useI18n();
@@ -28,11 +29,11 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
   const [farmX, setFarmX] = useState("");
   const [farmY, setFarmY] = useState("");
   const [farmZ, setFarmZ] = useState("");
+  const [fishCount, setFishCount] = useState("0");
+  const [fishDeposit, setFishDeposit] = useState(true);
 
   if (!bot) return null;
   const online = bot.status === "online";
-  const [fishCount, setFishCount] = useState("0");
-  const [fishDeposit, setFishDeposit] = useState(true);
   const farmTypes = new Set(["till", "plant", "harvest", "farm-cycle"]);
   const farmBusy = Boolean(
     (bot.tasks.current && farmTypes.has(bot.tasks.current.type)) ||
@@ -434,6 +435,8 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
         )}
         <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.farmHint")}</p>
       </div>
+
+      <VillagePanel botId={botId} />
     </div>
   );
 }

@@ -43,6 +43,7 @@ export function ItemPicker({
   value,
   onChange,
   placeholder,
+  clearable = false,
   className = ""
 }: {
   version?: string;
@@ -50,6 +51,8 @@ export function ItemPicker({
   value: string;
   onChange: (name: string) => void;
   placeholder?: string;
+  /** An emptied field counts as "no item" instead of keeping the last one. */
+  clearable?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -93,6 +96,7 @@ export function ItemPicker({
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
+          if (clearable && !e.target.value.trim()) onChange("");
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}

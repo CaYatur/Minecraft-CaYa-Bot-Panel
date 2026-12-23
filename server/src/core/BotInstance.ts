@@ -22,6 +22,9 @@ interface ViaRoute {
 }
 import { ANTI_AFK_LOCK, antiAfkAllowed, antiAfkAllowsAction, antiAfkMode, clampAntiAfkHold, clampAntiAfkInterval, pickAntiAfkAction } from "../modules/alwaysOn/antiAfk";
 
+import { enqueueBreed } from "../modules/village/breed";
+import { enqueueEnchant } from "../modules/village/enchant";
+import { enqueueTrade } from "../modules/village/trade";
 import { enqueueFishing } from "../modules/fishing";
 import { classifyDisconnect } from "../modules/alwaysOn/classify";
 import { detectLoginPrompt, loginPluginCommand, loginSendMode, passwordRepeat, redactGameCommand, unpromptedLoginKind } from "../modules/alwaysOn/loginPrompt";
@@ -892,6 +895,14 @@ export class BotInstance extends EventEmitter {
           depositZ: numOpt(action.depositZ),
           depositNearest: action.depositNearest === true || action.depositNearest === "true" || (action.depositNearest !== false && action.depositNearest !== "false" && numOpt(action.depositX) == null)
         });
+      case "breed":
+        return enqueueBreed(this, action);
+      case "trade":
+        return enqueueTrade(this, action);
+      case "look-trades":
+        return enqueueTrade(this, { radius: action.radius });
+      case "enchant":
+        return enqueueEnchant(this, action);
       case "fishing":
         return enqueueFishing(this, action);
       case "farm-cycle":

@@ -1,9 +1,14 @@
-/** Fishing, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
+/** Fishing, animals, villagers, enchanting, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { clockDue } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
+import { readEnchants } from "../server/src/modules/inventory/enchants";
+import { nextPair } from "../server/src/modules/village/breed";
+import { isBaby } from "../server/src/modules/village/common";
+import { chooseOffer } from "../server/src/modules/village/enchant";
+import { professionOf, wanted, type Offer } from "../server/src/modules/village/trade";
 import { findSpot, isBiteMetadata, openness, pickRod, rodUsesLeft } from "../server/src/modules/fishing";
 import { isSeen, readMap } from "../server/src/modules/map";
 
@@ -51,6 +56,39 @@ const far = findSpot(pond(new Vec3(-12.5, 64, 0.5)), new Set());
 assert("fishing: walks to the shore, not into the water", Boolean(far) && far!.stand.y === 64 && !(far!.stand.x >= 3 && far!.stand.x <= 9 && Math.abs(far!.stand.z) <= 3));
 const second = findSpot(pond(new Vec3(1.5, 64, 0.5)), new Set([`${near!.stand}|${near!.water}`]));
 assert("fishing: a bad place is not tried again", Boolean(second) && `${second!.stand}|${second!.water}` !== `${near!.stand}|${near!.water}`);
+
+// ---- animals, villagers, enchanting
+const beast = (id: number, name: string, x: number) => ({ id, name, position: new Vec3(x, 64, 0) });
+const herd = [beast(1, "cow", 2), beast(2, "sheep", 3), beast(3, "cow", 5), beast(4, "cow", 40), beast(5, "sheep", 30)];
+assert("breed: the nearest two of one kind", nextPair(herd, new Set(), new Vec3(0, 64, 0))?.map((a) => a.id).join() === "1,3");
+assert("breed: fed ones and lonely ones are left alone", nextPair(herd, new Set([1]), new Vec3(0, 64, 0)) === null);
+const breedBot = { registry: { entitiesByName: { cow: { height: 1.4, metadataKeys: ["a", "baby"] }, pig: { height: 0.9 } } } };
+assert(
+  "breed: young ones",
+  isBaby(breedBot as never, { name: "cow", height: 1.4, metadata: [0, true] } as never) &&
+    !isBaby(breedBot as never, { name: "cow", height: 1.4, metadata: [0] } as never) &&
+    isBaby(breedBot as never, { name: "pig", height: 0.45 } as never) &&
+    !isBaby(breedBot as never, { name: "pig", height: 0.9 } as never)
+);
+const offer: Offer = { index: 2, give: [{ name: "emerald", count: 5 }, { name: "book", count: 1 }], get: { name: "enchanted_book", count: 1 }, left: 3 };
+const ask = { get: "", give: "", offer: null, maxPrice: 0 };
+assert("trade: by what comes and what goes", wanted(offer, { ...ask, get: "enchanted_book" }) && wanted(offer, { ...ask, give: "book" }) && !wanted(offer, { ...ask, get: "enchanted_book", give: "wheat" }) && !wanted(offer, ask));
+assert("trade: too dear, sold out, other number", !wanted(offer, { ...ask, get: "enchanted_book", maxPrice: 4 }) && !wanted({ ...offer, left: 0 }, { ...ask, offer: 2 }) && !wanted(offer, { ...ask, offer: 1 }) && wanted(offer, { ...ask, offer: 2 }));
+assert("trade: no data means no job", professionOf({ metadata: [] }) === "none" && professionOf({ metadata: [null, { villagerProfession: 9 }] }) === "librarian");
+const table = [{ level: 3 }, { level: 15 }, { level: 30 }];
+assert("enchant: the best the bot can pay", chooseOffer(table, 40, 9, 0) === 2 && chooseOffer(table, 20, 9, 0) === 1 && chooseOffer(table, 40, 1, 0) === 0);
+assert(
+  "enchant: says what is missing",
+  /experience/.test(String(chooseOffer(table, 20, 9, 30))) && /lapis/.test(String(chooseOffer(table, 40, 2, 30))) && /at most/.test(String(chooseOffer([{ level: 3 }, { level: -1 }, { level: 0 }], 40, 9, 30))) && /nothing/.test(String(chooseOffer([{ level: 0 }], 40, 9, 0)))
+);
+const reg = { enchantments: { 23: { name: "mending" }, 33: { name: "sharpness" } } };
+assert(
+  "enchantments in every shape",
+  readEnchants(reg, { enchants: { enchantments: [{ id: 33, level: 3 }] } })[0]?.name === "sharpness" &&
+    readEnchants(reg, { enchants: [], components: [{ type: "stored_enchantments", data: { enchantments: [{ id: 23, level: 1 }] } }] })[0]?.name === "mending" &&
+    readEnchants(reg, { enchants: [{ name: "looting", lvl: 2 }] })[0]?.level === 2 &&
+    readEnchants(reg, { get enchants() { throw new Error("x"); } }).length === 0
+);
 
 // ---- driving
 const input = cleanInput({ keys: { forward: true, jump: 1, evil: true }, yaw: Infinity, pitch: 9 });
