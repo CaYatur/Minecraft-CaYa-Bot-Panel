@@ -140,36 +140,3 @@ export function oppositeFacing(facing: string): string {
       return facing;
   }
 }
-
-/** Blocks whose `facing` equals the player's facing at place time (look same way). */
-export function facesLikeStairs(name: string): boolean {
-  const n = name.replace(/^minecraft:/, "");
-  return n.endsWith("_stairs");
-}
-
-/** Blocks that face toward the player at place time (look opposite way). */
-export function facesTowardPlayer(name: string): boolean {
-  const n = name.replace(/^minecraft:/, "");
-  return (
-    n === "furnace" ||
-    n === "blast_furnace" ||
-    n === "smoker" ||
-    n === "chest" ||
-    n === "trapped_chest" ||
-    n === "ender_chest" ||
-    n === "barrel" ||
-    n === "lectern" ||
-    n === "loom" ||
-    n === "stonecutter" ||
-    n === "grindstone" ||
-    n === "beehive" ||
-    n === "bee_nest" ||
-    n === "observer" ||
-    n === "dispenser" ||
-    n === "dropper" ||
-    n === "hopper" ||
-    n === "carved_pumpkin" ||
-    n === "jack_o_lantern" ||
-    n.endsWith("_glazed_terracotta")
-  );
-}

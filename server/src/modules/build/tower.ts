@@ -83,12 +83,14 @@ export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
   return queue.length < 3000;
 }
 
+export const cellKey = (c: Cell) => `${c.x},${c.y},${c.z}`;
+
 /**
  * Where to walk so the target comes within reach: the nearest cell on foot, "none" when no place
  * around can be walked to, "unknown" when the target is far off or there may be a way up this simple
  * walk does not know (a ladder, water, a door).
  */
-export function findStand(world: TowerWorld, target: Cell, from: Cell): Cell | "none" | "unknown" {
+export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: ReadonlySet<string>): Cell | "none" | "unknown" {
   const RANGE = 16;
   if (Math.abs(target.x - from.x) > RANGE - SIDE || Math.abs(target.z - from.z) > RANGE - SIDE) return "unknown";
   const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
@@ -98,7 +100,7 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell): Cell | "
   for (let i = 0; i < queue.length; i++) {
     const c = queue[i]!;
     const inside = c.x === target.x && c.z === target.z && (c.y === target.y || c.y === target.y - 1);
-    if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH) return c;
+    if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH && !avoid?.has(cellKey(c))) return c;
     for (const next of walkSteps(world, c)) {
       if (!next) {
         // the pathfinder knows better; one far from the target does not lead up to it

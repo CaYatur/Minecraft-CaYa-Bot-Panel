@@ -5,6 +5,7 @@ import { newId } from "../../types";
 import { looksLikeLitematic, parseLitematicBuffer, MAX_LITEMATIC_BLOCKS } from "./litematic";
 import { assertSchematicId, resolveSchematicFile } from "./pathSafe";
 import type { ParsedSchematic, SchematicBlock, SchematicFormat, SchematicMeta } from "./types";
+import { materialsOf } from "./finish";
 import { applyTransform, normalizeRotateY, type BuildTransform } from "./transform";
 
 const INDEX_PATH = path.join(SCHEMATICS_DIR, "index.json");
@@ -275,7 +276,7 @@ export function materialCounts(blocks: SchematicBlock[]): Record<string, number>
   const m: Record<string, number> = {};
   for (const b of blocks) {
     if (!b.name || b.name === "air" || b.name === "cave_air" || b.name === "void_air") continue;
-    m[b.name] = (m[b.name] ?? 0) + 1;
+    for (const [n, c] of materialsOf(b.name, b.properties)) m[n] = (m[n] ?? 0) + c;
   }
   return m;
 }
