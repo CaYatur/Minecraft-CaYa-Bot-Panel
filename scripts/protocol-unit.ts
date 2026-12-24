@@ -299,6 +299,28 @@ async function main() {
     assert("a block that breaks at once takes one packet, on a side in view", digs.length === 1 && digs[0]?.params.face === 2, JSON.stringify(digs));
   }
 
+  // sneaking has its own packet next to the input on 1.21.2-1.21.5
+  {
+    const { sent, tick } = fakeBot("1.21.4");
+    const s = { yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false };
+    for (const sneak of [true, true, false]) tick({ ...s, control: { ...control(), sneak } });
+    await flush();
+    const acts = sent.filter((q) => q.name === "entity_action").map((q) => q.params.actionId).join();
+    assert("the server is told about sneaking on 1.21.4", acts === "start_sneaking,stop_sneaking", acts);
+    const late = fakeBot("1.21.11");
+    late.tick({ ...s, control: { ...control(), sneak: true } });
+    await flush();
+    assert("on 1.21.6+ the input is enough", !late.sent.some((q) => q.name === "entity_action"));
+  }
+
+  // 1.17-1.20.4 name the field differently
+  {
+    const { client } = fakeBot("1.20.4");
+    const pkt = { entityId: 1, properties: [{ name: "minecraft:generic.movement_speed", key: undefined as string | undefined, value: 0.1, modifiers: [] }] };
+    client.emit("entity_update_attributes", pkt);
+    assert("movement speed has a name on 1.17-1.20.4", pkt.properties[0]!.key === "generic.movement_speed", String(pkt.properties[0]!.key));
+  }
+
   // attributes and teleport velocity
   {
     // what mineflayer's own handler does with every teleport

@@ -125,10 +125,12 @@ export interface CompatInfo {
   tickEnd: boolean;
   fullInput: boolean;
   entityActionNames: Set<string> | null;
+  /** the server learns of sneaking from its own packet next to player_input (1.21.2-1.21.5) */
+  sneakAction: boolean;
   attributeFix: Map<string, string> | null;
   /** speeds arrive in blocks per tick (1.21.9+) */
   plainVelocity: boolean;
-  /** movement by the game's own rules (1.16+), see gamePhysics */
+  /** movement by the game's own rules (1.13+), see gamePhysics */
   rules: GameRules | null;
 }
 
@@ -158,7 +160,7 @@ export function compatInfoFor(version: string): CompatInfo {
     supportFeature(name: string): boolean;
     version: { ">="(v: string): boolean };
   } | null;
-  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, attributeFix: null, plainVelocity: false, rules: null };
+  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, sneakAction: false, attributeFix: null, plainVelocity: false, rules: null };
   const tickEnd = mcData.supportFeature("sendsClientTickEndPacket");
   const fullInput = mcData.supportFeature("newPlayerInputPacket");
 
@@ -173,8 +175,8 @@ export function compatInfoFor(version: string): CompatInfo {
   let attributeFix: Map<string, string> | null = null;
   const wire = mapperNames(mcData.protocol?.play.toClient.types.packet_entity_update_attributes);
   const registry = mcData.attributesArray;
-  // Checked on real servers for 1.21.5+ (movement speed arrived as "scale"); older 1.21.x unverified.
-  if (wire && registry?.length && mcData.version[">="]("1.21.5")) {
+  // Checked on real servers from 1.21 on; before that the wire has names, or a right table (1.20.6).
+  if (wire && registry?.length && mcData.version[">="]("1.21")) {
     attributeFix = new Map();
     for (const [id, wrongName] of Object.entries(wire)) {
       const right = registry[Number(id)]?.resource;
@@ -189,9 +191,10 @@ export function compatInfoFor(version: string): CompatInfo {
     tickEnd,
     fullInput,
     entityActionNames,
+    sneakAction: fullInput && entityActionNames === null,
     attributeFix,
     plainVelocity: mcData.supportFeature("entityVelocityIsLpVec3"),
-    rules: mcData.version[">="]("1.16") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5") } : null
+    rules: mcData.version[">="]("1.13") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5"), before115: !mcData.version[">="]("1.15") } : null
   };
 }
 
@@ -284,6 +287,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   let lastInput = "";
   /** what the server believes, and whether a hit made it drop the sprint */
   let sentSprint = false;
+  let sentSneak = false;
   let hitSince = false;
   let toggled = false;
 
@@ -459,6 +463,10 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
           shift: !!c.sneak,
           sprint: !!c.sprint
         };
+        if (info.sneakAction && bot.entity && inputs.shift !== sentSneak) {
+          sentSneak = inputs.shift;
+          writeOwn("entity_action", { entityId: bot.entity.id, actionId: sentSneak ? "start_sneaking" : "stop_sneaking", jumpBoost: 0 });
+        }
         const key = JSON.stringify(inputs);
         if (key !== lastInput) {
           lastInput = key;
@@ -541,14 +549,16 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   };
 
   // attribute names: re-key with the registry name the physics looks up
-  const fixAttributes = (packet: { properties?: Array<{ key: string; modifiers?: Array<Record<string, unknown>> }> }) => {
+  const fixAttributes = (packet: { properties?: Array<{ key?: string; name?: string; modifiers?: Array<Record<string, unknown>> }> }) => {
+    if (!Array.isArray(packet?.properties)) return;
     const fix = info?.attributeFix;
-    if (!fix || !Array.isArray(packet?.properties)) return;
     for (const prop of packet.properties) {
-      const right = fix.get(String(prop.key));
+      // 1.17-1.20.4 call the field "name": every value was stored as "undefined", speed potions did nothing
+      if (prop.key === undefined && prop.name !== undefined) prop.key = prop.name.replace(/^minecraft:/, "");
+      const right = fix?.get(String(prop.key));
       if (!right) continue;
       prop.key = right;
-      if (right === "minecraft:movement_speed" && Array.isArray(prop.modifiers)) {
+      if (/[:.]movement_speed$/.test(right) && Array.isArray(prop.modifiers)) {
         // the physics adds its own client-side sprint boost
         prop.modifiers = prop.modifiers.filter((m) => !/sprint/i.test(String(m.uuid ?? m.id ?? "")));
       }
@@ -565,6 +575,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   // a new body does not sprint
   client.on("respawn", () => {
     sentSprint = false;
+    sentSneak = false;
+    lastInput = "";
     joinedAt = Date.now();
   });
 
