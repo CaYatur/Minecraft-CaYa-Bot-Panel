@@ -260,6 +260,28 @@ export function goesAfterDoor(name: string, props: BlockProps | undefined, besid
   return hingeFitsDoor(name, props, beside) === true && hingeFitsDoor(other.name, other.props, flip(beside)) === false;
 }
 
+const CLOCKWISE: Record<string, string> = { north: "east", east: "south", south: "west", west: "north" };
+const sameCell = (a: Offset | null, b: Offset | null) => a === b || Boolean(a && b && a.every((v, i) => v === b[i]));
+
+/**
+ * A chest joins a single one beside it on its own, but not while the player sneaks: then it only joins the
+ * one it is clicked on. True = sneak for this click, false = do not, null = it comes out wrong either way.
+ * `single` = the facing of a single chest of the same kind in a cell, seen from the new one.
+ */
+export function chestSneak(props: BlockProps, at: Offset, opens: boolean, single: (o: Offset) => string | null): boolean | null {
+  const facing = String(props.facing ?? "");
+  const [cw, ccw] = [FACING[CLOCKWISE[facing] ?? ""], FACING[oppositeFacing(CLOCKWISE[facing] ?? "")]];
+  if (!cw || !ccw) return opens;
+  const half = props.type === "left" ? cw : props.type === "right" ? ccw : null;
+  // the first half stands alone until the other one comes
+  const wanted = half && single(half) === facing ? half : null;
+  const alone = single(cw) === facing ? cw : single(ccw) === facing ? ccw : null;
+  if (!opens && sameCell(alone, wanted)) return false;
+  const clicked = at[1] === 0 ? single(at) : null;
+  const joined = clicked && FACING[clicked]![0] === 0 !== (at[0] === 0) ? at : null;
+  return sameCell(joined, wanted) ? true : null;
+}
+
 /** Where on the face to click so a door gets its hinge on the wanted side. */
 export function hingeCursor(name: string, props?: BlockProps): { x: number; z: number } | null {
   const facing = FACING[String(props?.facing ?? "")];

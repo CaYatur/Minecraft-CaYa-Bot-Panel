@@ -22,6 +22,7 @@ import { pointOnSide } from "../server/src/modules/build/aim";
 import {
   attachOffset,
   cardinalOfYaw,
+  chestSneak,
   clickOffsets,
   doorSides,
   goesAfterDoor,
@@ -172,6 +173,20 @@ function sight() {
   assert("half and hinge need a part of the side", sidePart("oak_slab", { type: "top" }, [1, 0, 0])?.[1]?.join() === "0.5,1" && sidePart("oak_slab", { type: "top" }, [0, 1, 0]) === null && parts[0] !== parts[1]);
 }
 
+/** Which chests join: the game decides that by what stands beside the new one and by sneaking. */
+function chests() {
+  const beside = (cells: Record<string, string>) => (o: Offset) => cells[o.join()] ?? null;
+  const [floor, east, west]: Offset[] = [[0, -1, 0], [1, 0, 0], [-1, 0, 0]];
+  // facing north the partner of a left half is in the east, that of a right half in the west
+  const sneak = (type: string, at: Offset, opens: boolean, cells: Record<string, string> = {}) => chestSneak({ facing: "north", type }, at, opens, beside(cells));
+  const both = { "1,0,0": "north", "-1,0,0": "north" };
+  assert("a chest beside nothing goes in as always", sneak("left", floor!, false) === false && sneak("single", floor!, false) === false && sneak("left", floor!, false, { "1,0,0": "south" }) === false);
+  assert("the second half joins the first on its own", sneak("left", floor!, false, { "1,0,0": "north" }) === false && sneak("right", floor!, false, { "-1,0,0": "north" }) === false);
+  assert("on top of another chest only when clicked on its partner", sneak("left", floor!, true, { "1,0,0": "north" }) === null && sneak("left", east!, true, { "1,0,0": "north" }) === true && sneak("left", floor!, true) === true);
+  assert("between two single ones it joins the right one", sneak("right", floor!, false, both) === null && sneak("right", west!, true, both) === true && sneak("right", east!, true, both) === null && sneak("left", floor!, false, both) === false);
+  assert("a single chest beside a single one stays single", sneak("single", floor!, false, { "1,0,0": "north" }) === true && sneak("single", east!, true, { "1,0,0": "north" }) === null);
+}
+
 async function placing() {
   const token = { cancelled: false } as never;
   const server = (options: Parameters<typeof fakeWorld>[0], before?: (w: ReturnType<typeof fakeWorld>) => void) => {
@@ -208,6 +223,9 @@ async function placing() {
   assert("bottom stairs beside a chest use the floor", (await chest.put(1, 1, { facing: "east", half: "bottom" })) === "placed" && sneaked === 1);
 
   // three high the top of the wall is above the eyes: with a jump, higher up from a tower
+  const close = server({ items: { stone: 4 } }, (w) => (w.bot.entity.position = new Vec3(-0.2, 64, 0.5)));
+  const besideMe = [await close.put(0, 0, {}, "stone"), await close.put(0, 0, {}, "stone", 65)];
+  assert("a block the body reaches into is not clicked from there", besideMe.join() === "placed,placed" && close.w.stats.refused === 0, `${besideMe} ${JSON.stringify(close.w.stats)}`);
   const high = server({ strict: true, items: { oak_planks: 32, dirt: 16 } }, (w) => [0, 1, 2].forEach((y) => w.set(0, 64 + y, 0, "stone")));
   const y3 = [await high.put(0, 0, {}, "oak_planks", 67), high.w.get(0, 67, 0).name];
   const jump = server({ strict: true, items: { oak_planks: 32 } }, (w) => [0, 1].forEach((y) => w.set(0, 64 + y, 0, "stone")));
@@ -520,6 +538,7 @@ async function main() {
   moves();
   hinges();
   sight();
+  chests();
   await placing();
   await wholeBuilds();
 

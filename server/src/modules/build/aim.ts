@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
-import { clickOffsets, lookFits, lookFor, sidePart, type BlockProps, type Look, type Offset, type SidePart } from "./attach";
+import { chestSneak, clickOffsets, lookFits, lookFor, sidePart, type BlockProps, type Look, type Offset, type SidePart } from "./attach";
 import { read, takesIn } from "./finish";
 import { isLiquid } from "./maneuver";
 import { v3 } from "./vec3util";
@@ -166,13 +166,22 @@ export function waysOn(bot: Bot, target: Spot, sides: readonly Offset[], look: L
 export function waysTo(bot: Bot, target: Spot, name: string, props?: BlockProps): Way[] {
   const right = clickOffsets(name, props);
   const isRight = (f: Offset) => !right || right.some((o) => o.every((v, i) => v === f[i]));
+  const chest = /^(trapped_|(.*_)?copper_)?chest$/.test(name) && props?.type !== undefined;
+  const single = ([x, y, z]: Offset) => {
+    const b = read(bot.blockAt(v3(target.x + x, target.y + y, target.z + z)));
+    return b?.name === name && b.props.type === "single" ? String(b.props.facing) : null;
+  };
   const out: Way[] = [];
   for (const at of right ? [...right, ...FACES.filter((f) => !isRight(f))] : FACES) {
     const ref = bot.blockAt(v3(target.x + at[0], target.y + at[1], target.z + at[2]));
     if (!ref || ref.boundingBox === "empty" || isAir(ref.name) || isLiquid(ref.name)) continue;
     // a slab on a slab makes a double one, a candle beside a candle goes in with it
     if (takesIn(name, read(ref)!, [0 - at[0], 0 - at[1], 0 - at[2]])) continue;
-    out.push({ ref, at, wanted: isRight(at), sneak: CLICKABLE.test(ref.name), part: sidePart(name, props, at), look: lookFor(name, props, at) });
+    const opens = CLICKABLE.test(ref.name);
+    const sneak = chest ? chestSneak(props!, at, opens, single) : opens;
+    // joined to the chest it is clicked on, it faces the way that one does
+    const look = sneak && chest && at[1] === 0 && single(at) ? null : lookFor(name, props, at);
+    out.push({ ref, at, wanted: isRight(at) && sneak !== null, sneak: sneak ?? opens, part: sidePart(name, props, at), look });
   }
   return out;
 }
