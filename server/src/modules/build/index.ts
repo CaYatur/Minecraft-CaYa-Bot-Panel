@@ -5,16 +5,16 @@ import type { TaskSummary } from "../../types";
 import { runSmartCollectDrops } from "../gather/smartGather";
 import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
-import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
+import { JobBoard, nextMove, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
-import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
+import { isFullCube, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
 import { materialsOf } from "./finish";
-import { attachOffset, hingeNeighbors, needsNeighbor, preferredOffsets } from "./attach";
+import { attachOffset, doorSides, goesAfterDoor, hingeNeighbors, hingeSpoiledBy, needsNeighbor, preferredOffsets, type Offset } from "./attach";
 import { normalizeRotateY, type BuildTransform, type RotateY } from "./transform";
 import {
   emptyBuildRuntime,
@@ -97,6 +97,8 @@ const ACTIVE_PHASES = new Set(["preparing", "acquiring", "building", "verifying"
  * or failed in ≤ ~40s wall time (18 + 10 + 10).
  */
 const NEIGHBORS = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
+/** printer order: how many layers from the lowest open one are worked on */
+const LAYERS_AHEAD = 4;
 const STALL_MS = 18_000;
 const STALL_RECOVERY_MS = 10_000;
 /** Recovery-step sub-op budgets (issue #6: 6–8s awaits made cancel feel dead). */
@@ -1371,13 +1373,54 @@ export class BuildService {
     const waitsForNeighbor = (job: BuildJob): boolean => {
       const props = job.block.properties;
       const seen = new Set([keyOf(job.wx, job.wy, job.wz)]);
+      if (doorsBefore.get(keyOf(job.wx, job.wy, job.wz))?.some((d) => !d.done && d.attempts < 2 && hasItemFor(d.name) && hasSupport(d))) return true;
       if (needsNeighbor(job.name, props)) {
         const cells = preferredOffsets(job.name, props) ?? [];
         return !cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z)) && cells.some(([x, y, z]) => comes(job.wx + x, job.wy + y, job.wz + z, seen));
       }
-      // the walls beside a door decide on which side it opens
-      return hingeNeighbors(job.name, props).some(([x, y, z]) => !worldSolid(job.wx + x, job.wy + y, job.wz + z) && comes(job.wx + x, job.wy + y, job.wz + z, seen));
+      const sides = doorSides(job.name, props);
+      if (!sides) return false;
+      for (const at of [sides.left, sides.right]) {
+        const other = openAt(job.wx + at[0], job.wy, job.wz + at[2]);
+        if (other && goesAfterDoor(job.name, props, at, other)) return true;
+      }
+      // The walls beside a door decide on which side it opens. A second door beside it does not come first:
+      // both would wait for each other.
+      if (oddDoors.has(job)) return false;
+      return hingeNeighbors(job.name, props).some(([x, y, z]) => {
+        const at = [job.wx + x, job.wy + y, job.wz + z] as const;
+        return !this.scaffolds.plannedName(...at)?.endsWith("_door") && !worldSolid(...at) && comes(...at, seen);
+      });
     };
+    /** Still to be placed in this cell, by this bot or another one of the team. */
+    const openAt = (x: number, y: number, z: number): { name: string; props?: BuildJob["block"]["properties"] } | null => {
+      const mine = jobAt.get(keyOf(x, y, z));
+      if (mine) return mine.done ? null : { name: mine.name, props: mine.block.properties };
+      return ctx.team?.forced ? null : (team?.isOpenAt(x, y, z) ?? null);
+    };
+    // Doors whose hinge the finished walls would push to the other side: they go in before those walls.
+    const oddDoors = new Set<BuildJob>();
+    const doorsBefore = new Map<string, BuildJob[]>();
+    const wallAtEnd = (x: number, y: number, z: number): boolean => {
+      const bot = instance.bot;
+      const planned = this.scaffolds.plannedName(x, y, z);
+      if (planned !== undefined) return isFullCube(bot, planned, jobAt.get(keyOf(x, y, z))?.block.properties);
+      const now = bot?.blockAt(v3(x, y, z));
+      return Boolean(now) && isFullCube(bot, now!.name, now!.getProperties() as BuildJob["block"]["properties"]);
+    };
+    for (const job of board.all) {
+      const sides = doorSides(job.name, job.block.properties);
+      if (!sides) continue;
+      const walls = ([x, , z]: Offset) => [0, 1].filter((y) => wallAtEnd(job.wx + x, job.wy + y, job.wz + z)).length;
+      const spoiled = hingeSpoiledBy(job.block.properties?.hinge, { left: walls(sides.left), right: walls(sides.right) });
+      if (!spoiled) continue;
+      oddDoors.add(job);
+      const [x, , z] = sides[spoiled];
+      for (const y of [0, 1]) {
+        const k = keyOf(job.wx + x, job.wy + y, job.wz + z);
+        doorsBefore.set(k, [...(doorsBefore.get(k) ?? []), job]);
+      }
+    }
 
     let stickyJob: BuildJob | null = null;
     const missingNames = new Set<string>();
@@ -1530,22 +1573,36 @@ export class BuildService {
       return processed;
     };
 
+    /** The best of these blocks: from the lowest layer up, or the nearest one. */
+    const bestOf = (jobs: BuildJob[]): BuildJob | null => {
+      const bot = instance.bot;
+      if (!bot?.entity || !jobs.length) return null;
+      const p = bot.entity.position;
+      const printer = placeOrder === "printer";
+      const lowest = printer ? jobs.reduce((y, j) => Math.min(y, j.wy), Infinity) : 0;
+      let best: BuildJob | null = null;
+      let bestScore = Infinity;
+      for (const job of jobs) {
+        if (printer && job.wy !== lowest) continue;
+        const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
+        // a roof in the air grows from the block that holds it
+        const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
+        const score = supportPen + (printer ? job.ord * 10 : 0) + d * 2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = job;
+        }
+      }
+      return best;
+    };
+
     /** Choose the next target according to the placement mode. */
     const pickNext = (): BuildJob | null => {
-      const chosen = pickFrom(false);
-      if (chosen) return chosen;
-      // Only blocks that wait for a neighbour are left. Place them as they are when that neighbour
-      // cannot come: nothing else is placeable and its material could not be found.
-      if (!creative && acquireStalls === 0) return null;
-      if (board.openJobs().some((j) => hasItemFor(j.name) && !waitsForNeighbor(j))) return null;
-      return pickFrom(true);
-    };
-    const pickFrom = (evenWaiting: boolean): BuildJob | null => {
       const bot = instance.bot;
       if (!bot?.entity) return null;
       const now = Date.now();
       const p = bot.entity.position;
-      const ready = (job: BuildJob) => hasItemFor(job.name) && (evenWaiting || !waitsForNeighbor(job));
+      const ready = (job: BuildJob) => hasItemFor(job.name) && !waitsForNeighbor(job);
       // blocks in the air wait for the ones that touch something, even while those wait to be retried
       const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
       const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job));
@@ -1554,25 +1611,9 @@ export class BuildService {
 
       if (placeOrder === "printer") {
         // strict floor-first; look a few layers ahead when the floor is blocked
-        for (const y of board.openLayersFrom(4)) {
-          const inLayer = board.openInLayer(y).filter(accept);
-          if (!inLayer.length) continue;
-          let best: BuildJob | null = null;
-          let bestScore = Infinity;
-          for (const job of inLayer) {
-            const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
-            // a roof in the air grows from the block that holds it
-            const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
-            const score = supportPen + job.ord * 10 + d * 2;
-            if (score < bestScore) {
-              bestScore = score;
-              best = job;
-            }
-          }
-          if (best) {
-            stickyJob = best;
-            return best;
-          }
+        for (const y of board.openLayersFrom(LAYERS_AHEAD)) {
+          const best = bestOf(board.openInLayer(y).filter(accept));
+          if (best) return (stickyJob = best);
         }
         return null;
       }
@@ -1585,6 +1626,19 @@ export class BuildService {
         board.nearestOpen(p.x, p.y, p.z, accept);
       if (chosen) stickyJob = chosen;
       return chosen;
+    };
+
+    /** Nothing can be placed the normal way: what to do instead. */
+    const whatNow = () => {
+      const layers = placeOrder === "printer" ? new Set(board.openLayersFrom(LAYERS_AHEAD)) : null;
+      const has = new Map<string, boolean>();
+      const open = board.openJobs().map((job) => {
+        const hasItem = has.get(job.name) ?? hasItemFor(job.name);
+        has.set(job.name, hasItem);
+        return { job, hasItem, waits: hasItem && waitsForNeighbor(job), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
+      });
+      const first = !creative && acquireStalls === 0;
+      return nextMove(open, Date.now(), { first, again: first || (!creative && ctx.collectMissing && acquireStalls < 2 && acquirePasses < 8) });
     };
 
     /** Rolling verify of completed cells near the bot — repairs mid-build damage. */
@@ -1746,70 +1800,42 @@ export class BuildService {
         if (able.length && !able.some((j) => hasNeighbor(j) && !waitsForNeighbor(j))) return;
       }
 
-      const next = pickNext();
+      let next = pickNext();
 
       if (!next) {
-        // nothing placeable right now: deferred timers or missing items
-        const open = board.openJobs();
-        const now = Date.now();
-        const withItems = open.filter((j) => hasItemFor(j.name) && !waitsForNeighbor(j));
-        if (withItems.length) {
-          const soonest = Math.min(...withItems.map((j) => j.retryAt));
-          await sleep(Math.max(60, Math.min(500, soonest - now)));
+        const move = whatNow();
+        if (move.kind === "acquire") {
+          // survival: mid-build acquisition (ledger fetch → collect chain)
+          acquirePasses++;
+          const gained = await this.midBuildAcquire(ctx, missingNames, acquirePasses);
+          if (gained > 0) {
+            acquireStalls = 0;
+            noteProgress();
+          } else acquireStalls++;
+          continue;
+        }
+        if (move.kind === "giveUp") {
+          // nothing acquirable anymore
+          if (team) throw new OutOfMaterial("no material for what is left");
+          const open = board.openJobs();
+          if (ctx.allowPartial) {
+            for (const j of open) markDone(j, "failed");
+            this.log().warn("Partial build: material exhausted", `${open.length} block(s) skipped as failed`);
+            break;
+          }
+          const lacking = new Map<string, number>();
+          for (const j of open) for (const [n, c] of materialsOf(j.name, j.block.properties)) lacking.set(n, (lacking.get(n) ?? 0) + c);
+          const missing = [...lacking].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, c]) => `${n}×${c}`).join(", ");
+          throw new Error(`Materials exhausted: ${missing} (enable partial build or collect materials)`);
+        }
+        next = move.kind === "place" ? bestOf(move.from) : null;
+        if (!next) {
+          // some block was tried a moment ago and is not due again yet
+          const until = move.kind === "wait" ? move.until : 0;
+          await sleep(Math.max(60, Math.min(500, until - Date.now())));
           await watchdogTick();
           continue;
         }
-
-        if (creative) {
-          // conjure the most needed material and go on
-          const counts = new Map<string, number>();
-          for (const j of open) counts.set(j.name, (counts.get(j.name) ?? 0) + 1);
-          const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-          if (top) {
-            const sample = open.find((j) => j.name === top)!;
-            await this.conjureFor(sample, conjureFails, markDone, board);
-          }
-          await watchdogTick();
-          continue;
-        }
-
-        // survival: mid-build acquisition (ledger fetch → collect chain)
-        acquirePasses++;
-        const gained = await this.midBuildAcquire(ctx, missingNames, acquirePasses);
-        if (gained > 0) {
-          acquireStalls = 0;
-          noteProgress();
-          continue;
-        }
-        acquireStalls++;
-        if (acquireStalls < 2 && ctx.collectMissing && acquirePasses < 8) {
-          continue;
-        }
-
-        // nothing acquirable anymore
-        if (team) {
-          // last resort: also what waits for a neighbour that never comes
-          if (ctx.team?.forced && open.some((j) => hasItemFor(j.name))) continue;
-          throw new OutOfMaterial("no material for what is left");
-        }
-        if (ctx.allowPartial) {
-          let dropped = 0;
-          for (const j of open) {
-            if (!hasItemFor(j.name)) {
-              markDone(j, "failed");
-              dropped++;
-            }
-          }
-          this.log().warn("Partial build: material exhausted", `${dropped} block(s) skipped as failed`);
-          if (board.openCount === 0) break;
-          continue;
-        }
-        const missing = this.materialsFromNeedMap(needLedger)
-          .filter((m) => m.missing > 0)
-          .slice(0, 5)
-          .map((m) => `${m.name}×${m.missing}`)
-          .join(", ");
-        throw new Error(`Materials exhausted: ${missing || "unknown"} (enable partial build or collect materials)`);
       }
 
       // make sure we hold the item (fetch just-in-time from marked storage)

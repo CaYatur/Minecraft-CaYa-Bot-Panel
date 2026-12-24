@@ -1,0 +1,283 @@
+/**
+ * A small fake server with a bot, enough to run the real build service from the order to the last block.
+ * Placing follows the rules of the game for what the tests build: axis of logs, hinge of doors, halves, facings.
+ * Walking is a jump to the nearest place that fits. Import this before anything of the build module.
+ */
+import { EventEmitter } from "events";
+import Module from "module";
+import { Vec3 } from "vec3";
+
+type Props = Record<string, string | number | boolean>;
+export interface PlannedBlock {
+  dx: number;
+  dy: number;
+  dz: number;
+  name: string;
+  properties?: Props;
+}
+
+const plans = new Map<string, PlannedBlock[]>();
+const stand_ins: Record<string, unknown> = {
+  "../movement": { ensureMovement: (i: { bot: unknown }) => i.bot, resetSearchBudget() {}, setSearchBudget() {}, SEARCH_BUDGETS: [32, 96] },
+  "../movement/trail": { cutPathAtDrop() {} },
+  "../gather/smartGather": { runSmartCollectDrops: async () => {} },
+  "./library": {
+    loadParsedSchematic: async (id: string) => ({ meta: { id, name: id }, blocks: plans.get(id)!.map((b) => ({ ...b })), width: 1, height: 1, length: 1 }),
+    materialCounts: () => ({})
+  }
+};
+const loader = Module as unknown as { _load(request: string, parent: { filename?: string } | undefined, main: boolean): unknown };
+const load = loader._load;
+loader._load = function (request, parent, main) {
+  const inBuild = /[\\/]modules[\\/]build[\\/][^\\/]+$/.test(parent?.filename ?? "");
+  return inBuild && request in stand_ins ? stand_ins[request] : load.call(this, request, parent, main);
+};
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const DIR: Record<string, [number, number, number]> = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
+const OPPOSITE: Record<string, string> = { north: "south", south: "north", west: "east", east: "west" };
+
+export interface WorldOptions {
+  version?: string;
+  creative?: boolean;
+  /** what the bot carries */
+  items?: Record<string, number>;
+  /** answer time of the server in ms */
+  latency?: number;
+  /** the server refuses this placement; `look` = the bot looks where it clicks */
+  refuse?: (cell: Vec3, item: string, look: boolean) => boolean;
+}
+
+export function fakeWorld(options: WorldOptions = {}) {
+  /* eslint-disable @typescript-eslint/no-var-requires */
+  const registry = require("prismarine-registry")(options.version ?? "1.21.11");
+  const Block = require("prismarine-block")(registry);
+  /* eslint-enable @typescript-eslint/no-var-requires */
+  const states = new Map<string, number>();
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
+  const stateOf = (name: string, props: Props = {}): number => {
+    const type = registry.blocksByName[name];
+    return Block.fromProperties(type.id, { ...Block.fromStateId(type.defaultState, 0).getProperties(), ...props }, 0).stateId;
+  };
+  const ground = stateOf("stone");
+  const at = (x: number, y: number, z: number) => {
+    const b = Block.fromStateId(states.get(key(x, y, z)) ?? (y < 64 ? ground : 0), 0);
+    b.position = new Vec3(x, y, z);
+    return b;
+  };
+  const solid = (x: number, y: number, z: number) => at(x, y, z).boundingBox === "block";
+  const full = (b: { shapes: number[][] }) => b.shapes.length === 1 && b.shapes[0]!.join() === "0,0,0,1,1,1";
+  const stats = { placed: 0, refused: 0, dug: 0 };
+
+  const bag = new Map<string, number>(Object.entries(options.items ?? {}));
+  const item = (name: string) => ({ name, count: bag.get(name)!, type: registry.itemsByName[name].id, slot: 9 });
+  let held: string | null = null;
+  const controls: Record<string, boolean> = {};
+
+  class Bot extends EventEmitter {
+    registry = registry;
+    username = "Bot";
+    entity = { position: new Vec3(-2.5, 64, 0.5), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true, eyeHeight: 1.62 };
+    game = { gameMode: options.creative ? "creative" : "survival", dimension: "overworld", minY: -64, height: 384 };
+    players = {};
+    entities = {};
+    quickBarSlot = 0;
+    inventory = {
+      items: () => [...bag.keys()].filter((n) => bag.get(n)! > 0).map(item),
+      emptySlotCount: () => 36 - bag.size,
+      slots: [] as unknown[],
+      inventoryStart: 9,
+      inventoryEnd: 36,
+      hotbarStart: 36
+    };
+    get heldItem() {
+      return held && bag.get(held) ? item(held) : null;
+    }
+    creative = {
+      setInventorySlot: async (_slot: number, it: { name: string; count: number }) => {
+        bag.set(it.name, it.count);
+      }
+    };
+    pathfinder = {
+      goal: null as unknown,
+      movements: { exclusionAreasBreak: [] },
+      setGoal: (goal: { isEnd(p: Vec3): boolean } | null) => {
+        this.pathfinder.goal = goal;
+        if (goal) setTimeout(() => this.pathfinder.goal === goal && this.walk(goal), 5);
+      },
+      stop: () => {
+        this.pathfinder.goal = null;
+      }
+    };
+    /** straight to the nearest cell that is an end of the goal and can be walked to */
+    private walk(goal: { isEnd(p: Vec3): boolean }) {
+      const queue = [this.entity.position.floored()];
+      const seen = new Set(queue.map(String));
+      for (let i = 0; i < queue.length && i < 6000; i++) {
+        const c = queue[i]!;
+        if (goal.isEnd(c)) {
+          this.entity.position = c.offset(0.5, 0, 0.5);
+          return this.emit("goal_reached", goal);
+        }
+        for (const [dx, , dz] of Object.values(DIR)) {
+          for (const dy of [0, 1, -1, -2]) {
+            const n = c.offset(dx, dy, dz);
+            if (seen.has(String(n)) || solid(n.x, n.y, n.z) || solid(n.x, n.y + 1, n.z) || !solid(n.x, n.y - 1, n.z)) continue;
+            if ((dy === 1 && solid(c.x, c.y + 2, c.z)) || (dy < 0 && solid(n.x, c.y + 1, n.z))) continue;
+            seen.add(String(n));
+            queue.push(n);
+          }
+        }
+      }
+      return this.emit("path_update", { status: "noPath", path: [] });
+    }
+    blockAt(p: Vec3) {
+      const f = p.floored();
+      return at(f.x, f.y, f.z);
+    }
+    findBlocks() {
+      return [];
+    }
+    canDigBlock() {
+      return true;
+    }
+    async equip(it: { name: string }) {
+      held = it.name;
+    }
+    async look(yaw: number, pitch: number) {
+      Object.assign(this.entity, { yaw, pitch });
+    }
+    async lookAt(p: Vec3) {
+      const d = p.minus(this.entity.position.offset(0, 1.62, 0));
+      Object.assign(this.entity, { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)) });
+    }
+    setControlState(name: string, on: boolean) {
+      controls[name] = on;
+    }
+    clearControlStates() {
+      for (const k of Object.keys(controls)) delete controls[k];
+    }
+    stopDigging() {}
+    async dig(block: { position: Vec3 }) {
+      await sleep(10);
+      const { x, y, z } = block.position;
+      const old = at(x, y, z);
+      if (!options.creative && old.canHarvest(this.heldItem?.type ?? null)) {
+        for (const id of old.drops as Array<number | { drop: number }>) {
+          const name = registry.items[typeof id === "number" ? id : id.drop]?.name as string | undefined;
+          if (name) bag.set(name, (bag.get(name) ?? 0) + 1);
+        }
+      }
+      stats.dug++;
+      this.put(x, y, z, 0);
+    }
+    put(x: number, y: number, z: number, state: number) {
+      const old = at(x, y, z);
+      states.set(key(x, y, z), state);
+      this.emit("blockUpdate", old, at(x, y, z));
+      this.emit(`blockUpdate:${new Vec3(x, y, z)}`, old, at(x, y, z));
+    }
+    async activateBlock() {}
+    async placeBlock(ref: { position: Vec3 }, face: Vec3) {
+      await this.lookAt(ref.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5));
+      await this._genericPlace(ref, face, {});
+    }
+    // called without its bot
+    _genericPlace = async (ref: { position: Vec3 }, face: Vec3, o: { half?: string; delta?: Vec3; forceLook?: unknown }) => {
+      const name = held!;
+      const yaw = this.entity.yaw;
+      setTimeout(() => {
+        const cell = ref.position.plus(face);
+        const cursor = o.delta ?? new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5 + (face.y === 0 ? (o.half === "top" ? 0.25 : o.half === "bottom" ? -0.25 : 0) : 0), 0.5 + face.z * 0.5);
+        if (!bag.get(name) || solid(cell.x, cell.y, cell.z) || options.refuse?.(cell, name, o.forceLook !== "ignore")) {
+          stats.refused++;
+          return;
+        }
+        bag.set(name, bag.get(name)! - (options.creative ? 0 : 1));
+        stats.placed++;
+        for (const [dy, state] of stateFor(name, cell, face, cursor, yaw)) this.put(cell.x, cell.y + dy, cell.z, state);
+      }, options.latency ?? 5);
+    };
+  }
+
+  /** the state the game gives a block, with its height above the clicked cell (a door is two of them) */
+  function stateFor(name: string, cell: Vec3, face: Vec3, cursor: Vec3, yaw: number): Array<[number, number]> {
+    const front = ["north", "west", "south", "east"][((Math.round(yaw / (Math.PI / 2)) % 4) + 4) % 4]!;
+    const names = (registry.blocksByName[name].states as Array<{ name: string }>).map((s) => s.name);
+    const half = face.y === -1 || (face.y === 0 && cursor.y > 0.5) ? "top" : "bottom";
+    if (name.endsWith("_door")) {
+      const [fx, , fz] = DIR[front]!;
+      const side = (s: number) => [0, 1].map((y) => at(cell.x + s * fz, cell.y + y, cell.z - s * fx));
+      const [left, right] = [side(1), side(-1)];
+      const walls = [...right].filter(full).length - left.filter(full).length;
+      const door = (b: ReturnType<typeof at>) => b.name.endsWith("_door") && b.getProperties().half === "lower";
+      const [dl, dr] = [door(left[0]), door(right[0])];
+      // which half of the floor block was clicked, seen from the player
+      const clicked = (cursor.x - 0.5) * (0 - fz) + (cursor.z - 0.5) * fx > 0 ? "right" : "left";
+      const hinge = (dl && !dr) || walls > 0 ? "right" : (dr && !dl) || walls < 0 ? "left" : clicked;
+      return ["lower", "upper"].map((h, dy) => [dy, stateOf(name, { facing: front, hinge, half: h })]);
+    }
+    const props: Props = {};
+    if (names.includes("axis")) props.axis = face.x ? "x" : face.z ? "z" : "y";
+    if (name.endsWith("_slab")) props.type = half;
+    if (name.endsWith("_stairs")) Object.assign(props, { half, facing: front });
+    else if (names.includes("facing")) props.facing = OPPOSITE[front]!;
+    return [[0, stateOf(name, props)]];
+  }
+
+  const bot = new Bot();
+  const logs: string[] = [];
+  const line = (level: string) => (a: string, b?: string) => void logs.push(`${level} ${a}${b ? ` | ${b}` : ""}`);
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { TaskQueue } = require("../server/src/core/TaskQueue") as typeof import("../server/src/core/TaskQueue");
+  const instance = Object.assign(new EventEmitter(), {
+    bot,
+    status: "online",
+    tasks: new TaskQueue(),
+    config: { id: `bot${plans.size}`, serverId: "s", username: "Bot", movement: { scaffoldBlocks: ["dirt"], canDig: true, allowPlace: true }, inventory: { keepItems: [] } },
+    runtime: { dimension: "overworld" },
+    getLogger: () => ({ info: line("info"), warn: line("warn"), error: line("error"), success: line("ok"), debug: line("debug") }),
+    combat: { pauseCompanionPathing() {} },
+    gather: {
+      runCollectBlock: async (name: string) => {
+        throw new Error(`no ${name} here`);
+      },
+      runCollectDrops: async () => {}
+    },
+    craft: { canCraft: () => false, runCraftInline: async () => {} },
+    getKnownChests: () => []
+  });
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { BuildService } = require("../server/src/modules/build/index") as typeof import("../server/src/modules/build/index");
+  const service = new BuildService(instance as never);
+
+  return {
+    bot,
+    bag,
+    stats,
+    logs,
+    instance,
+    service,
+    set: (x: number, y: number, z: number, name: string, props?: Props) => void states.set(key(x, y, z), stateOf(name, props)),
+    get: (x: number, y: number, z: number) => at(x, y, z),
+    /** orders the build at 0,64,0; a second call with the same blocks is the same schematic */
+    order: (blocks: PlannedBlock[], more: Record<string, unknown> = {}) => {
+      const id = `plan${plans.size}`;
+      plans.set(id, blocks);
+      return service.enqueueBuild({ schematicId: id, origin: { mode: "coords", x: 0, y: 64, z: 0 }, ...more } as never);
+    },
+    /** waits for the end of all tasks (or `until`); false when it takes too long */
+    finish: async (ms = 30_000, until = () => !instance.tasks.currentSummary && !instance.tasks.queueSummaries.length) => {
+      for (const end = Date.now() + ms; !until(); await sleep(20)) if (Date.now() > end) return false;
+      return true;
+    },
+    /** blocks that are missing or not as planned */
+    wrong: (blocks: PlannedBlock[]) =>
+      blocks.flatMap((b) => {
+        const now = at(b.dx, 64 + b.dy, b.dz);
+        const props = now.getProperties() as Props;
+        const turned = Object.entries(b.properties ?? {}).filter(([k, v]) => String(props[k]) !== String(v));
+        return now.name !== b.name ? [`${b.dx},${b.dy},${b.dz} ${b.name} is ${now.name}`] : turned.length ? [`${b.dx},${b.dy},${b.dz} ${b.name} ${turned.map(([k, v]) => `${k} ${v} is ${props[k]}`).join()}`] : [];
+      })
+  };
+}

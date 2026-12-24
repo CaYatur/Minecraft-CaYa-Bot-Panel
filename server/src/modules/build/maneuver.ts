@@ -78,6 +78,17 @@ export function isUnbreakable(name: string): boolean {
   );
 }
 
+/** A whole cube: only such blocks count as wall for the hinge of a door. */
+export function isFullCube(bot: Bot | null | undefined, name: string, props?: Record<string, string | number | boolean>): boolean {
+  const n = name.replace(/^minecraft:/, "");
+  if (n.endsWith("_slab")) return props?.type === "double";
+  const data = (bot?.registry as unknown as { blockCollisionShapes?: { blocks: Record<string, number | number[]>; shapes: Record<string, number[][]> } } | undefined)
+    ?.blockCollisionShapes;
+  const ids = data?.blocks[n];
+  if (!data || ids === undefined) return false;
+  return [ids].flat().every((id) => data.shapes[id]?.length === 1 && data.shapes[id]![0]!.join() === "0,0,0,1,1,1");
+}
+
 /** Blocks that fall without support below (need a solid block or scaffold under them). */
 export function isGravityBlock(name: string): boolean {
   const n = name.replace(/^minecraft:/, "");

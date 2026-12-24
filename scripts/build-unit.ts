@@ -2,6 +2,7 @@
  * Pure build decisions. No Minecraft server and no compiled dist.
  * These are the current skip, facing, scaffold, and schematic rules.
  */
+import { fakeWorld, type PlannedBlock } from "./build-world";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { findStand, isShutIn, towerSpots } from "../server/src/modules/build/tower";
 import * as path from "path";
@@ -16,7 +17,8 @@ import {
   namesMatch,
   oppositeFacing
 } from "../server/src/modules/build/maneuver";
-import { attachOffset, cardinalOfYaw, hingeCursor, hingeNeighbors, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
+import { attachOffset, cardinalOfYaw, doorSides, goesAfterDoor, hingeBeside, hingeCursor, hingeNeighbors, hingeSpoiledBy, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
+import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
@@ -171,6 +173,71 @@ async function placing() {
   assert("top stairs beside a wall click the wall", (await stairs(wall.instance, 1, 2, "top")) === "placed" && wall.log[0]!.against === "bricks", JSON.stringify(wall.log));
 }
 
+/** Which block comes next when none can be placed the normal way. */
+function moves() {
+  const block = (job: string, over: Partial<OpenBlock<string>> = {}): OpenBlock<string> => ({ job, hasItem: true, waits: false, touches: true, inWork: true, retryAt: 0, ...over });
+  const say = (open: Array<OpenBlock<string>>, first: boolean, again = first) => {
+    const m = nextMove(open, 100, { first, again });
+    return m.kind === "place" ? `place ${m.from.join("+")}` : m.kind === "wait" ? `wait ${m.until}` : m.kind;
+  };
+  const lamp = block("lamp", { waits: true });
+  const stone = block("stone", { hasItem: false });
+  const roof = block("roof", { inWork: false });
+  assert("a block tried a moment ago is waited for", say([block("a", { retryAt: 300 }), block("b", { retryAt: 200 })], true) === "wait 200");
+  assert("two blocks that wait for each other go in anyway", say([lamp, block("lamp2", { waits: true })], true) === "place lamp+lamp2");
+  assert("material is looked for before the layers above", say([stone, roof], true) === "acquire");
+  assert("without any the layers above go on", say([stone, roof], false) === "place roof");
+  assert("what waits for a neighbour comes after them", say([stone, roof, lamp], false) === "place roof" && say([stone, lamp], true) === "acquire" && say([stone, lamp], false) === "place lamp");
+  assert("material is looked for once more at the end", say([stone], false, true) === "acquire" && say([stone], false) === "giveUp");
+  assert("a block in the air waits for one that touches something", say([block("air", { touches: false }), block("wall", { retryAt: 150 })], false) === "wait 150" && say([block("air", { touches: false })], false) === "place air");
+  // whatever is left: with all items there it never looks for material and never gives up
+  const all = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((n) => block(String(n), { waits: Boolean(n & 1), touches: Boolean(n & 2), inWork: Boolean(n & 4), retryAt: n & 8 ? 500 : 0 }));
+  assert("with all items there is always a block or a time", all.every((a) => all.every((b) => /^(place|wait)/.test(say([a, b], true)))));
+}
+
+function hinges() {
+  const beside = (l: number, r: number, dl = false, dr = false) => hingeBeside({ walls: { left: l, right: r }, doors: { left: dl, right: dr } });
+  assert("the hinge goes to the wall", beside(2, 0) === "left" && beside(0, 1) === "right" && beside(2, 2) === null && beside(0, 0) === null);
+  assert("and away from another door", beside(0, 0, true) === "right" && beside(2, 0, true) === "right" && beside(0, 0, false, true) === "left" && beside(0, 0, true, true) === null);
+  assert("a door with its hinge on the open side goes in before the wall", hingeSpoiledBy("left", { left: 0, right: 2 }) === "right" && hingeSpoiledBy("right", { left: 1, right: 0 }) === "left" && hingeSpoiledBy("left", { left: 2, right: 2 }) === null);
+  const waits = (facing: string, l: string, r: string) => {
+    const door = (hinge: string) => ({ name: "oak_door", props: { facing, hinge, half: "lower" } });
+    const { left, right } = doorSides("oak_door", door(l).props)!;
+    return `${goesAfterDoor("oak_door", door(l).props, right, door(r))} ${goesAfterDoor("oak_door", door(r).props, left, door(l))}`;
+  };
+  const every = (l: string, r: string, want: string) => ["north", "south", "west", "east"].every((f) => waits(f, l, r) === want);
+  assert("the doors of a double door do not wait for each other", every("left", "right", "false false") && every("right", "left", "false false"));
+  assert("of two doors with the hinge on the same side one goes first", every("left", "left", "true false") && every("right", "right", "false true"));
+}
+
+/** Whole builds by the real build service in a small fake world. */
+async function wholeBuilds() {
+  const door = (dx: number, dz: number, hinge: string, facing = "south") => (["lower", "upper"] as const).map((half, dy) => ({ dx, dy, dz, name: "oak_door", properties: { facing, hinge, half } }));
+  const wall = (cells: Array<[number, number, number]>, name = "oak_planks"): PlannedBlock[] => cells.map(([dx, dy, dz]) => ({ dx, dy, dz, name }));
+  // looking south the left side is east (+x)
+  const pair = (z: number, east: string, west: string) => [...door(2, z, east), ...door(1, z, west), ...wall([[0, 0, z], [0, 1, z], [3, 0, z], [3, 1, z], [0, 2, z], [1, 2, z], [2, 2, z], [3, 2, z]])];
+  const doors: PlannedBlock[] = [...pair(0, "left", "right"), ...pair(4, "left", "left"), ...pair(8, "right", "right")];
+
+  const run = async (blocks: PlannedBlock[], options: Parameters<typeof fakeWorld>[0], more = {}) => {
+    const w = fakeWorld(options);
+    w.order(blocks, more);
+    const ended = await w.finish();
+    const r = w.service.getRuntime();
+    return { w, r, ended, wrong: w.wrong(blocks), text: `${ended ? r.phase : "still running"}: ${r.label} / ${w.wrong(blocks).join("; ")}` };
+  };
+
+  await Promise.all([
+    run(doors, { items: { oak_door: 6, oak_planks: 24, dirt: 8 } }).then((t) => assert("double doors go in with their hinges as planned", t.r.phase === "done" && !t.wrong.length, t.text)),
+    run(doors, { creative: true }).then((t) => assert("in creative too", t.r.phase === "done" && !t.wrong.length, t.text)),
+    // stone for the walls is nowhere to be found: the roof with its material still goes up, then the reason is named
+    run(
+      [...wall([[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0]], "stone_bricks"), ...wall([[1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0], [2, 3, 0], [2, 4, 0], [1, 4, 0]])],
+      { items: { oak_planks: 7, dirt: 16 } },
+      { collectMissing: false, allowPartial: true }
+    ).then((t) => assert("a missing material does not hold up the rest", t.w.stats.placed >= 7 && t.wrong.length === 4 && /4 failed/.test(t.r.label), t.text))
+  ]);
+}
+
 async function main() {
   console.log("— build rules —\n");
 
@@ -276,7 +343,10 @@ async function main() {
 
   towers();
   doors();
+  moves();
+  hinges();
   await placing();
+  await wholeBuilds();
 
   console.log(failures ? `\nFAILED ${failures}` : "\nbuild rules passed");
   process.exit(failures ? 1 : 0);

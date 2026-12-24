@@ -199,6 +199,52 @@ export class JobBoard {
   }
 }
 
+/** How an open block stands at a moment when none can be placed the normal way. */
+export interface OpenBlock<T> {
+  job: T;
+  hasItem: boolean;
+  /** the neighbour it has to be clicked against is still to come */
+  waits: boolean;
+  /** there is a block beside it at all, else it hangs in the air */
+  touches: boolean;
+  /** it is in one of the layers being worked on */
+  inWork: boolean;
+  retryAt: number;
+}
+
+export type Move<T> =
+  | { kind: "place"; from: T[] }
+  | { kind: "wait"; until: number }
+  | { kind: "acquire" }
+  | { kind: "giveUp" };
+
+/**
+ * What to do when no block can be placed the normal way: try one of these, wait until then, look for material, or
+ * give up because nothing left has any. Material comes before the layers above, those before the blocks that wait
+ * for a neighbour: when only such blocks are left it is not coming any more, and they go in as well as they can.
+ */
+export function nextMove<T>(open: ReadonlyArray<OpenBlock<T>>, now: number, search: { /** not tried in vain yet */ first: boolean; again: boolean }): Move<T> {
+  const able = open.filter((b) => b.hasItem);
+  const lacking = able.length < open.length;
+  // blocks in the air wait for the ones that touch something, even while those wait to be retried
+  const touching = able.some((b) => b.touches && !b.waits);
+  const oneOf = (accept: (b: OpenBlock<T>) => boolean): Move<T> | null => {
+    const group = able.filter(accept);
+    if (!group.length) return null;
+    const due = group.filter((b) => b.retryAt <= now);
+    return due.length ? { kind: "place", from: due.map((b) => b.job) } : { kind: "wait", until: group.reduce((t, b) => Math.min(t, b.retryAt), Infinity) };
+  };
+  const ready = (b: OpenBlock<T>) => !b.waits && (b.touches || !touching);
+  return (
+    oneOf((b) => b.inWork && ready(b)) ??
+    (lacking && search.first ? { kind: "acquire" } : null) ??
+    oneOf(ready) ??
+    oneOf((b) => b.inWork) ??
+    oneOf(() => true) ??
+    (lacking && search.again ? { kind: "acquire" } : { kind: "giveUp" })
+  );
+}
+
 /**
  * Layer-by-layer serpentine ordering (3D printer path): z rows bottom-up,
  * alternating x direction per row. Returns jobs with `ord` assigned.

@@ -163,12 +163,54 @@ export function lookFor(rawName: string, props?: BlockProps, clicked?: Offset): 
 
 const TURN_LEFT: Record<string, string> = { north: "west", west: "south", south: "east", east: "north" };
 
+/** The cells left and right of a door as seen by someone looking through it; null for everything else. */
+export function doorSides(name: string, props?: BlockProps): { left: Offset; right: Offset } | null {
+  const facing = FACING[String(props?.facing ?? "")];
+  if (!name.endsWith("_door") || !facing || props?.half === "upper") return null;
+  const [x, , z] = facing;
+  return { left: [z, 0, 0 - x], right: [0 - z, 0, x] };
+}
+
 /** The four cells beside a door; empty for everything else. */
 export function hingeNeighbors(name: string, props?: BlockProps): Offset[] {
-  const facing = FACING[String(props?.facing ?? "")];
-  if (!name.endsWith("_door") || !facing || props?.half === "upper") return [];
-  const [x, , z] = facing;
-  return [0, 1].flatMap((y): Offset[] => [[z, y, x], [0 - z, y, 0 - x]]);
+  const sides = doorSides(name, props);
+  return sides ? [0, 1].flatMap((y): Offset[] => [sides.left, sides.right].map(([x, , z]) => [x, y, z])) : [];
+}
+
+/** What stands beside a door: full blocks (0 to 2, one per half) and other doors. */
+export interface BesideDoor {
+  walls: { left: number; right: number };
+  doors: { left: boolean; right: boolean };
+}
+
+/** The hinge the game gives a door put down there: on the side with more wall, away from another door, else (null) where it was clicked. */
+export function hingeBeside({ walls, doors }: BesideDoor): "left" | "right" | null {
+  if ((doors.left && !doors.right) || walls.right > walls.left) return "right";
+  if ((doors.right && !doors.left) || walls.left > walls.right) return "left";
+  return null;
+}
+
+/** The side whose finished walls would push the hinge of this door to the wrong side: it has to go in before them. */
+export function hingeSpoiledBy(hinge: unknown, walls: BesideDoor["walls"]): "left" | "right" | null {
+  if (hinge === "left" && walls.right > walls.left) return "right";
+  if (hinge === "right" && walls.left > walls.right) return "left";
+  return null;
+}
+
+/** The hinge comes out right with another door standing at `beside`; null when that cell is not beside this door. */
+function hingeFitsDoor(name: string, props: BlockProps | undefined, beside: Offset): boolean | null {
+  const sides = doorSides(name, props);
+  const is = (o: Offset) => o[0] === beside[0] && o[2] === beside[2];
+  if (!sides || props?.hinge === undefined) return null;
+  return is(sides.left) ? props.hinge === "right" : is(sides.right) ? props.hinge === "left" : null;
+}
+
+/**
+ * Two doors side by side, `beside` = where the other one is: the second one gets its hinge from the first.
+ * True when this one has to be the second. Never true for both of them.
+ */
+export function goesAfterDoor(name: string, props: BlockProps | undefined, beside: Offset, other: { name: string; props?: BlockProps }): boolean {
+  return hingeFitsDoor(name, props, beside) === true && hingeFitsDoor(other.name, other.props, flip(beside)) === false;
 }
 
 /** Where on the face to click so a door gets its hinge on the wanted side. */
