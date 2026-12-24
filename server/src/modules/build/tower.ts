@@ -3,7 +3,7 @@ import type { TaskToken } from "../../core/TaskQueue";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { isLiquid, isReplaceableBlock } from "./maneuver";
 import type { ScaffoldTracker } from "./scaffold";
-import { countScaffoldItems } from "./tools";
+import { allowedBag, countScaffoldItems } from "./tools";
 import { v3 } from "./vec3util";
 
 /**
@@ -322,7 +322,7 @@ export async function towerToward(
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const need = spot.footY - spot.groundY;
     if (isCreativeMode(bot)) await creativeEnsureItem(bot, cfg.scaffoldBlocks[0] ?? "dirt", 1);
-    if (need > 0 && !isCreativeMode(bot) && countScaffoldItems(bot, cfg.scaffoldBlocks, keep) < need) {
+    if (need > 0 && !isCreativeMode(bot) && countScaffoldItems(allowedBag(bot, instance.config.inventory?.bannedItems), cfg.scaffoldBlocks, keep) < need) {
       short = true;
       continue;
     }

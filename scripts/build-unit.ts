@@ -48,7 +48,7 @@ import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
-import { countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
+import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
@@ -402,6 +402,7 @@ async function temporaryBlocks() {
   const order = ["dirt", "cobblestone"];
   assert("the build's own material is the last choice to climb with", pickScaffoldItem(bag({ dirt: 10, cobblestone: 20 }), order, (n) => (n === "dirt" ? 10 : 0)) === "cobblestone");
   assert("without a choice it is used all the same", pickScaffoldItem(bag({ cobblestone: 20 }), order, () => 64) === "cobblestone" && pickScaffoldItem(bag({ glass: 5 }), order) === null);
+  assert("nor with what the user has banned", pickScaffoldItem(allowedBag(bag({ dirt: 10, cobblestone: 20 }), ["dirt"]), order) === "cobblestone" && countScaffoldItems(allowedBag(bag({ dirt: 10 }), ["dirt"]), order) === 0);
   assert("the bot does not climb with the block it wants to place up there", countScaffoldItems(bag({ cobblestone: 3 }), order, ["cobblestone"]) === 2 && countScaffoldItems(bag({ cobblestone: 3, glass: 2 }), order, ["glass"]) === 3);
   const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${w.service.getRuntime().error} / ${JSON.stringify([...w.bag])}`;
   const hut = (name: string): PlannedBlock[] => [0, 1, 2, 3, 4].flatMap((dy) => [0, 1, 2, 3, 4].flatMap((dx) => [0, 1, 2, 3, 4].filter((dz) => dy === 4 || dx % 4 === 0 || dz % 4 === 0).map((dz) => ({ dx, dy, dz, name }))));

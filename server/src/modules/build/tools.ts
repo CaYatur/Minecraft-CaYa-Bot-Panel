@@ -17,8 +17,13 @@ export function isScaffoldFamily(name: string): boolean {
   );
 }
 
+type Bag = { inventory: { items(): Array<{ name: string; count: number }> } };
+
+/** The bag of the bot without the items the user has banned. */
+export const allowedBag = (bot: Bag, banned: readonly string[] = []): Bag => ({ inventory: { items: () => bot.inventory.items().filter((i) => !banned.includes(i.name)) } });
+
 /** A block to climb or bridge with. What the build itself still needs (`needs` = how much of it) comes last. */
-export function pickScaffoldItem(bot: Pick<Bot, "inventory">, preferred: string[], needs: (item: string) => number = () => 0): string | null {
+export function pickScaffoldItem(bot: Bag, preferred: string[], needs: (item: string) => number = () => 0): string | null {
   const count = new Map<string, number>();
   for (const i of bot.inventory.items()) count.set(i.name, (count.get(i.name) ?? 0) + i.count);
   const names = [...preferred, ...[...count.keys()].filter(isScaffoldFamily)].filter((n) => count.has(n));
@@ -32,27 +37,18 @@ export function comesBack(bot: Pick<Bot, "inventory" | "registry">, name: string
 }
 
 /** How many blocks there are to climb and bridge with; one of those the bot is about to place (`keep`) does not count. */
-export function countScaffoldItems(bot: Pick<Bot, "inventory">, preferred: string[], keep: readonly string[] = []): number {
+export function countScaffoldItems(bot: Bag, preferred: string[], keep: readonly string[] = []): number {
   const fit = bot.inventory.items().filter((i) => preferred.includes(i.name) || isScaffoldFamily(i.name));
   return fit.reduce((sum, i) => sum + i.count, 0) - (fit.some((i) => keep.includes(i.name)) ? 1 : 0);
 }
 
-/**
- * Equip the right tool before digging: mineflayer-tool when available,
- * otherwise a pickaxe/shovel/axe score fallback.
- */
+/** Equip the right tool before digging, as core/toolChoice.ts picks it; the scores below are for a bot without it. */
 export async function equipBestToolForBlock(bot: Bot, block: { name: string }): Promise<void> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const toolPlugin = require("mineflayer-tool").plugin as (bot: Bot) => void;
-    const anyBot = bot as unknown as { tool?: { equipForBlock(b: unknown): Promise<void> } };
-    if (!anyBot.tool) bot.loadPlugin(toolPlugin);
-    if (anyBot.tool) {
-      await anyBot.tool.equipForBlock(block);
-      return;
-    }
-  } catch {
-    /* plugin missing/failed → fallback */
+  const { tool } = bot as unknown as { tool?: { equipForBlock(b: unknown): Promise<void> } };
+  if (tool) {
+    // it leaves out what the user has banned: when it finds nothing, nothing else is tried
+    await tool.equipForBlock(block).catch(() => {});
+    return;
   }
 
   const n = block.name.replace(/^minecraft:/, "");

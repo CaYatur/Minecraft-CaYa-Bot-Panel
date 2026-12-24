@@ -23,7 +23,7 @@ import { attachOffset, clickOffsets, doorSides, hingeBeside, lookFor, needsNeigh
 import { clickAndHear, clickPause, landed, nextTick, noteStop, noteTakenBack, standStill, turnTo, type Answer } from "./click";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
-import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
+import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
 import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
 import { v3 } from "./vec3util";
@@ -1019,7 +1019,7 @@ async function placeUnderFeet(bot: Bot, cell: Vec3, item: HeldItem, token: TaskT
 async function placeTemporary(instance: BotInstance, cell: Vec3, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
   const bot = instance.bot!;
   if (isCreativeMode(bot)) await creativeEnsureItem(bot, instance.config.movement.scaffoldBlocks[0] ?? "dirt", 1);
-  const name = pickScaffoldItem(bot, instance.config.movement.scaffoldBlocks, scaffolds.needs);
+  const name = pickScaffoldItem(allowedBag(bot, instance.config.inventory?.bannedItems), instance.config.movement.scaffoldBlocks, scaffolds.needs);
   const item = bot.inventory.items().find((i) => i.name === name);
   if (!item) {
     scaffolds.lacked++;
@@ -1605,7 +1605,7 @@ export async function climbWithScaffold(
   let misses = 0;
   while (!token.cancelled && bot.entity.position.y < targetFootY - 0.5 && guard < 24) {
     guard++;
-    const scaffoldName = pickScaffoldItem(bot, preferred, scaffolds.needs);
+    const scaffoldName = pickScaffoldItem(allowedBag(bot, instance.config.inventory?.bannedItems), preferred, scaffolds.needs);
     if (!scaffoldName) {
       scaffolds.lacked++;
       break;
