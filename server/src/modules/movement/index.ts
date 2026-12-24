@@ -1682,7 +1682,8 @@ export function runParkourGoto(
   report: ProgressFn,
   opts?: ParkourGotoOpts
 ): Promise<void> {
-  const bot = requireBot(instance);
+  // the same help on ladders, in water and at jumps as after any other walk
+  const bot = ensureMovement(instance, { mode: "parkour" });
   const route = async (goal: goals.Goal) => {
     guardGoalAgainstLadderEnd(requireBot(instance), goal);
     const there = await travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: 1, label })));
