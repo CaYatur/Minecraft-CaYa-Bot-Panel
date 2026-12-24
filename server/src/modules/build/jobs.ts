@@ -30,6 +30,8 @@ export interface BuildJob {
   begun?: boolean;
   /** out of reach the last time, and nothing in the bag to climb or bridge with */
   noTemp?: boolean;
+  /** the server does not let the bot build there */
+  denied?: boolean;
   /** it failed, and has had its second try at the end */
   again?: boolean;
   /** re-opened by a repair sweep at least once */

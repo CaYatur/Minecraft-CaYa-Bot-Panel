@@ -69,6 +69,22 @@ const lastClick = new WeakMap<Bot, number>();
 /** Nobody clicks faster than this. */
 const CLICK_GAP_MS = 100;
 
+/**
+ * Cells in which the server took back what the bot did, although it did it right, since it last let something
+ * stand. Many of them in a row: the bot is not allowed to build there.
+ */
+const takenBack = new WeakMap<Bot, Set<string>>();
+const NONE: ReadonlySet<string> = new Set();
+type At = { x: number; y: number; z: number };
+export const cellsTakenBack = (bot: Bot): ReadonlySet<string> => takenBack.get(bot) ?? NONE;
+export function noteTakenBack(bot: Bot, { x, y, z }: At): void {
+  let cells = takenBack.get(bot);
+  if (!cells) takenBack.set(bot, (cells = new Set()));
+  cells.add(`${x},${y},${z}`);
+}
+/** A new build, or a click that went through. */
+export const forgetTakenBack = (bot: Bot): boolean => takenBack.delete(bot);
+
 /** Waits until the next click is due. While walking or jumping that comes before the aiming. */
 export async function clickPause(bot: Bot): Promise<void> {
   const left = CLICK_GAP_MS - (Date.now() - (lastClick.get(bot) ?? 0));
@@ -113,6 +129,7 @@ export async function clickAndHear(
         const took = Date.now() - clickedAt;
         answerTime.set(bot, usual === undefined ? took : usual * 0.8 + took * 0.2);
       }
+      if (answer === "changed") forgetTakenBack(bot);
       resolve(answer);
     };
     // the server sends the clicked block first, then the cell beside it; what comes earlier is about something else

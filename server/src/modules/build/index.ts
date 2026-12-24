@@ -8,7 +8,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isFullCube, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { standStill } from "./click";
+import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
 import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { comesBack } from "./tools";
@@ -460,6 +460,12 @@ export class BuildService {
 
   private temporaryNames(): string {
     return this.instance.config.movement.scaffoldBlocks.join(", ") || "dirt";
+  }
+
+  /** What keeps the bot from building where the server takes everything back. */
+  private whyDenied(): string {
+    const mode = String(this.instance.bot?.game?.gameMode ?? "");
+    return /^(adventure|spectator)$/.test(mode) ? `the bot is in ${mode} mode` : "a protected area, or the bot lacks the permission";
   }
 
   private lastMaterialsAt = 0;
@@ -1020,6 +1026,16 @@ export class BuildService {
         this.session.opts.placeOrder === opts.placeOrder;
       const origin = sameSession ? this.session!.origin : this.resolveOrigin(opts.origin);
       this.runtime.origin = origin;
+      // above and below the world nothing can stand
+      const { minY = 0, height = 256 } = (this.instance.bot?.game ?? {}) as { minY?: number; height?: number };
+      const inWorld = blocks.filter((b) => origin.y + b.dy >= minY && origin.y + b.dy < minY + height);
+      const outside = blocks.length - inWorld.length;
+      if (outside) {
+        const world = `the world goes from y ${minY} to ${minY + height - 1}`;
+        if (!inWorld.length) throw new Error(`Nothing to build: ${world}`);
+        this.log().warn(`${outside} block(s) left out`, world);
+      }
+
       const session: BuildSession = {
         startedAt: Date.now(),
         begun: false,
@@ -1038,7 +1054,7 @@ export class BuildService {
       const creative = isCreativeMode(this.instance.bot);
       this.runtime.creative = creative;
 
-      const jobs: BuildJob[] = blocks.map((block, i) => ({
+      const jobs: BuildJob[] = inWorld.map((block, i) => ({
         block,
         name: block.name,
         wx: origin.x + block.dx,
@@ -1116,6 +1132,7 @@ export class BuildService {
         }
       }
       session.begun = true;
+      if (this.instance.bot) forgetTakenBack(this.instance.bot);
 
       const rotLabel =
         transform.rotateY || transform.mirrorX || transform.mirrorZ
@@ -1230,7 +1247,7 @@ export class BuildService {
         this.runtime.repaired ? `, ${this.runtime.repaired} repaired` : ""
       }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}, scaffold ${cleanupRes.cleared}${
         cleanupRes.left ? ` (+${cleanupRes.left} left)` : ""
-      }${leftOut ? `, ${leftOut} not in this version` : ""}`;
+      }${leftOut ? `, ${leftOut} not in this version` : ""}${outside ? `, ${outside} outside the world` : ""}`;
       this.runtime.materials = this.materialsFromNeedMap(ctx.needLedger);
       this.emit(true);
       this.setActivity(null, null);
@@ -1244,7 +1261,11 @@ export class BuildService {
         report({ done: jobs.length, total: jobs.length, label });
       } else {
         const noTemp = jobs.filter((j) => j.status === "failed" && j.noTemp).length;
-        const why = lacking + (noTemp ? ` — ${noTemp} of them out of reach without temporary blocks (${this.temporaryNames()})` : "");
+        const denied = jobs.filter((j) => j.status === "failed" && j.denied).length;
+        const why =
+          lacking +
+          (denied ? ` — ${denied} of them taken back by the server (${this.whyDenied()})` : "") +
+          (noTemp ? ` — ${noTemp} of them out of reach without temporary blocks (${this.temporaryNames()})` : "");
         this.setPhase("failed", label, `${failed} block(s) could not be placed${why}`);
         this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label + why);
         report({ done: jobs.length, total: jobs.length, label });
@@ -1676,6 +1697,24 @@ export class BuildService {
     };
     let pendingFixSweep = false;
 
+    /** The server took back one block after the other, or all there is to begin with: trying each of them five times does not help. */
+    const notAllowed = () => {
+      const back = instance.bot && cellsTakenBack(instance.bot);
+      if (!back?.size) return false;
+      if (back.size >= 10) return true;
+      // one or two may have somebody standing in the way
+      const tries = back.size < 3 ? 4 : 1;
+      return (
+        !team &&
+        !this.runtime.placed &&
+        board.openJobs().every((j) => (j.attempts >= tries && back.has(keyOf(j.wx, j.wy, j.wz))) || !hasNeighbor(j) || !hasItemFor(j) || waitsForNeighbor(j))
+      );
+    };
+
+    /** The block itself was taken back, or one beside it that should have held it. */
+    const takenBackAt = ({ wx, wy, wz }: BuildJob) =>
+      [[0, 0, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].some(([x, y, z]) => cellsTakenBack(instance.bot!).has(keyOf(wx + x!, wy + y!, wz + z!)));
+
     const processPlacement = (job: BuildJob, res: "placed" | "skipped" | "failed" | "outofreach" | "noitem") => {
       if (res === "placed" || res === "skipped") {
         markDone(job, res);
@@ -1692,6 +1731,12 @@ export class BuildService {
       if (res === "outofreach") return; // walking handles it
       if (team && this.botInTheWay(job, team)) {
         job.retryAt = Date.now() + 900; // they move on
+        return;
+      }
+      if (notAllowed() && takenBackAt(job)) {
+        if (!team && this.runtime.placed === 0) throw new Error(`The server does not let the bot build here: ${this.whyDenied()}`);
+        job.denied = true;
+        markDone(job, "failed");
         return;
       }
       job.attempts++;
@@ -1960,7 +2005,7 @@ export class BuildService {
 
     /** What failed gets one more try once the rest stands: there may be something beside it now, or the way is free. */
     const secondTry = (): boolean => {
-      const jobs = team ? [] : board.all.filter((j) => j.status === "failed" && !j.again && hasItemFor(j) && hasNeighbor(j) && (conjureFails.get(j.name) ?? 0) < 3);
+      const jobs = team ? [] : board.all.filter((j) => j.status === "failed" && !j.again && !j.denied && hasItemFor(j) && hasNeighbor(j) && (conjureFails.get(j.name) ?? 0) < 3);
       for (const job of jobs) {
         board.reopen(job);
         Object.assign(job, { again: true, reopened: false, attempts: 3, unreachable: 4 });
@@ -2065,7 +2110,7 @@ export class BuildService {
 
       const lacked = this.scaffolds.lacked;
       const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
-        retries: 3,
+        retries: notAllowed() ? 1 : 3,
         skipPath: false,
         props: next.block.properties,
         onFixedWrongBlock,

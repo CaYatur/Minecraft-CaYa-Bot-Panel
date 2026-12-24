@@ -20,7 +20,7 @@ import {
 } from "./maneuver";
 import { bestClick, blindClick, CLICKABLE, clickBy, eyesAt, shapesOf, waysOn, waysTo, type Click, type ClickRules, type Way } from "./aim";
 import { attachOffset, clickOffsets, doorSides, hingeBeside, lookFor, needsNeighbor, preferredOffsets, turnedProps, wantedHalf, type BesideDoor, type BlockProps, type Look, type Offset } from "./attach";
-import { clickAndHear, clickPause, landed, nextTick, noteStop, standStill, turnTo, type Answer } from "./click";
+import { clickAndHear, clickPause, landed, nextTick, noteStop, noteTakenBack, standStill, turnTo, type Answer } from "./click";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
@@ -521,7 +521,7 @@ async function placeBlockAtOnce(
     if (walking && click && answer !== "silent") learn(trustIn(instance, "walk"), answer === "changed");
     if (answer === "changed") return await finishPlaced(instance, want, click!, token, scaffolds, walking);
     if (answer !== "refused" || !click) return "outofreach";
-    noteRefused(bot, want, click);
+    noteRefused(bot, want, click, !walking);
     if (click.kept) learn(trustIn(instance, "look"), false);
     return click.kept ? "outofreach" : "failed";
   } catch (e) {
@@ -662,10 +662,11 @@ function learn(t: Trust, taken: boolean) {
 /** Refused clicks: the same side from the same place is not tried again for a while. */
 const refusedClicks = new WeakMap<Bot, Map<string, number>>();
 const clickKey = (target: Cell, way: Way, feet: Cell) => `${cellKey(target)} ${way.at} ${Math.floor(feet.x)},${Math.floor(feet.z)}`;
-function noteRefused(bot: Bot, want: Want, click: Click) {
+function noteRefused(bot: Bot, want: Want, click: Click, honest: boolean) {
   let all = refusedClicks.get(bot);
   if (!all || all.size > 500) refusedClicks.set(bot, (all = new Map()));
   all.set(clickKey(want.target, click.way, bot.entity.position), Date.now() + 20_000);
+  if (honest && !click.kept) noteTakenBack(bot, want.target);
 }
 
 /** The body of a bot with its feet there reaches into the cell. */
@@ -940,7 +941,7 @@ async function placeCarefully(
     if (plan.how === "blind") learn(trustIn(instance, "blind"), answer === "changed");
     if (click.kept && answer !== "silent") learn(trustIn(instance, "look"), answer === "changed");
     if (answer === "changed") return finishPlaced(instance, want, click, token, scaffolds, false);
-    if (answer === "refused") noteRefused(bot, want, click);
+    if (answer === "refused") noteRefused(bot, want, click, plan.how !== "blind");
     // refused because of the look: at once the honest way
     if (answer !== "refused" || !click.kept) return "failed";
   }
@@ -955,7 +956,7 @@ async function useBlock(instance: BotInstance, want: Want, item: HeldItem | null
   if (!how) return false;
   const { answer, click } = await press(instance, want, item, {}, how, token);
   if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
-  if (answer === "refused" && click) noteRefused(bot, want, click);
+  if (answer === "refused" && click) noteRefused(bot, want, click, how !== "blind");
   return answer === "changed";
 }
 
@@ -1035,7 +1036,7 @@ async function placeTemporary(instance: BotInstance, cell: Vec3, token: TaskToke
       scaffolds.record(cell.x, cell.y, cell.z, bot.blockAt(cell)?.name ?? item.name);
       return true;
     }
-    if (answer === "refused" && click) noteRefused(bot, want, click);
+    if (answer === "refused" && click) noteRefused(bot, want, click, how !== "blind");
   }
   return false;
 }
@@ -1292,7 +1293,9 @@ export async function clearBlockAt(
     await digCancelable(bot, live, token);
     await sleep(30);
     const after = bot.blockAt(target);
-    return !after || isReplaceableBlock(after.name);
+    if (!after || isReplaceableBlock(after.name)) return true;
+    if (after.name === live.name) noteTakenBack(bot, target);
+    return false;
   } catch (e) {
     if (token.cancelled) throw e instanceof Error ? e : new Error(token.reason ?? "cancelled");
     return false;

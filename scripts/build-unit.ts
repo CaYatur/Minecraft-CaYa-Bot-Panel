@@ -441,6 +441,44 @@ async function temporaryBlocks() {
   ]);
 }
 
+/** Where the server takes back what the bot does, and where the world ends. */
+async function notAllowed() {
+  const wall = [0, 1, 2].flatMap((dy) => [0, 1, 2, 3, 4, 5, 6, 7].map((dx) => ({ dx, dy, dz: 0, name: "stone_bricks" }))) as PlannedBlock[];
+  const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${w.service.getRuntime().error}`;
+  await Promise.all([
+    (async () => {
+      let clicks = 0;
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 }, refuse: () => ++clicks > 0 });
+      const t0 = Date.now();
+      w.order(wall);
+      await w.finish(30_000);
+      assert("in a protected area the build stops soon and says why", /does not let the bot build here: a protected area/.test(w.service.getRuntime().error ?? "") && clicks < 40 && Date.now() - t0 < 15_000, `${clicks} clicks, ${say(w)}`);
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 }, refuse: () => true });
+      Object.assign(w.bot.game, { gameMode: "adventure" });
+      w.order(wall);
+      await w.finish(30_000);
+      assert("in adventure mode it names the mode", /adventure mode/.test(w.service.getRuntime().error ?? ""), say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 }, refuse: (cell) => cell.x >= 4 });
+      w.order([0, 1].flatMap((dy) => Array.from({ length: 16 }, (_, dx) => ({ dx, dy, dz: 0, name: "stone_bricks" }))));
+      await w.finish(60_000);
+      const { placed, failed, error } = w.service.getRuntime();
+      assert("at the edge of a protected area the rest is built", placed === 8 && failed === 24 && /taken back by the server/.test(error ?? ""), say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 } });
+      Object.assign(w.bot.game, { minY: 0, height: 66 });
+      w.order(wall);
+      await w.finish(30_000);
+      const { phase, placed, total, label } = w.service.getRuntime();
+      assert("what lies above the world is left out and said", phase === "done" && placed === 16 && total === 16 && label.includes("8 outside the world"), say(w));
+    })()
+  ]);
+}
+
 /** What lies in chests counts as material: every chest once, and only those the bot can go to. */
 async function stock() {
   const planks = (...counts: number[]) => counts.map((count) => ({ name: "oak_planks", count }));
@@ -853,6 +891,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await notAllowed();
   await meals();
   await pausedQueue();
   await interrupted();
