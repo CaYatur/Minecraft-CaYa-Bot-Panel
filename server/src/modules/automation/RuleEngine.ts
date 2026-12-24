@@ -18,6 +18,8 @@ import {
 } from "./flow.js";
 
 const FILE = "rules.json";
+/** The inventory comes a moment after the login. */
+const ITEMS_SETTLE_MS = 4_000;
 const log = createLogger("rules");
 
 type AutomationContext = Record<string, unknown>;
@@ -203,6 +205,8 @@ export class RuleEngine {
   private knownPlayers = new Map<string, Set<string>>(); // botId -> names
   /** item_gained: botId -> itemName -> last count */
   private itemSnapshots = new Map<string, Map<string, number>>();
+  /** botId -> from then on a new item was gained and did not just arrive with the login */
+  private itemsSettledAt = new Map<string, number>();
   /** window_opened: botId -> son açık pencere id'si (aynı menü tekrar tetiklemesin) */
   private openWindows = new Map<string, number>();
   /** ruleId:botId -> çalışan gelişmiş akış sayısı */
@@ -481,8 +485,6 @@ export class RuleEngine {
         log.error(`item_count rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
       }
     }
-    // inventorye yeni eşya / adet artışı
-    this.onItemGainedTick(botId);
   }
 
   /**
@@ -492,9 +494,14 @@ export class RuleEngine {
    */
   onItemGainedTick(botId: string) {
     const inst = this.manager.get(botId);
-    if (!inst || inst.status !== "online") return;
+    if (!inst || inst.status !== "online") {
+      this.itemSnapshots.delete(botId);
+      this.itemsSettledAt.delete(botId);
+      return;
+    }
     const snap = inst.getSnapshot().inventory;
     if (!snap) return;
+    if (!this.itemsSettledAt.has(botId)) this.itemsSettledAt.set(botId, Date.now() + ITEMS_SETTLE_MS);
 
     const nowMap = new Map<string, number>();
     for (const s of snap.slots) {
@@ -510,7 +517,8 @@ export class RuleEngine {
     }
     this.itemSnapshots.set(botId, nowMap);
     // ilk snapshot — tetikleme (yanlış “allni aldı” spam’i olmasın)
-    if (prev.size === 0) return;
+    // what a bot brings along when it joins is not gained; an empty inventory is a start like any other
+    if (Date.now() < this.itemsSettledAt.get(botId)!) return;
     if (!gains.length) return;
 
     for (const rule of this.rules) {
@@ -682,6 +690,10 @@ export class RuleEngine {
       for (const id of this.manager.bots.keys()) this.onItemCountTick(id);
     }, 20_000);
     this.intervals.set("__item_count_poll__", itemTimer);
+    const gainTimer = setInterval(() => {
+      for (const id of this.manager.bots.keys()) this.onItemGainedTick(id);
+    }, 3_000);
+    this.intervals.set("__item_gained_poll__", gainTimer);
 
     // oyuncu uzak / takip menzil dışı — sık poll
     const distTimer = setInterval(() => {
