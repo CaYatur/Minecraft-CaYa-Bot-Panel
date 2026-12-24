@@ -23,7 +23,7 @@
     "test:grok": "node scripts/grok-smoke-all.mjs",
     "test:auth": "tsx scripts/auth-unit.ts",
     "test:platform": "tsx scripts/platform-unit.ts",
-    "test:movement": "tsx scripts/movement-unit.ts",
+    "test:movement": "tsx scripts/movement-unit.ts && tsx scripts/jump-unit.ts",
     "test:protocol": "tsx scripts/protocol-unit.ts",
     "test:build-rules": "tsx scripts/build-unit.ts",
     "test:gather-craft-deposit": "tsx scripts/gather-craft-deposit-unit.ts",

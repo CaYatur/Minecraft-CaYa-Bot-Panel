@@ -1,0 +1,251 @@
+/**
+ * Planned jumps: neos, posts, low ceilings, routes of several jumps. No Minecraft server:
+ * blocks and physics are the ones the bot uses, the world is a handful of blocks.
+ */
+import { createRequire } from "node:module";
+import { EventEmitter } from "node:events";
+import { Vec3 } from "vec3";
+import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
+import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
+import { JumpSolver, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
+import { patchMovementsForTurningLadders } from "../server/src/modules/movement/parkour";
+
+const require = createRequire(import.meta.url);
+const fromMineflayer = createRequire(require.resolve("mineflayer"));
+const VERSION = "1.21.4";
+const registry = require("prismarine-registry")(VERSION);
+const Block = require("prismarine-block")(registry);
+const { Physics, PlayerState } = fromMineflayer("prismarine-physics");
+
+let failures = 0;
+const assert = (name: string, cond: boolean, detail?: string) => {
+  if (!cond) failures++;
+  console.log(`  ${cond ? "ok" : "FAIL"} ${name}${!cond && detail ? " — " + detail : ""}`);
+};
+
+type Cell = [x: number, y: number, z: number, spec?: string];
+/** Blocks as "name[key=value,...]"; feet of the bot are at y = 64. */
+class Blocks {
+  private readonly spec = new Map<string, string>();
+  private readonly made = new Map<string, unknown>();
+  constructor(cells: Cell[]) {
+    for (const [x, y, z, s] of cells) this.spec.set(`${x},${y + 64},${z}`, s ?? "stone");
+  }
+  at(p: { x: number; y: number; z: number }) {
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    const key = `${x},${y},${z}`;
+    let b = this.made.get(key);
+    if (!b) {
+      const [, name, props] = /^([a-z_]+)(?:\[(.*)\])?$/.exec(this.spec.get(key) ?? "air")!;
+      const type = registry.blocksByName[name!];
+      b = Block.fromStateId(type.defaultState, 0);
+      if (props) {
+        const set = Object.fromEntries(props.split(",").map((kv) => kv.split("=")).map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : v]));
+        b = Block.fromProperties(type.id, { ...(b as { getProperties(): object }).getProperties(), ...set }, 0);
+      }
+      (b as { position: Vec3 }).position = new Vec3(x, y, z);
+      this.made.set(key, b);
+    }
+    return b;
+  }
+}
+
+function botIn(cells: Cell[], at: [number, number, number]) {
+  const world = new Blocks(cells);
+  const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
+  Object.assign(bot, {
+    version: VERSION,
+    registry,
+    supportFeature: (f: string) => registry.supportFeature(f),
+    entity: {
+      position: new Vec3(at[0], at[1] + 64, at[2]), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false,
+      isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, effects: {}, attributes: {}, height: 1.8
+    },
+    jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, health: 20, food: 20, entities: {}, game: { minY: -64, gameMode: "survival" },
+    inventory: { slots: [], items: () => [] },
+    world: { getBlock: (p: Vec3) => world.at(p) },
+    blockAt: (p: Vec3) => world.at(p),
+    physics: Physics(registry, { getBlock: (p: Vec3) => world.at(p) }),
+    clearControlStates() {}, setControlState() {}
+  });
+  return bot;
+}
+
+const row = (x0: number, x1: number, y = -1, z = 0, spec?: string): Cell[] => Array.from({ length: x1 - x0 + 1 }, (_, i) => [x0 + i, y, z, spec]);
+const wall = (x: number, high = 2, z0 = 0, z1 = 0): Cell[] => {
+  const out: Cell[] = [];
+  for (let y = -1; y <= high; y++) for (let z = z0; z <= z1; z++) out.push([x, y, z]);
+  return out;
+};
+
+function solve(cells: Cell[], from: [number, number, number], to: [number, number, number], options: SolveOptions = {}) {
+  const bot = botIn(cells, [from[0] + 0.5, from[1], from[2] + 0.5]);
+  const p = (c: [number, number, number]) => ({ x: c[0], y: c[1] + 64, z: c[2] });
+  const solver = new JumpSolver(bot as never, p(from));
+  const work = solver.solve(p(from), p(to), options);
+  for (;;) {
+    const r = work.next();
+    if (r.done) return { bot, plan: r.value };
+  }
+}
+
+/** Play the keys through the engine from scratch, with nothing of the planner in between. */
+function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan) {
+  const keys = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+  const s = new PlayerState(bot, keys);
+  s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
+  s.vel = new Vec3(0, -0.0784, 0);
+  s.onGround = true;
+  let bumps = 0;
+  let fair = true;
+  let off = 0;
+  plan.inputs.forEach((k, t) => {
+    Object.assign(keys, { forward: k.forward, back: k.back, jump: k.jump, sprint: k.sprint, sneak: k.sneak });
+    if ((k.sprint && !k.forward) || (k.forward && k.back) || (k.sprint && k.sneak)) fair = false;
+    s.yaw = k.yaw;
+    const vy = s.vel.y;
+    (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+    slowOnSoftGround((q) => (bot as never as { blockAt(p: unknown): { name: string } }).blockAt(q), { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: k.sneak }, vy);
+    if (s.isCollidedHorizontally && t >= plan.jumpTick && t < plan.landTick) bumps++;
+    const want = plan.path[t]!;
+    off = Math.max(off, Math.hypot(want.x - s.pos.x, want.y - s.pos.y, want.z - s.pos.z));
+  });
+  return { x: s.pos.x, y: s.pos.y - 64, z: s.pos.z, ground: s.onGround as boolean, bumps, fair, off };
+}
+
+function lands(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], over: { x: [number, number]; y: number; z?: [number, number] }, options?: SolveOptions) {
+  const { bot, plan } = solve(cells, from, to, options);
+  if (!plan) return assert(name, false, "no plan");
+  const r = replay(bot, plan);
+  const z = over.z ?? [0, 1];
+  const there = r.ground && r.x > over.x[0] - 0.3 && r.x < over.x[1] + 0.3 && r.z > z[0] - 0.3 && r.z < z[1] + 0.3 && Math.abs(r.y - over.y) < 0.01;
+  assert(name, there && r.fair && r.bumps === 0 && r.off < 1e-9, JSON.stringify(r));
+}
+const refuses = (name: string, cells: Cell[], from: [number, number, number], to: [number, number, number]) => {
+  const { plan } = solve(cells, from, to, { effort: 4 });
+  assert(name, plan === null, plan ? `start ${JSON.stringify(plan.start)} end ${JSON.stringify(plan.end)}` : "");
+};
+
+function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3) {
+  const bot = botIn(cells, at) as ReturnType<typeof botIn> & { pathfinder: { setMovements(m: unknown): void } };
+  pathfinder(bot as never);
+  const walk = new Movements(bot as never);
+  walk.canDig = false;
+  walk.allow1by1towers = false;
+  walk.scafoldingBlocks = [];
+  walk.allowParkour = false;
+  patchMovementsForTurningLadders(walk);
+  bot.pathfinder.setMovements(walk);
+  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs: 8000, maxGap, maxDrop: 8, cancelled: () => false });
+  const work = router.search();
+  for (;;) {
+    const r = work.next();
+    if (r.done) return r.value?.legs.map((l) => (l.kind === "walk" ? "walk" : `${l.from.cx},${l.from.cz}>${l.to.cx},${l.to.cz}`)) ?? null;
+  }
+}
+
+function main() {
+  // the planner's own quick step against the engine, over random spots between random blocks
+  {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    let worst = 0;
+    let bumped = 0;
+    let checked = 0;
+    for (let round = 0; round < 40; round++) {
+      const cells: Cell[] = [];
+      for (let i = 0; i < 40; i++) cells.push([Math.floor(rnd() * 7) - 3, Math.floor(rnd() * 6) - 2, Math.floor(rnd() * 7) - 3, ["stone", "oak_slab[type=bottom]", "oak_fence", "glass_pane", "oak_stairs"][Math.floor(rnd() * 5)]]);
+      const bot = botIn(cells, [0.5, 0, 0.5]);
+      const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }) as never as {
+        terrain: { bodyFree(x: number, y: number, z: number): boolean };
+        node(): number;
+        nodes: Float64Array;
+        count: number;
+        fly(i: number, o: number, ax: number, az: number, keep: number): number;
+      };
+      for (let k = 0; k < 60; k++) {
+        const x = rnd() * 5 - 2;
+        const y = 64 + rnd() * 4 - 1;
+        const z = rnd() * 5 - 2;
+        if (!solver.terrain.bodyFree(x, y, z)) continue;
+        const v = [rnd() * 0.7 - 0.35, rnd() * 1.1 - 0.7, rnd() * 0.7 - 0.35];
+        const yaw = rnd() * 6.28;
+        solver.count = 0;
+        const i = solver.node();
+        const o = solver.node();
+        solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!], i);
+        const r = solver.fly(i, o, -Math.sin(yaw) * 0.026 * 0.98, -Math.cos(yaw) * 0.026 * 0.98, 0.91);
+        const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+        s.pos = new Vec3(x, y, z);
+        s.vel = new Vec3(v[0], v[1], v[2]);
+        s.onGround = false;
+        s.yaw = yaw;
+        (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+        const n = solver.nodes;
+        if (r === 0 || r === 1) {
+          checked++;
+          worst = Math.max(worst, Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+          if ((r === 1) !== s.onGround) worst = 9;
+        } else bumped++;
+      }
+    }
+    assert("the quick air step is the engine's step", checked > 800 && worst < 1e-6, `checked ${checked}, bumped ${bumped}, worst ${worst}`);
+  }
+
+  const run = row(-4, 0);
+  const far = (x: number, y = -1) => row(x, x + 5, y);
+  // round a wall that stands between take-off and landing
+  lands("neo round 1 block", [...run, ...wall(1), ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("neo round 1 block from a single block", [...row(0, 0), ...wall(1), ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("neo round 1 block onto a single block", [...run, ...wall(1), [2, -1, 0]], [0, 0, 0], [2, 0, 0], { x: [2, 3], y: 0 });
+  lands("neo round 1 block and up", [...run, ...wall(1, 3), ...far(2, 0)], [0, 0, 0], [2, 1, 0], { x: [2, 8], y: 1 });
+  lands("neo round 2 blocks", [...run, ...wall(1), ...wall(2), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("neo round 3 blocks with a run-up", [...run, ...wall(1), ...wall(2), ...wall(3), ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  // straight and diagonal
+  lands("gap of 3 from a single block", [[0, -1, 0], ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  lands("gap of 4", [...run, ...far(5)], [0, 0, 0], [5, 0, 0], { x: [5, 11], y: 0 });
+  lands("gap of 3 and up 1", [...run, ...far(4, 0)], [0, 0, 0], [4, 1, 0], { x: [4, 10], y: 1 });
+  lands("gap of 5 and down 1", [...run, ...far(6, -2)], [0, 0, 0], [6, -1, 0], { x: [6, 12], y: -1 });
+  lands("diagonal over 3,3", [...run, [4, -1, 4], [5, -1, 4], [4, -1, 5]], [0, 0, 0], [4, 0, 4], { x: [4, 6], y: 0, z: [4, 6] });
+  // little room above and below
+  lands("under a ceiling two high", [...run, ...far(2), ...row(-4, 8, 2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("a gap of 2 under a ceiling two high", [...run, ...far(3), ...row(-4, 8, 2)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("onto a fence post", [...run, [3, -1, 0, "oak_fence"]], [0, 0, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
+  lands("from a fence post to the next", [[0, -1, 0, "oak_fence"], [3, -1, 0, "oak_fence"]], [0, 0.5, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
+  lands("onto a single pane", [...run, [3, -1, 0, "glass_pane"]], [0, 0, 0], [3, 0, 0], { x: [3.4375, 3.5625], y: 0, z: [0.4375, 0.5625] });
+  lands("onto a wall post", [...run, [3, -1, 0, "cobblestone_wall"]], [0, 0, 0], [3, 0.5, 0], { x: [3.25, 3.75], y: 0.5, z: [0.25, 0.75] });
+  lands("from slabs up to a block", [...row(-4, 0, -1, 0, "oak_slab[type=bottom]"), ...far(4)], [0, -0.5, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  lands("from soul sand", [...row(-4, 0, -1, 0, "soul_sand"), ...far(3)], [0, -0.125, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("from slime", [...row(-4, 0, -1, 0, "slime_block"), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
+
+  // what no player can jump is not offered
+  refuses("no gap of 5 on the level", [...row(-9, 0), ...far(6)], [0, 0, 0], [6, 0, 0]);
+  refuses("no gap of 4 and up 1", [...row(-9, 0), ...far(5, 0)], [0, 0, 0], [5, 1, 0]);
+  refuses("no neo round 4 blocks", [...row(-9, 0), ...wall(1), ...wall(2), ...wall(3), ...wall(4), ...far(5)], [0, 0, 0], [5, 0, 0]);
+  refuses("nothing 2 up", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0]);
+  refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
+  refuses("a ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...row(-9, 10, 2)], [0, 0, 0], [4, 0, 0]);
+
+  // whole ways
+  {
+    // two of the walls may be passed in one jump, the last block has no run-up for that
+    const chain = route([...run, ...wall(1), [2, -1, 0], ...wall(3), [4, -1, 0], ...wall(5), ...far(6)], [-2.5, 0, 0.5], [8, 0, 0])?.filter((l) => l !== "walk");
+    assert("a route round three walls in a row", chain !== undefined && chain.length >= 2 && chain.at(-1)!.endsWith(">6,0"), String(chain));
+    const pads = route([...run, [3, -1, 1], [6, 0, 0], ...far(9)], [-2.5, 0, 0.5], [11, 0, 0]);
+    assert("a route over single blocks", pads?.filter((l) => l !== "walk").length === 3, String(pads));
+    assert("walking alone needs no jump", route(row(-4, 8), [-2.5, 0, 0.5], [6, 0, 0])?.every((l) => l === "walk") === true);
+    assert("a goal nothing leads to has no route", route([...run, ...far(12)], [-2.5, 0, 0.5], [14, 0, 0]) === null);
+    assert("the longest gap is the bot's own setting", route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 3) === null && route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 4) !== null);
+  }
+
+  const step = (0.15 * Math.PI) / 180;
+  assert("headings turn in mouse steps", Math.abs((snapYaw(1, 2) - 1) / step - Math.round((snapYaw(1, 2) - 1) / step)) < 1e-9 && Math.abs(snapYaw(3.1, -3.1) - 3.183) < 0.01);
+
+  console.log(failures ? `\nFAILED ${failures}` : "\njump unit passed");
+  process.exit(failures ? 1 : 0);
+}
+
+main();

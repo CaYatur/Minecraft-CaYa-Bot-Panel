@@ -1,0 +1,388 @@
+import type { Bot } from "mineflayer";
+import type { goals, Movements } from "mineflayer-pathfinder";
+import { Vec3 } from "vec3";
+import { jumpHeight, JumpSolver, Terrain, type JumpPlan, type Point, type Surface } from "./jumpSolver";
+
+/**
+ * A route made of walks and exactly planned jumps, for a goal pathfinder finds no way to.
+ *
+ * Pathfinder only knows jumps straight ahead. Here the same search also gets an edge for
+ * every platform a jump might reach (around a wall, diagonally, onto a post). Those edges
+ * are only guesses, so each jump on the route it finds is then planned tick by tick
+ * (jumpSolver.ts). One that cannot be done is struck out and the search runs again.
+ *
+ * Nothing here moves the bot.
+ */
+
+/** A top to stand on, with the height pathfinder gives a bot standing there. */
+export interface Floor extends Surface {
+  y: number;
+}
+
+export type RouteLeg = { kind: "walk"; to: Point } | { kind: "leap"; from: Floor; to: Floor };
+
+export interface JumpRoute {
+  legs: RouteLeg[];
+  /** cells passed on the way, for the log */
+  cells: string;
+}
+
+type Goal = goals.Goal;
+interface Node {
+  x: number;
+  y: number;
+  z: number;
+  cost: number;
+  hash: string;
+  remainingBlocks: number;
+  toBreak: unknown[];
+  toPlace: unknown[];
+  parkour?: boolean;
+  leap?: { from: Floor; to: Floor };
+}
+type NodeCtor = new (x: number, y: number, z: number, remainingBlocks: number, cost: number) => Node;
+
+/** How far out a landing is looked for. */
+const REACH = 7;
+const SPAN = 2 * REACH + 1;
+/** Farthest a sprint jump carries, by how much higher (+) or lower (-) the landing is. */
+const TRAVEL: ReadonlyArray<readonly [number, number]> = [
+  [1.25, 2.75],
+  [1, 2.95],
+  [0.5, 3.28],
+  [0, 3.92],
+  [-1, 4.54],
+  [-2, 4.84],
+  [-3, 5.45],
+  [-4, 5.75],
+  [-5, 6.0],
+  [-6, 6.2],
+  [-8, 6.6]
+];
+/** Deepest jump down that is looked at. */
+const DEEPEST = 8;
+
+function farthest(dy: number): number {
+  if (dy > jumpHeight() - 1e-6) return -1;
+  for (let i = 1; i < TRAVEL.length; i++) {
+    const [h, t] = TRAVEL[i]!;
+    if (dy >= h) {
+      const [h0, t0] = TRAVEL[i - 1]!;
+      return t + ((dy - h) / (h0 - h)) * (t0 - t);
+    }
+  }
+  return -1;
+}
+
+const inWorld = (p: Point) => new Vec3(p.x, p.y, p.z);
+
+export interface RouteOptions {
+  /** walking moves between the jumps (no digging, no placing, no jumps of its own) */
+  walk: Movements;
+  goal: Goal;
+  /** thinking time in all, ms */
+  budgetMs: number;
+  /** most blocks between two platforms at one height (the bot's parkour setting) */
+  maxGap: number;
+  /** deepest fall that is fine */
+  maxDrop: number;
+  cancelled: () => boolean;
+}
+
+/** Ground to stand on around the bot. */
+export class Floors {
+  readonly terrain: Terrain;
+  private readonly floorCache = new Map<number, Floor[]>();
+  protected readonly ox: number;
+  protected readonly oy: number;
+  protected readonly oz: number;
+
+  constructor(protected readonly bot: Bot) {
+    const p = bot.entity.position;
+    this.terrain = new Terrain((q) => bot.blockAt(q as never, false), p);
+    this.ox = Math.floor(p.x) - 512;
+    this.oy = Math.floor(p.y) - 256;
+    this.oz = Math.floor(p.z) - 512;
+  }
+
+  /** Tops of the blocks in one stack of 16 cells, by the height pathfinder uses. */
+  private stack(x: number, z: number, sy: number): Floor[] {
+    const key = ((x - this.ox) * 1024 + (z - this.oz)) * 32 + sy;
+    const known = this.floorCache.get(key);
+    if (known) return known;
+    const out: Floor[] = [];
+    const y0 = this.oy + sy * 16;
+    for (let by = y0; by < y0 + 16; by++) {
+      const boxes = this.terrain.cell(x, by, z).boxes;
+      if (!boxes) continue;
+      const tops: number[] = [];
+      for (let k = 0; k < boxes.length; k += 6) {
+        const h = boxes[k + 4]!;
+        if (!tops.some((t) => Math.abs(t - h) < 1e-6)) tops.push(h);
+      }
+      tops.sort((a, b) => b - a);
+      for (const h of tops) {
+        const s = this.terrain.tops(x, Math.floor(h + 1e-6), z).find((q) => Math.abs(q.h - h) < 1e-6);
+        // a carpet is walked through, everything else is stood on
+        if (s) out.push({ ...s, y: h - by < 0.1 ? by : by + 1 });
+      }
+    }
+    this.floorCache.set(key, out);
+    return out;
+  }
+
+  /** Floors of a column between two feet heights. */
+  protected *floors(x: number, z: number, low: number, high: number): Generator<Floor> {
+    const a = Math.floor(low - 1.6) - this.oy;
+    const b = Math.floor(high) - this.oy;
+    if (a < 0 || b >= 512 || x - this.ox < 0 || z - this.oz < 0 || x - this.ox >= 1024 || z - this.oz >= 1024) return;
+    for (let sy = a >> 4; sy <= b >> 4; sy++) for (const f of this.stack(x, z, sy)) if (f.h >= low - 1e-6 && f.h <= high + 1e-6) yield f;
+  }
+
+  /** The floor pathfinder's cell stands for. */
+  floorAt(x: number, y: number, z: number): Floor | null {
+    for (const f of this.floors(x, z, y - 0.95, y + 0.55)) if (f.y === y) return f;
+    return null;
+  }
+
+  /** The floor that carries the bot now. */
+  floorUnder(p: Point): Floor | null {
+    let best: Floor | null = null;
+    let most = -1;
+    for (let x = Math.floor(p.x - 0.3); x <= Math.floor(p.x + 0.3); x++)
+      for (let z = Math.floor(p.z - 0.3); z <= Math.floor(p.z + 0.3); z++)
+        for (const f of this.floors(x, z, p.y - 0.01, p.y + 0.01)) {
+          const w = Math.min(p.x + 0.3, f.x1) - Math.max(p.x - 0.3, f.x0);
+          const d = Math.min(p.z + 0.3, f.z1) - Math.max(p.z - 0.3, f.z0);
+          if (w <= 0 || d <= 0) continue;
+          if (w * d > most) {
+            most = w * d;
+            best = f;
+          }
+        }
+    return best;
+  }
+}
+
+/** Looks for a way of walks and jumps. */
+export class JumpRouter extends Floors {
+  private readonly passCache = new Map<number, boolean>();
+  /** jumps that turned out impossible, as "from>to" cells */
+  private readonly struck = new Set<string>();
+  private readonly plans = new Map<string, JumpPlan>();
+
+  constructor(
+    bot: Bot,
+    private readonly options: RouteOptions
+  ) {
+    super(bot);
+  }
+
+  /** Can a body fly through this column with its feet at some height between h-3 and the top of the jump? */
+  private passable(x: number, z: number, h: number): boolean {
+    const key = ((x - this.ox) * 1024 + (z - this.oz)) * 4096 + Math.round((h - this.oy) * 4);
+    const known = this.passCache.get(key);
+    if (known !== undefined) return known;
+    const lowest = h - 3;
+    const highest = h + jumpHeight();
+    let free = lowest;
+    let ok = false;
+    for (let cy = Math.floor(lowest) - 1; cy <= Math.floor(highest + 1.8) && !ok; cy++) {
+      const boxes = this.terrain.cell(x, cy, z).boxes;
+      if (!boxes) continue;
+      const spans: Array<[number, number]> = [];
+      for (let k = 0; k < boxes.length; k += 6)
+        if (boxes[k]! < x + 0.6 && boxes[k + 3]! > x + 0.4 && boxes[k + 2]! < z + 0.6 && boxes[k + 5]! > z + 0.4) spans.push([boxes[k + 1]!, boxes[k + 4]!]);
+      spans.sort((a, b) => a[0] - b[0]);
+      for (const [a, b] of spans) {
+        if (a - free >= 1.8 - 1e-6 && free <= highest) ok = true;
+        free = Math.max(free, b);
+      }
+    }
+    if (free <= highest) ok = true;
+    this.passCache.set(key, ok);
+    return ok;
+  }
+
+  private readonly dist = new Float32Array(SPAN * SPAN);
+
+  /** Way lengths from a cell to the cells around it, round whatever a jump cannot cross. */
+  private spread(cx: number, cz: number, h: number): Float32Array {
+    const d = this.dist.fill(Infinity);
+    const mid = REACH * SPAN + REACH;
+    d[mid] = 0;
+    const queue = [mid];
+    const open = (i: number, j: number) => i >= 0 && j >= 0 && i < SPAN && j < SPAN && this.passable(cx + i - REACH, cz + j - REACH, h);
+    for (let q = 0; q < queue.length; q++) {
+      const at = queue[q]!;
+      const i = at % SPAN;
+      const j = (at - i) / SPAN;
+      for (let di = -1; di <= 1; di++)
+        for (let dj = -1; dj <= 1; dj++) {
+          if (!di && !dj) continue;
+          if (!open(i + di, j + dj)) continue;
+          if (di && dj && !open(i + di, j) && !open(i, j + dj)) continue;
+          const n = (j + dj) * SPAN + i + di;
+          const nd = d[at]! + (di && dj ? Math.SQRT2 : 1);
+          if (nd < d[n]! - 1e-4) {
+            d[n] = nd;
+            queue.push(n);
+          }
+        }
+    }
+    return d;
+  }
+
+  /** Jumps worth a thought from the floor in this cell. */
+  leaps(from: Floor): Array<{ to: Floor; cost: number }> {
+    const cx = from.cx;
+    const cz = from.cz;
+    const out: Array<{ to: Floor; cost: number }> = [];
+    const near = (f: Floor, h: number) => Math.abs(f.h - h) < 0.6;
+    let ways: Float32Array | null = null;
+    const deepest = Math.min(DEEPEST, this.options.maxDrop);
+    for (let dx = -REACH; dx <= REACH; dx++)
+      for (let dz = -REACH; dz <= REACH; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) < 2) continue;
+        for (const to of this.floors(cx + dx, cz + dz, from.h - deepest, from.h + jumpHeight())) {
+          const dy = to.h - from.h;
+          if (Math.max(Math.abs(dx), Math.abs(dz)) - 1 > this.options.maxGap + Math.max(0, Math.floor(-dy + 0.01))) continue;
+          const most = farthest(dy);
+          const gx = Math.max(0, to.x0 - from.x1 - 0.58, from.x0 - to.x1 - 0.58);
+          const gz = Math.max(0, to.z0 - from.z1 - 0.58, from.z0 - to.z1 - 0.58);
+          const need = Math.hypot(gx, gz);
+          if (need > most) continue;
+          // the nearest cells of a platform are enough: the rest of it is walked
+          const nearer = (ax: number, az: number) => {
+            if (Math.max(Math.abs(dx - ax), Math.abs(dz - az)) < 1) return false;
+            for (const f of this.floors(cx + dx - ax, cz + dz - az, to.h - 0.6, to.h + 0.6)) if (near(f, to.h)) return true;
+            return false;
+          };
+          if ((dx && nearer(Math.sign(dx), 0)) || (dz && nearer(0, Math.sign(dz)))) continue;
+          ways ??= this.spread(cx, cz, from.h);
+          const way = ways[(dz + REACH) * SPAN + dx + REACH]!;
+          if (way - 1.75 > most) continue;
+          const key = `${cx},${from.y},${cz}>${to.cx},${to.y},${to.cz}`;
+          if (this.struck.has(key)) continue;
+          const straight = Math.hypot(dx, dz);
+          const travel = Math.max(need, way > straight + 0.9 ? way - 1.3 : 0);
+          const hard = travel / most;
+          const cost = 4 + travel * 2 + Math.max(0, hard - 0.65) * 30 + Math.max(0, -dy - 3) * 1.5 + (way > straight + 0.9 ? 4 : 0);
+          out.push({ to, cost });
+        }
+      }
+    return out;
+  }
+
+  /** Strike out a jump and its twins: the planner already looks two cells round each end. */
+  private strike(from: Floor, to: Floor): void {
+    for (let a = -1; a <= 1; a++)
+      for (let b = -1; b <= 1; b++)
+        for (let c = -1; c <= 1; c++)
+          for (let d = -1; d <= 1; d++) this.struck.add(`${from.cx + a},${from.y},${from.cz + b}>${to.cx + c},${to.y},${to.cz + d}`);
+  }
+
+  /** Pathfinder's walking moves plus the jumps. */
+  private movements(): Movements {
+    const walk = this.options.walk as unknown as { getNeighbors(n: Node): Node[] };
+    const m = Object.create(walk) as { getNeighbors(n: Node): Node[] };
+    m.getNeighbors = (node: Node) => {
+      const list = walk.getNeighbors(node).filter((n) => !n.parkour && !n.toBreak.length && !n.toPlace.length && n.y >= node.y - this.options.maxDrop);
+      // in the middle of a floor there is nothing to jump to
+      let sides = 0;
+      for (const n of list) if (Math.abs(n.x - node.x) + Math.abs(n.z - node.z) === 1 && Math.abs(n.y - node.y) <= 1) sides++;
+      if (sides >= 4) return list;
+      const from = this.floorAt(node.x, node.y, node.z);
+      if (!from) return list;
+      const Ctor = node.constructor as NodeCtor;
+      for (const l of this.leaps(from)) {
+        const n = new Ctor(l.to.cx, l.to.y, l.to.cz, node.remainingBlocks, l.cost);
+        n.leap = { from, to: l.to };
+        list.push(n);
+      }
+      return list;
+    };
+    return m as unknown as Movements;
+  }
+
+  /** Plan the jump between two floors, a slice at a time. */
+  *plan(from: Floor, to: Floor, effort: number): Generator<void, JumpPlan | null, void> {
+    const mid = { x: from.cx, y: from.h, z: from.cz };
+    const solver = new JumpSolver(this.bot, mid, this.terrain);
+    return yield* solver.solve({ x: from.cx, y: from.h, z: from.cz }, { x: to.cx, y: to.h, z: to.cz }, { effort, yaw: this.bot.entity?.yaw });
+  }
+
+  /** The whole search. Yields between slices; ends with a route whose every jump is known to land, or null. */
+  *search(): Generator<void, JumpRoute | null, void> {
+    const here = this.bot.entity.position;
+    const under = this.floorUnder(here);
+    const began = Date.now();
+    const left = () => this.options.budgetMs - (Date.now() - began);
+    const pf = this.bot.pathfinder as unknown as {
+      getPathFromTo(m: Movements, start: Vec3, goal: Goal, o: object): Generator<{ result: { status: string; path: Node[] } }>;
+    };
+    const start = under ? new Vec3(under.cx + 0.5, under.y, under.cz + 0.5) : inWorld(here);
+    const m = this.movements();
+    for (const effort of [1, 4]) {
+      if (effort > 1) this.struck.clear();
+      for (;;) {
+        let path: Node[] | null = null;
+        if (left() <= 0) return null;
+        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: Math.min(left(), 2500), tickTimeout: 10, searchRadius: 160 })) {
+          if (result.status === "success") path = result.path;
+          if (result.status !== "partial") break;
+          if (this.options.cancelled() || !this.bot.entity) return null;
+          yield;
+        }
+        if (!path) break;
+        if (!path.some((n) => n.leap)) return this.route(path, under);
+        let good = true;
+        for (const n of path) {
+          if (!n.leap) continue;
+          const { from, to } = n.leap;
+          const key = `${from.cx},${from.y},${from.cz}>${to.cx},${to.y},${to.cz}`;
+          if (this.plans.has(key)) continue;
+          const g = this.plan(from, to, effort);
+          let plan: JumpPlan | null = null;
+          for (;;) {
+            const r = g.next();
+            if (r.done) {
+              plan = r.value;
+              break;
+            }
+            if (this.options.cancelled() || !this.bot.entity) return null;
+            yield;
+          }
+          if (plan) this.plans.set(key, plan);
+          else {
+            this.strike(from, to);
+            good = false;
+            break;
+          }
+          if (left() <= 0) return null;
+        }
+        if (good) return this.route(path, under);
+      }
+      if (!this.struck.size) return null; // no jump was even in question
+    }
+    return null;
+  }
+
+  private route(path: Node[], under: Floor | null): JumpRoute {
+    const legs: RouteLeg[] = [];
+    let at = under ? { x: under.cx, y: under.y, z: under.cz } : null;
+    let walking: Point | null = null;
+    for (const n of path) {
+      if (!n.leap) {
+        walking = { x: n.x, y: n.y, z: n.z };
+        continue;
+      }
+      if (walking && !(at && at.x === walking.x && at.y === walking.y && at.z === walking.z)) legs.push({ kind: "walk", to: walking });
+      walking = null;
+      legs.push({ kind: "leap", from: n.leap.from, to: n.leap.to });
+      at = { x: n.x, y: n.y, z: n.z };
+    }
+    if (walking) legs.push({ kind: "walk", to: walking });
+    return { legs, cells: path.map((n) => `${n.leap ? "^" : ""}${n.x},${n.y},${n.z}`).join(" ") };
+  }
+}

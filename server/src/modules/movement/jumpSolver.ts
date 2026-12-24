@@ -1,0 +1,1609 @@
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+
+/**
+ * Finds the key presses for a jump the simple "run straight, jump at the lip" cannot do:
+ * around a wall (neo), under a low ceiling, onto a fence or a pane, from a single block.
+ *
+ * The search flies thousands of variants through a fast copy of the physics step; the one
+ * it returns is replayed tick by tick through the bot's own physics engine first, so a
+ * plan is either known to land or it is not offered at all. Only inputs a player has are
+ * used: sprint needs forward, no sprinting along a wall, and a small gap to every corner.
+ *
+ * Nothing here moves the bot. jumpRunner.ts plays a plan back.
+ */
+
+export interface Point {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** The keys for one tick. */
+export interface JumpInput {
+  yaw: number;
+  forward: boolean;
+  back: boolean;
+  sprint: boolean;
+  jump: boolean;
+  sneak: boolean;
+}
+
+export interface JumpPlan {
+  /** Stand still here first. */
+  start: Point;
+  inputs: JumpInput[];
+  /** Expected position after each tick. */
+  path: Point[];
+  /** Index of the tick that leaves the ground for the last time. */
+  jumpTick: number;
+  /** Index of the tick that touches the landing. */
+  landTick: number;
+  end: Point;
+  /** Blocks left over in the tightest spot (edge, corner, landing). Small means exact. */
+  margin: number;
+}
+
+const HALF = 0.3;
+const BODY = 1.8;
+const GRAVITY = 0.08;
+const DRAG = Math.fround(1 - 0.02);
+const AIR = 0.91;
+const JUMP_SPEED = Math.fround(0.42);
+const SPRINT_AIR = 0.026 * 0.98;
+const WALK_AIR = 0.02 * 0.98;
+const TINY = 0.003;
+/** bot.look turns in steps of 0.15 degrees, like a mouse at full sensitivity. */
+const YAW_STEP = (0.15 * Math.PI) / 180;
+
+const enum Kind {
+  Plain = 0,
+  Climb = 1,
+  Water = 2,
+  Lava = 4,
+  Web = 8,
+  Honey = 16,
+  Soul = 32,
+  Slime = 64,
+  Ice = 128,
+  Hurt = 256,
+  Unknown = 512
+}
+/** Cells the fast step does not know about: hand that tick to the real engine. */
+const SPECIAL = Kind.Climb | Kind.Water | Kind.Lava | Kind.Web | Kind.Honey | Kind.Unknown;
+
+interface Block {
+  name: string;
+  type: number;
+  shapes: number[][];
+  position: Vec3;
+  boundingBox?: string;
+  isWaterlogged?: boolean;
+}
+
+interface Cell {
+  block: Block | null;
+  kind: number;
+  /** x0 y0 z0 x1 y1 z1 per box, world coordinates */
+  boxes: Float64Array | null;
+}
+
+const NO_BOXES: Float64Array | null = null;
+const HURT = /^(fire|soul_fire|campfire|soul_campfire|magma_block|cactus|sweet_berry_bush|wither_rose|powder_snow)$/;
+
+function kindOf(b: Block | null): number {
+  if (!b) return Kind.Unknown;
+  const n = b.name;
+  let k = 0;
+  if (n === "ladder" || n === "scaffolding" || n === "vine" || n.endsWith("_vines") || n.endsWith("_vines_plant")) k |= Kind.Climb;
+  if (n === "water" || n === "bubble_column" || n === "kelp" || n === "kelp_plant" || n === "seagrass" || n === "tall_seagrass" || b.isWaterlogged) k |= Kind.Water;
+  if (n === "lava") k |= Kind.Lava;
+  if (n === "cobweb") k |= Kind.Web;
+  if (n === "honey_block") k |= Kind.Honey;
+  if (n === "soul_sand") k |= Kind.Soul;
+  if (n === "slime_block") k |= Kind.Slime;
+  if (n === "ice" || n === "packed_ice" || n === "frosted_ice" || n === "blue_ice") k |= Kind.Ice;
+  if (HURT.test(n)) k |= Kind.Hurt;
+  return k;
+}
+
+/** The blocks around a jump, read once, in sections of 16 (up to 256 blocks out to the sides). */
+export class Terrain {
+  private readonly sections: Array<Array<Cell | undefined> | undefined> = [];
+  private readonly x0: number;
+  private readonly y0: number;
+  private readonly z0: number;
+  private readonly probe = new Vec3(0, 0, 0);
+
+  constructor(
+    private readonly read: (p: Vec3) => unknown,
+    centre: Point
+  ) {
+    this.x0 = Math.floor(centre.x) - 256;
+    this.y0 = Math.floor(centre.y) - 128;
+    this.z0 = Math.floor(centre.z) - 256;
+  }
+
+  cell(x: number, y: number, z: number): Cell {
+    const ix = x - this.x0;
+    const iy = y - this.y0;
+    const iz = z - this.z0;
+    let section: Array<Cell | undefined> | undefined;
+    let i = 0;
+    if ((ix | iz) >>> 9 === 0 && iy >>> 8 === 0) {
+      const n = ((iy >> 4) << 10) | ((iz >> 4) << 5) | (ix >> 4);
+      section = this.sections[n] ??= new Array<Cell | undefined>(4096);
+      i = ((iy & 15) << 8) | ((iz & 15) << 4) | (ix & 15);
+      const known = section[i];
+      if (known) return known;
+    }
+    this.probe.set(x, y, z);
+    const block = (this.read(this.probe) as Block | null) ?? null;
+    let boxes = NO_BOXES;
+    if (block?.shapes?.length) {
+      boxes = new Float64Array(block.shapes.length * 6);
+      block.shapes.forEach((s, k) => {
+        boxes![k * 6] = x + s[0]!;
+        boxes![k * 6 + 1] = y + s[1]!;
+        boxes![k * 6 + 2] = z + s[2]!;
+        boxes![k * 6 + 3] = x + s[3]!;
+        boxes![k * 6 + 4] = y + s[4]!;
+        boxes![k * 6 + 5] = z + s[5]!;
+      });
+    }
+    const c: Cell = { block, kind: kindOf(block), boxes };
+    if (section) section[i] = c;
+    return c;
+  }
+
+  /** For the physics engine. */
+  readonly getBlock = (p: Point): Block | null => this.cell(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)).block;
+
+  /** Would a body with its feet here be clear of every block? */
+  bodyFree(x: number, y: number, z: number, pad = 0): boolean {
+    const w = HALF + pad;
+    const top = y + BODY;
+    for (let cy = Math.floor(y) - 1; cy <= Math.floor(top); cy++)
+      for (let cz = Math.floor(z - w); cz <= Math.floor(z + w); cz++)
+        for (let cx = Math.floor(x - w); cx <= Math.floor(x + w); cx++) {
+          const c = this.cell(cx, cy, cz);
+          if (c.kind & Kind.Unknown) return false;
+          const b = c.boxes;
+          if (!b) continue;
+          for (let k = 0; k < b.length; k += 6)
+            if (b[k]! < x + w && b[k + 3]! > x - w && b[k + 2]! < z + w && b[k + 5]! > z - w && b[k + 1]! < top - 1e-7 && b[k + 4]! > y + 1e-7) return false;
+        }
+    return true;
+  }
+
+  /** Does something carry the feet here? `inset` asks for that much overlap, `step` allows a step up or down. */
+  carries(x: number, y: number, z: number, inset = 0, step = 1e-4): boolean {
+    const w = HALF - inset;
+    for (let cy = Math.floor(y - step - 0.001) - 1; cy <= Math.floor(y + step); cy++)
+      for (let cz = Math.floor(z - w); cz <= Math.floor(z + w); cz++)
+        for (let cx = Math.floor(x - w); cx <= Math.floor(x + w); cx++) {
+          const b = this.cell(cx, cy, cz).boxes;
+          if (!b) continue;
+          for (let k = 0; k < b.length; k += 6)
+            if (Math.abs(b[k + 4]! - y) < step && b[k]! < x + w && b[k + 3]! > x - w && b[k + 2]! < z + w && b[k + 5]! > z - w) return true;
+        }
+    return false;
+  }
+
+  /** Flat tops in a column that feet inside [y, y+1) can stand on. */
+  tops(cx: number, y: number, cz: number): Surface[] {
+    const out: Surface[] = [];
+    for (let cy = y - 1; cy <= y; cy++) {
+      const c = this.cell(cx, cy, cz);
+      if (!c.boxes || c.kind & (Kind.Hurt | Kind.Unknown)) continue;
+      const b = c.boxes;
+      for (let k = 0; k < b.length; k += 6) {
+        const h = b[k + 4]!;
+        if (h < y - 1e-6 || h >= y + 1 - 1e-6) continue;
+        const s: Surface = { x0: b[k]!, z0: b[k + 2]!, x1: b[k + 3]!, z1: b[k + 5]!, h, cx, cz };
+        if (this.roomOn(s)) out.push(s);
+      }
+    }
+    return out;
+  }
+
+  private roomOn(s: Surface): boolean {
+    const xm = (s.x0 + s.x1) / 2;
+    const zm = (s.z0 + s.z1) / 2;
+    if (this.bodyFree(xm, s.h, zm)) return true;
+    for (const x of [s.x0 - 0.27, xm, s.x1 + 0.27]) for (const z of [s.z0 - 0.27, zm, s.z1 + 0.27]) if (this.bodyFree(x, s.h, z)) return true;
+    return false;
+  }
+
+  /** Surfaces one can walk between without a jump, starting at a cell (feet position). */
+  platform(cell: Point, radius: number, limit = 60): Surface[] {
+    const cx0 = Math.floor(cell.x);
+    const cz0 = Math.floor(cell.z);
+    const out = this.tops(cx0, Math.floor(cell.y), cz0);
+    const seen = new Set(out.map((s) => `${s.cx},${s.cz},${s.h.toFixed(3)}`));
+    for (let i = 0; i < out.length && out.length < limit; i++) {
+      const s = out[i]!;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0, 0]] as const) {
+        const nx = s.cx + dx;
+        const nz = s.cz + dz;
+        if (Math.max(Math.abs(nx - cx0), Math.abs(nz - cz0)) > radius) continue;
+        for (let y = Math.floor(s.h - 0.6); y <= Math.floor(s.h + 0.6); y++)
+          for (const t of this.tops(nx, y, nz)) {
+            if (Math.abs(t.h - s.h) > 0.6) continue;
+            // a gap between two narrow tops (fence posts side by side) is not a walk
+            if (t.x0 > s.x1 + 0.55 || s.x0 > t.x1 + 0.55 || t.z0 > s.z1 + 0.55 || s.z0 > t.z1 + 0.55) continue;
+            const key = `${t.cx},${t.cz},${t.h.toFixed(3)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(t);
+          }
+      }
+    }
+    return out;
+  }
+}
+
+/** A flat rectangle to stand on; h is the height of the feet. */
+export interface Surface {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  h: number;
+  cx: number;
+  cz: number;
+}
+
+interface EngineState {
+  pos: Vec3;
+  vel: Vec3;
+  onGround: boolean;
+  isInWeb: boolean;
+  isInWater: boolean;
+  isInLava: boolean;
+  isCollidedHorizontally: boolean;
+  isCollidedVertically: boolean;
+  jumpTicks: number;
+  jumpQueued: boolean;
+  yaw: number;
+  control: Record<"forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak", boolean>;
+  jumpBoost: number;
+  slowFalling: number;
+  levitation: number;
+}
+
+type StateCtor = new (bot: Bot, control: EngineState["control"]) => EngineState;
+let stateCtor: StateCtor | null = null;
+function newState(bot: Bot): EngineState {
+  if (!stateCtor) {
+    // the same prismarine-physics copy mineflayer runs
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    stateCtor = (require(require.resolve("prismarine-physics", { paths: [require.resolve("mineflayer")] })) as { PlayerState: StateCtor }).PlayerState;
+  }
+  return new stateCtor(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
+}
+
+/**
+ * Soul sand and slime slow a walking player down; the engine here only does that on some
+ * versions. Without it the bot would take jumps from them no player can make.
+ * Called after a tick, both while planning and while playing the plan back.
+ */
+export function slowOnSoftGround(
+  getBlock: (p: Point) => { name: string } | null,
+  s: { pos: Point; vel: Point; onGround: boolean; sneak: boolean },
+  vyBefore: number
+): void {
+  const at = (dy: number) => getBlock({ x: s.pos.x, y: s.pos.y - dy, z: s.pos.z })?.name;
+  if (at(0) === "soul_sand" || at(0.500001) === "soul_sand") {
+    s.vel.x *= 0.4;
+    s.vel.z *= 0.4;
+  }
+  if (s.onGround && !s.sneak && Math.abs(vyBefore) < 0.1 && at(0.2) === "slime_block") {
+    const f = 0.4 + 0.2 * Math.abs(vyBefore);
+    s.vel.x *= f;
+    s.vel.z *= f;
+  }
+}
+
+/** The versions whose engine already slows the bot on soul sand by touch. */
+export function engineSlowsOnSoulSand(version: string): boolean {
+  const m = /^1\.(\d+)/.exec(version);
+  return m !== null && Number(m[1]) <= 14;
+}
+
+const S_SUM = new Float64Array(64); // distance a push of 1 has covered after n ticks
+const W_SUM = new Float64Array(64); // distance n pushes of 1, one per tick, have covered
+for (let n = 1; n < 64; n++) {
+  S_SUM[n] = S_SUM[n - 1]! + AIR ** (n - 1);
+  W_SUM[n] = W_SUM[n - 1]! + S_SUM[n]!;
+}
+
+/** Ticks left in which the body still moves sideways above height h; -1 when it is already too low. */
+export function ticksAbove(y: number, vy: number, h: number, gravity = GRAVITY): number {
+  let n = 0;
+  for (; n < 62; n++) {
+    if (Math.abs(vy) < TINY) vy = 0;
+    const next = y + vy;
+    if (next < h - 1e-9 && vy <= 0) return y >= h - 1e-9 ? n : -1;
+    y = next;
+    vy = (vy - gravity) * DRAG;
+  }
+  return n;
+}
+
+/** Shortest way to the landing round the walls, as a map over the area of the jump. */
+class WayField {
+  static readonly STEP = 0.125;
+  readonly w: number;
+  readonly d: number;
+  readonly dist: Float32Array;
+  private readonly next: Int32Array;
+  constructor(
+    terrain: Terrain,
+    readonly x0: number,
+    readonly z0: number,
+    x1: number,
+    z1: number,
+    yLow: number,
+    yHigh: number,
+    landings: Surface[]
+  ) {
+    const G = WayField.STEP;
+    this.w = Math.round((x1 - x0) / G) + 1;
+    this.d = Math.round((z1 - z0) / G) + 1;
+    const size = this.w * this.d;
+    this.dist = new Float32Array(size).fill(Infinity);
+    this.next = new Int32Array(size).fill(-1);
+    // feet heights the arc can pass through, as bits: a set bit is blocked
+    const levels = 30;
+    const unit = Math.max(0.05, (yHigh - yLow) / (levels - 1));
+    const all = 2 ** levels - 1;
+    const mask = new Int32Array(size);
+    const pad = HALF + 0.005;
+    for (let cy = Math.floor(yLow) - 1; cy <= Math.floor(yHigh + BODY); cy++)
+      for (let cz = Math.floor(z0) - 1; cz <= Math.floor(z1) + 1; cz++)
+        for (let cx = Math.floor(x0) - 1; cx <= Math.floor(x1) + 1; cx++) {
+          const c = terrain.cell(cx, cy, cz);
+          const b = c.kind & (Kind.Lava | Kind.Unknown) ? Float64Array.of(cx, cy, cz, cx + 1, cy + 1, cz + 1) : c.boxes;
+          if (!b) continue;
+          for (let k = 0; k < b.length; k += 6) {
+            let bits = 0;
+            for (let l = 0; l < levels; l++) {
+              const y = yLow + l * unit;
+              if (b[k + 1]! < y + BODY - 1e-4 && b[k + 4]! > y + 1e-4) bits |= 1 << l;
+            }
+            if (!bits) continue;
+            const ix0 = Math.max(0, Math.ceil((b[k]! - pad - x0) / G + 1e-6));
+            const ix1 = Math.min(this.w - 1, Math.floor((b[k + 3]! + pad - x0) / G - 1e-6));
+            const iz0 = Math.max(0, Math.ceil((b[k + 2]! - pad - z0) / G + 1e-6));
+            const iz1 = Math.min(this.d - 1, Math.floor((b[k + 5]! + pad - z0) / G - 1e-6));
+            for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) mask[iz * this.w + ix]! |= bits;
+          }
+        }
+    // start from every spot one can stand on over there
+    const heap: number[] = [];
+    const push = (i: number) => {
+      heap.push(i);
+      let c = heap.length - 1;
+      while (c > 0) {
+        const p = (c - 1) >> 1;
+        if (this.dist[heap[p]!]! <= this.dist[heap[c]!]!) break;
+        [heap[p], heap[c]] = [heap[c]!, heap[p]!];
+        c = p;
+      }
+    };
+    const pop = (): number => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let p = 0;
+        for (;;) {
+          let c = 2 * p + 1;
+          if (c >= heap.length) break;
+          if (c + 1 < heap.length && this.dist[heap[c + 1]!]! < this.dist[heap[c]!]!) c++;
+          if (this.dist[heap[p]!]! <= this.dist[heap[c]!]!) break;
+          [heap[p], heap[c]] = [heap[c]!, heap[p]!];
+          p = c;
+        }
+      }
+      return top;
+    };
+    const reach = HALF - 0.04;
+    for (const s of landings) {
+      const lvl = 1 << Math.min(levels - 1, Math.max(0, Math.round((s.h - yLow) / unit)));
+      for (let iz = Math.max(0, Math.ceil((s.z0 - reach - z0) / G)); iz <= Math.min(this.d - 1, Math.floor((s.z1 + reach - z0) / G)); iz++)
+        for (let ix = Math.max(0, Math.ceil((s.x0 - reach - x0) / G)); ix <= Math.min(this.w - 1, Math.floor((s.x1 + reach - x0) / G)); ix++) {
+          const i = iz * this.w + ix;
+          if (mask[i]! & lvl || this.dist[i] === 0) continue;
+          this.dist[i] = 0;
+          push(i);
+        }
+    }
+    const around: Array<[number, number, number]> = [];
+    for (let dz = -2; dz <= 2; dz++)
+      for (let dx = -2; dx <= 2; dx++) {
+        const l = Math.hypot(dx, dz);
+        if (l > 0 && l < 2.3 && l !== 2) around.push([dx, dz, l * G]);
+      }
+    const done = new Uint8Array(size);
+    while (heap.length) {
+      const i = pop();
+      if (done[i]) continue;
+      done[i] = 1;
+      const ix = i % this.w;
+      const iz = (i - ix) / this.w;
+      for (const [dx, dz, l] of around) {
+        const jx = ix + dx;
+        const jz = iz + dz;
+        if (jx < 0 || jz < 0 || jx >= this.w || jz >= this.d) continue;
+        const j = jz * this.w + jx;
+        if (done[j] || mask[j]! === all) continue;
+        // a knight's step must not cut through a corner
+        if (Math.abs(dx) + Math.abs(dz) === 3) {
+          const mx = ix + Math.trunc(dx / 2);
+          const mz = iz + Math.trunc(dz / 2);
+          if (mask[mz * this.w + mx]! === all || mask[(jz - Math.trunc(dz / 2)) * this.w + (jx - Math.trunc(dx / 2))]! === all) continue;
+        }
+        const nd = this.dist[i]! + l;
+        if (nd < this.dist[j]! - 1e-6) {
+          this.dist[j] = nd;
+          this.next[j] = i;
+          push(j);
+        }
+      }
+    }
+  }
+
+  private index(x: number, z: number): number {
+    const ix = Math.round((x - this.x0) / WayField.STEP);
+    const iz = Math.round((z - this.z0) / WayField.STEP);
+    if (ix < 0 || iz < 0 || ix >= this.w || iz >= this.d) return -1;
+    return iz * this.w + ix;
+  }
+
+  at(x: number, z: number): number {
+    const i = this.index(x, z);
+    if (i < 0) return Infinity;
+    const d = this.dist[i]!;
+    if (d < Infinity) return d;
+    // a spot right at a wall falls on a blocked grid point: ask its neighbours
+    let best = Infinity;
+    for (const j of [i - 1, i + 1, i - this.w, i + this.w]) if (j >= 0 && j < this.dist.length && this.dist[j]! < best) best = this.dist[j]!;
+    return best + WayField.STEP;
+  }
+
+  /** Which way to go from here: towards the point about `ahead` blocks further along the way. */
+  heading(x: number, z: number, ahead: number): { x: number; z: number } | null {
+    let i = this.index(x, z);
+    if (i < 0) return null;
+    if (this.dist[i] === Infinity) {
+      let best = -1;
+      for (const j of [i - 1, i + 1, i - this.w, i + this.w]) if (j >= 0 && j < this.dist.length && (best < 0 || this.dist[j]! < this.dist[best]!)) best = j;
+      if (best < 0 || this.dist[best] === Infinity) return null;
+      i = best;
+    }
+    const from = this.dist[i]!;
+    let j = i;
+    while (this.next[j]! >= 0 && from - this.dist[j]! < ahead) j = this.next[j]!;
+    if (j === i) return null;
+    const hx = this.x0 + (j % this.w) * WayField.STEP - x;
+    const hz = this.z0 + Math.floor(j / this.w) * WayField.STEP - z;
+    const l = Math.hypot(hx, hz);
+    return l < 1e-6 ? null : { x: hx / l, z: hz / l };
+  }
+}
+
+/** One way to reach the lip: where it starts, how it runs, where it arrives. */
+interface RunUp {
+  start: Point;
+  yaw: number;
+  stride: Stride;
+  /** spot the run is aimed at, still carried by the ground */
+  lip: { x: number; z: number };
+  score: number;
+}
+
+/** A straight approach on level ground: sprint, then maybe jump on the spot again and again to carry more speed. */
+interface Stride {
+  ticks: number;
+  hops: number;
+  /** distance from standing still to the end of the approach */
+  dist: number;
+  /** length of its last tick */
+  last: number;
+  /** speed carried into the next tick */
+  speed: number;
+}
+
+const NODE = 9; // x y z vx vy vz yaw flags parent
+const FLAG_WALK = 1; // touched a wall: a player stops sprinting
+const FLAG_IDLE = 2; // no key
+const FLAG_BACK = 4; // back key
+const FLAG_STEP = 8; // a step on the ground
+const FLAG_JUMP = 16; // the tick that leaves the ground
+/** Keep this much air to a wall in flight. */
+const WALL_GAP = 0.012;
+
+export interface SolveOptions {
+  /** how far back to look for a run-up, in blocks */
+  runUp?: number;
+  /** search harder: more take-off spots and a wider search in the air */
+  effort?: number;
+  /** start exactly here instead of choosing a spot */
+  from?: Point;
+  /** the bot is here now: prefer a start close by */
+  near?: Point;
+  /** heading the bot has now (its mouse steps are counted from there) */
+  yaw?: number;
+}
+
+/**
+ * Plans one jump from the platform around `from` to the platform around `to`
+ * (feet cells). Yields now and then so the caller can let other work run.
+ */
+export class JumpSolver {
+  readonly terrain: Terrain;
+  private readonly st: EngineState;
+  private readonly physics: { simulatePlayer(s: unknown, w: unknown): unknown };
+  private readonly softGround: boolean;
+  private readonly strideCache = new Map<string, Stride[]>();
+  private readonly gravity: number;
+  private readonly jumpSpeed: number;
+  /** counts physics ticks, for tests and tuning */
+  work = 0;
+
+  constructor(
+    private readonly bot: Bot,
+    centre: Point,
+    terrain?: Terrain
+  ) {
+    this.terrain = terrain ?? new Terrain((p) => bot.blockAt(p as never, false), centre);
+    this.st = newState(bot);
+    this.physics = (bot as unknown as { physics: { simulatePlayer(s: unknown, w: unknown): unknown } }).physics;
+    this.softGround = !engineSlowsOnSoulSand(bot.version ?? "1.21");
+    this.gravity = GRAVITY;
+    this.jumpSpeed = JUMP_SPEED + 0.1 * (this.st.jumpBoost || 0);
+  }
+
+  /** One tick of the real engine on the shared state. */
+  private tick(): void {
+    const s = this.st;
+    const vy = s.vel.y;
+    this.physics.simulatePlayer(s, this.terrain);
+    if (this.softGround) slowOnSoftGround(this.terrain.getBlock, { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: s.control.sneak }, vy);
+    this.work += 10;
+  }
+
+  private rest(p: Point): void {
+    const s = this.st;
+    s.pos.set(p.x, p.y, p.z);
+    s.vel.set(0, -GRAVITY * DRAG, 0);
+    s.onGround = true;
+    s.isInWeb = false;
+    s.jumpTicks = 0;
+    s.jumpQueued = false;
+    this.keys(null);
+  }
+
+  private keys(k: JumpInput | null): void {
+    const c = this.st.control;
+    c.forward = k?.forward ?? false;
+    c.back = k?.back ?? false;
+    c.sprint = k?.sprint ?? false;
+    c.jump = k?.jump ?? false;
+    c.sneak = k?.sneak ?? false;
+    if (k) this.st.yaw = k.yaw;
+  }
+
+  /** Straight approaches on this kind of floor under this much headroom, flown in the engine on an endless flat one. */
+  private strides(kind: number, block: Block, headroom: number): Stride[] {
+    const soft = kind & (Kind.Soul | Kind.Slime | Kind.Ice);
+    const low = headroom < BODY + jumpHeight(this.jumpSpeed, this.gravity);
+    const key = `${soft ? block.type : -1}:${low ? headroom.toFixed(3) : "-"}`;
+    const known = this.strideCache.get(key);
+    if (known) return known;
+    const top = soft ? Math.max(...block.shapes.map((s) => s[4]!)) : 1;
+    const stand = top - 1;
+    const over = Math.floor(stand + headroom + 1e-9);
+    const make = (name: string, type: number, shapes: number[][]) => ({ ...block, name, type, shapes, isWaterlogged: false, position: new Vec3(0, 0, 0) });
+    const floor = make(soft ? block.name : "stone", soft ? block.type : 1, [[0, 0, 0, 1, top, 1]]);
+    const roof = make("stone", 1, [[0, stand + headroom - over, 0, 1, 1, 1]]);
+    const air = make("air", 0, []);
+    const flat = {
+      getBlock: (p: Point) => {
+        const y = Math.floor(p.y);
+        const b = { ...(y < 0 ? floor : low && y === over ? roof : air) };
+        b.position = new Vec3(Math.floor(p.x), y, Math.floor(p.z));
+        return b;
+      }
+    };
+    const s = this.st;
+    let last = 0;
+    const step = (jump: boolean) => {
+      const vy = s.vel.y;
+      last = s.pos.z;
+      s.control.jump = jump;
+      this.physics.simulatePlayer(s, flat);
+      if (this.softGround) slowOnSoftGround(flat.getBlock as never, { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: false }, vy);
+      last = s.pos.z - last;
+    };
+    const out: Stride[] = [];
+    const begin = (n: number) => {
+      this.rest({ x: 0.5, y: stand, z: 0 });
+      this.keys({ yaw: Math.PI, forward: true, back: false, sprint: true, jump: false, sneak: false });
+      last = 0;
+      for (let i = 0; i < n; i++) step(false);
+    };
+    for (const n of soft & Kind.Ice ? [0, 2, 5, 9, 14, 20, 28] : [0, 1, 2, 3, 4, 6, 9]) {
+      begin(n);
+      if (n === 0 || s.onGround) out.push({ ticks: n, hops: 0, dist: s.pos.z, last, speed: s.vel.z });
+    }
+    for (const n of [0, 2, 5]) {
+      begin(n);
+      for (let k = 1; k <= (low ? 6 : 2); k++) {
+        if (!s.onGround) break;
+        step(true);
+        let t = 0;
+        while (!s.onGround && t++ < 30) step(false);
+        if (t < 1) break;
+        out.push({ ticks: n, hops: k, dist: s.pos.z, last, speed: s.vel.z });
+      }
+    }
+    this.strideCache.set(key, out);
+    return out;
+  }
+
+  // ---------------------------------------------------------------- used while a plan is played
+
+  /** What the last plan was made for, so it can be fitted to the real start spot. */
+  private target: { land: Surface[]; h: number; strict: boolean; way: WayField; box: Box; run: RunUp } | null = null;
+
+  /**
+   * The plan from where the bot really stands, a few hundredths off: the same run-up, and
+   * the same keys in the air when they still land, else the flight is searched again.
+   */
+  refit(plan: JumpPlan, at: Point, yaw: number): JumpPlan | null {
+    const t = this.target;
+    if (!t) return null;
+    const same = this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t.land, t.h, t.strict);
+    if (same && same.margin > plan.margin - 0.01) return same;
+    let best = same;
+    for (const effort of [1.5, 4]) {
+      const again = this.tryRun({ ...t.run, start: { ...at } }, yaw, t.way, t.land, t.box, t.h, t.strict, effort);
+      if (again && (!best || again.margin > best.margin)) best = again;
+      if (best) return best;
+    }
+    return null;
+  }
+
+  /** From how many of four spots 4 mm around the start does the jump still work? */
+  private holdsAround(plan: JumpPlan, yaw: number, t: NonNullable<JumpSolver["target"]>, effort: number): number {
+    let held = 0;
+    for (const [dx, dz] of [[0.004, 0], [-0.004, 0], [0, 0.004], [0, -0.004]] as const) {
+      const at = { x: plan.start.x + dx, y: plan.start.y, z: plan.start.z + dz };
+      if (!this.terrain.carries(at.x, at.y, at.z, 0.004)) continue;
+      if (this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t.land, t.h, t.strict) || this.tryRun({ ...t.run, start: at }, yaw, t.way, t.land, t.box, t.h, t.strict, effort)) held++;
+    }
+    return held;
+  }
+
+  /** Where the bot would come to rest from this state: `first` for one tick, then no key but maybe crouching. */
+  private coast(from: { pos: Point; vel: Point }, first: JumpInput | null, sneak: boolean): Point | null {
+    const s = this.st;
+    s.pos.set(from.pos.x, from.pos.y, from.pos.z);
+    s.vel.set(from.vel.x, from.vel.y, from.vel.z);
+    s.onGround = true;
+    s.isInWeb = false;
+    s.jumpTicks = 0;
+    s.jumpQueued = false;
+    const idle: JumpInput = { yaw: first?.yaw ?? s.yaw, forward: false, back: false, sprint: false, jump: false, sneak };
+    for (let t = 0; t < 70; t++) {
+      this.keys(t === 0 && first ? first : idle);
+      this.tick();
+      if (s.pos.y < from.pos.y - 0.7) return null;
+      if (Math.abs(s.vel.x) < TINY && Math.abs(s.vel.z) < TINY) break;
+    }
+    if (!s.onGround && !this.bouncing()) return null;
+    return { x: s.pos.x, y: s.pos.y, z: s.pos.z };
+  }
+
+  /**
+   * Key press that brings the bot nearer to a spot on its platform, or null once nothing
+   * gets it closer. Every option is tried out first, so it never walks off an edge.
+   */
+  approach(from: { pos: Point; vel: Point; yaw: number }, to: Point, close = 0.004): JumpInput | null {
+    const off = (p: Point | null) => (p ? Math.hypot(p.x - to.x, p.z - to.z) : Infinity);
+    const still = this.coast(from, null, true);
+    const now = off(still);
+    if (!still) return null;
+    if (now < close) return null;
+    const dir = Math.atan2(to.x - still.x, to.z - still.z);
+    let best: { k: JumpInput; d: number } | null = null;
+    const consider = (a: number, sneak: boolean) => {
+      const k: JumpInput = { yaw: snapYaw(from.yaw, Math.atan2(-Math.sin(a), -Math.cos(a))), forward: true, back: false, sprint: false, jump: false, sneak };
+      const r = this.coast(from, k, true);
+      return { k, r, d: off(r) };
+    };
+    // far away: just walk, crouching near the end
+    if (now > 0.3) {
+      for (const a of [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]) {
+        for (const sneak of now > 0.9 ? [false, true] : [true]) {
+          const c = consider(dir + a, sneak);
+          if (c.r && c.d < (best?.d ?? now) - 0.005) best = c;
+        }
+        if (best && Math.abs(a) >= 0.5) break;
+      }
+      return best?.k ?? null;
+    }
+    // close: one tap straight at it, or two taps that add up to exactly the way left
+    const one = consider(dir, true);
+    best = one.r && one.d < now - 0.002 ? one : null;
+    const tap = one.r ? Math.hypot(one.r.x - still.x, one.r.z - still.z) : 0.06;
+    for (let i = 0; i < 24; i++) {
+      const c = consider(dir + (i / 24) * 2 * Math.PI, true);
+      if (!c.r) continue;
+      const d = Math.abs(c.d - tap) + 0.003;
+      if (d < Math.min(best?.d ?? Infinity, now - 0.002)) best = { k: c.k, d };
+    }
+    return best?.k ?? null;
+  }
+
+  // ---------------------------------------------------------------- flight
+
+  private nodes = new Float64Array(NODE * 4096);
+  private count = 0;
+  private readonly hits: number[] = [];
+
+  private node(): number {
+    if ((this.count + 1) * NODE > this.nodes.length) {
+      const more = new Float64Array(this.nodes.length * 2);
+      more.set(this.nodes);
+      this.nodes = more;
+    }
+    return this.count++ * NODE;
+  }
+
+  /**
+   * One tick for node i into node o: `ax,az` is the push of the keys, `keep` the friction after it.
+   * 0 flying, 1 standing on something, 2 ran into a side, 3 needs the engine (ladder, water, web).
+   */
+  private fly(i: number, o: number, ax: number, az: number, keep: number, jump = false): number {
+    const N = this.nodes;
+    this.work++;
+    let vx = N[i + 3]!;
+    let vy = N[i + 4]!;
+    let vz = N[i + 5]!;
+    if (Math.abs(vx) < TINY) vx = 0;
+    if (Math.abs(vy) < TINY) vy = 0;
+    if (Math.abs(vz) < TINY) vz = 0;
+    if (jump) vy = this.jumpSpeed;
+    vx += ax;
+    vz += az;
+    const x = N[i]!;
+    const y = N[i + 1]!;
+    const z = N[i + 2]!;
+    let dx = vx;
+    let dy = vy;
+    let dz = vz;
+    const qx0 = x - HALF + Math.min(0, dx);
+    const qx1 = x + HALF + Math.max(0, dx);
+    const qy0 = y + Math.min(0, dy);
+    const qy1 = y + BODY + Math.max(0, dy);
+    const qz0 = z - HALF + Math.min(0, dz);
+    const qz1 = z + HALF + Math.max(0, dz);
+    const hits = this.hits;
+    hits.length = 0;
+    let special = 0;
+    for (let cy = Math.floor(qy0) - 1; cy <= Math.floor(qy1); cy++)
+      for (let cz = Math.floor(qz0 - WALL_GAP); cz <= Math.floor(qz1 + WALL_GAP); cz++)
+        for (let cx = Math.floor(qx0 - WALL_GAP); cx <= Math.floor(qx1 + WALL_GAP); cx++) {
+          const c = this.terrain.cell(cx, cy, cz);
+          if (c.kind && cy >= Math.floor(qy0)) special |= c.kind;
+          const b = c.boxes;
+          if (!b) continue;
+          for (let k = 0; k < b.length; k += 6)
+            if (b[k]! < qx1 + WALL_GAP && b[k + 3]! > qx0 - WALL_GAP && b[k + 1]! < qy1 && b[k + 4]! > qy0 && b[k + 2]! < qz1 + WALL_GAP && b[k + 5]! > qz0 - WALL_GAP)
+              hits.push(b[k]!, b[k + 1]!, b[k + 2]!, b[k + 3]!, b[k + 4]!, b[k + 5]!);
+        }
+    if (special & SPECIAL) return 3;
+    let result = 0;
+    let nvy = vy;
+    if (hits.length) {
+      const x0 = x - HALF;
+      const x1 = x + HALF;
+      const z0 = z - HALF;
+      const z1 = z + HALF;
+      for (let k = 0; k < hits.length; k += 6)
+        if (hits[k]! < x1 && hits[k + 3]! > x0 && hits[k + 2]! < z1 && hits[k + 5]! > z0) {
+          if (dy > 0 && y + BODY <= hits[k + 1]!) dy = Math.min(hits[k + 1]! - (y + BODY), dy);
+          else if (dy < 0 && y >= hits[k + 4]!) dy = Math.max(hits[k + 4]! - y, dy);
+        }
+      const y0 = y + dy;
+      const y1 = y0 + BODY;
+      for (let k = 0; k < hits.length; k += 6)
+        if (hits[k + 1]! < y1 && hits[k + 4]! > y0 && hits[k + 2]! < z1 && hits[k + 5]! > z0) {
+          if (dx > 0 && x1 <= hits[k]!) dx = Math.min(hits[k]! - x1, dx);
+          else if (dx < 0 && x0 >= hits[k + 3]!) dx = Math.max(hits[k + 3]! - x0, dx);
+        }
+      for (let k = 0; k < hits.length; k += 6)
+        if (hits[k + 1]! < y1 && hits[k + 4]! > y0 && hits[k]! < x1 + dx && hits[k + 3]! > x0 + dx) {
+          if (dz > 0 && z1 <= hits[k + 2]!) dz = Math.min(hits[k + 2]! - z1, dz);
+          else if (dz < 0 && z0 >= hits[k + 5]!) dz = Math.max(hits[k + 5]! - z0, dz);
+        }
+      if (dy !== vy) {
+        nvy = 0;
+        if (vy < 0) result = 1;
+      }
+      if (dx !== vx || dz !== vz) {
+        if (dx !== vx) vx = 0;
+        if (dz !== vz) vz = 0;
+        result = 2;
+      } else {
+        // the game may move the other axis first, and a corner shaved by a hair is no plan
+        for (let k = 0; k < hits.length; k += 6) {
+          if (hits[k + 1]! >= y1 - 1e-7 || hits[k + 4]! <= y0 + 1e-7) continue;
+          const nx = x + dx;
+          const nz = z + dz;
+          if (hits[k]! < x1 && hits[k + 3]! > x0 && hits[k + 2]! < nz + HALF && hits[k + 5]! > nz - HALF) result = 2;
+          else if (hits[k]! < nx + HALF + WALL_GAP && hits[k + 3]! > nx - HALF - WALL_GAP && hits[k + 2]! < nz + HALF + WALL_GAP && hits[k + 5]! > nz - HALF - WALL_GAP) result = 2;
+        }
+      }
+    }
+    N[o] = x + dx;
+    N[o + 1] = y + dy;
+    N[o + 2] = z + dz;
+    N[o + 3] = vx * keep;
+    N[o + 4] = (nvy - this.gravity) * DRAG;
+    N[o + 5] = vz * keep;
+    return result;
+  }
+
+  /** The same tick through the engine, for cells the fast copy does not know. */
+  private flyEngine(i: number, o: number, k: JumpInput): number {
+    const N = this.nodes;
+    const s = this.st;
+    s.pos.set(N[i]!, N[i + 1]!, N[i + 2]!);
+    s.vel.set(N[i + 3]!, N[i + 4]!, N[i + 5]!);
+    s.onGround = false;
+    s.isInWeb = false;
+    s.jumpTicks = 0;
+    s.jumpQueued = false;
+    this.keys(k);
+    this.tick();
+    N[o] = s.pos.x;
+    N[o + 1] = s.pos.y;
+    N[o + 2] = s.pos.z;
+    N[o + 3] = s.vel.x;
+    N[o + 4] = s.vel.y;
+    N[o + 5] = s.vel.z;
+    if (s.isInWater || s.isInLava || s.isInWeb) return 2;
+    return s.onGround ? 1 : s.isCollidedHorizontally ? 2 : 0;
+  }
+
+  /** Plan a jump; the generator returns the plan or null and yields in between. */
+  *solve(from: Point, to: Point, options: SolveOptions = {}): Generator<void, JumpPlan | null, void> {
+    const effort = options.effort ?? 1;
+    const land = this.landing(to);
+    if (!land.length) return null;
+    const near = this.terrain.platform(from, 2).filter((s) => !(this.floorKind(s) & (Kind.Honey | Kind.Climb)));
+    if (!near.length) return null;
+    const h = land[0]!.h;
+    const hTake = Math.max(...near.map((s) => s.h));
+    const x0 = Math.min(...near.map((s) => s.x0), ...land.map((s) => s.x0)) - 2.5;
+    const x1 = Math.max(...near.map((s) => s.x1), ...land.map((s) => s.x1)) + 2.5;
+    const z0 = Math.min(...near.map((s) => s.z0), ...land.map((s) => s.z0)) - 2.5;
+    const z1 = Math.max(...near.map((s) => s.z1), ...land.map((s) => s.z1)) + 2.5;
+    const peak = hTake + jumpHeight(this.jumpSpeed, this.gravity);
+    if (h > peak - 1e-6) return null;
+    const way = new WayField(this.terrain, x0, z0, x1, z1, Math.min(h, hTake), peak, land);
+    yield;
+    const box = landBounds(land);
+    const runs = this.runs(options.near ?? { x: from.x + 0.5, y: from.y, z: from.z + 0.5 }, near, way, h, options.runUp ?? 9, effort, options.from);
+    yield;
+    let best: JumpPlan | null = null;
+    let tried = 0;
+    let solved = 0;
+    const tries = Math.round(70 * effort);
+    const yaw0 = options.yaw ?? 0;
+    for (const strict of [true, false]) {
+      for (const run of runs) {
+        if (tried++ >= tries) break;
+        const plan = this.tryRun(run, yaw0, way, land, box, h, strict, effort);
+        if (plan) {
+          solved++;
+          // the bot stands a few millimetres off in the end: a plan that only works from one exact spot is a last resort
+          const held = this.holdsAround(plan, yaw0, { land, h, strict, way, box, run }, effort);
+          if (held < 4) plan.margin = Math.min(plan.margin, 0.004 + held * 0.002);
+          if (!best || plan.margin > best.margin + 0.02) {
+            best = plan;
+            this.target = { land, h, strict, way, box, run };
+          }
+          if (best.margin > 0.12 || solved >= 6) return best;
+        }
+        yield;
+      }
+      if (best) return best;
+      tried = 0;
+    }
+    return best;
+  }
+
+  /** The tops around the landing cell at its own height. */
+  private landing(to: Point): Surface[] {
+    const all = this.terrain.platform(to, 2, 25);
+    if (!all.length) return [];
+    // prefer the top nearest to the asked height
+    const main = all.filter((s) => s.cx === Math.floor(to.x) && s.cz === Math.floor(to.z)).sort((a, b) => Math.abs(a.h - to.y) - Math.abs(b.h - to.y))[0];
+    if (!main) return [];
+    return [main, ...all.filter((s) => s !== main && Math.abs(s.h - main.h) < 1e-4)];
+  }
+
+  private floorKind(s: Surface): number {
+    return this.floorCell(s).kind;
+  }
+
+  private floorCell(s: Surface): Cell {
+    const y = Math.floor(s.h - 0.001);
+    const c = this.terrain.cell(s.cx, y, s.cz);
+    return c.boxes ? c : this.terrain.cell(s.cx, y - 1, s.cz);
+  }
+
+  /** Can the bot run in a straight line between two spots on this level? */
+  private clearRun(ax: number, az: number, bx: number, bz: number, h: number): boolean {
+    const l = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(1, Math.ceil(l / 0.2));
+    for (let i = 0; i <= steps; i++) {
+      const x = ax + ((bx - ax) * i) / steps;
+      const z = az + ((bz - az) * i) / steps;
+      if (!this.terrain.carries(x, h, z, 0.005) || !this.terrain.bodyFree(x, h, z, 0.01)) return false;
+    }
+    return true;
+  }
+
+  /** Free height above a spot, up to what a jump can use. */
+  private headroom(x: number, y: number, z: number): number {
+    const most = BODY + jumpHeight(this.jumpSpeed, this.gravity) + 0.01;
+    let room = most;
+    for (let cy = Math.floor(y + 1); cy <= Math.floor(y + most); cy++)
+      for (let cz = Math.floor(z - HALF); cz <= Math.floor(z + HALF); cz++)
+        for (let cx = Math.floor(x - HALF); cx <= Math.floor(x + HALF); cx++) {
+          const b = this.terrain.cell(cx, cy, cz).boxes;
+          if (!b) continue;
+          for (let k = 0; k < b.length; k += 6)
+            if (b[k]! < x + HALF && b[k + 3]! > x - HALF && b[k + 2]! < z + HALF && b[k + 5]! > z - HALF && b[k + 1]! >= y + BODY - 1e-6) room = Math.min(room, b[k + 1]! - y);
+        }
+    return room;
+  }
+
+  /**
+   * Every sensible way to arrive at the lip, best first. The slow ones come first within
+   * each kind, and the kinds take turns, so one bad guess about a ceiling does not eat
+   * all the tries. With `at` the run starts exactly there.
+   */
+  private runs(from: Point, near: Surface[], way: WayField, h: number, maxRun: number, effort: number, at?: Point): RunUp[] {
+    const kinds = new Map<string, RunUp[]>();
+    const consider = (px: number, pz: number, s: Surface, dMin: number) => {
+      const d = way.at(px, pz);
+      if (d === Infinity || d > dMin + 1.7) return;
+      const cell = this.floorCell(s);
+      if (!cell.block) return;
+      const room = this.headroom(px, s.h, pz);
+      const n = flightTicks(this.jumpSpeed, this.gravity, h - s.h, room - BODY);
+      if (n < 1) return;
+      const head = way.heading(px, pz, 1.2) ?? { x: 0, z: 1 };
+      const base = Math.atan2(head.x, head.z);
+      const degs = new Set<number>();
+      for (const off of [0, 12, -12, 25, -25, 45, -45]) degs.add(Math.round((base * 180) / Math.PI + off));
+      for (let a = -180; a < 180; a += 45) if (Math.abs(wrap((a * Math.PI) / 180 - base)) < 1.0) degs.add(a);
+      // what is left over (or missing) at the far side, flying the way that leads round the walls
+      const spare = (x: number, z: number, vx: number, vz: number, step: boolean): number => {
+        let hd = way.heading(x, z, 1.0) ?? head;
+        if (step) {
+          vx += hd.x * 0.1274;
+          vz += hd.z * 0.1274;
+          x += vx;
+          z += vz;
+          vx *= 0.546;
+          vz *= 0.546;
+          hd = way.heading(x, z, 1.0) ?? hd;
+        }
+        vx += hd.x * 0.3274;
+        vz += hd.z * 0.3274;
+        x += vx;
+        z += vz;
+        const left = way.at(x, z);
+        if (left === Infinity) return -9;
+        hd = way.heading(x, z, 1.0) ?? hd;
+        return (vx * hd.x + vz * hd.z) * 0.546 * S_SUM[n - 1]! + SPRINT_AIR * W_SUM[n - 1]! - left;
+      };
+      for (const st of this.strides(cell.kind, cell.block, room)) {
+        if (st.dist > maxRun) continue;
+        for (const deg of st.ticks || st.hops ? degs : [Math.round((base * 180) / Math.PI)]) {
+          const a = (deg * Math.PI) / 180;
+          const ux = Math.sin(a);
+          const uz = Math.cos(a);
+          // a run is aimed at the last spot that carries; after a hop the feet may end one tick beyond it
+          const over = st.hops ? st.last : 0;
+          const ex = px + ux * over;
+          const ez = pz + uz * over;
+          const far = spare(ex, ez, ux * st.speed, uz * st.speed, !st.hops);
+          if (far < -0.3) continue;
+          const slow = st.hops ? far : spare(ex, ez, ux * st.speed, uz * st.speed, false);
+          const start = { x: ex - ux * st.dist, y: s.h, z: ez - uz * st.dist };
+          const score = Math.max(0, 0.3 - far) * 12 + Math.max(0, slow - 0.8) * 0.6 + (st.ticks + st.hops * 8) * 0.03 + 0.12 * Math.hypot(start.x - from.x, start.z - from.z);
+          const kind = `${Math.min(3, Math.ceil(st.ticks / 3))}:${st.hops}`;
+          const list = kinds.get(kind);
+          const run: RunUp = { start, yaw: Math.atan2(-ux, -uz), stride: st, lip: { x: px, z: pz }, score };
+          if (list) list.push(run);
+          else kinds.set(kind, [run]);
+        }
+      }
+    };
+    if (at) {
+      // aim the run at every spot it can reach from here
+      const s = near.find((q) => Math.abs(q.h - at.y) < 0.01 && insideBy([q], at.x, at.z) > 0) ?? near[0]!;
+      const cell = this.floorCell(s);
+      if (!cell.block) return [];
+      const head = way.heading(at.x, at.z, 1.2) ?? { x: 0, z: 1 };
+      const base = Math.atan2(head.x, head.z);
+      for (const st of this.strides(cell.kind, cell.block, this.headroom(at.x, at.y, at.z)))
+        for (let off = -60; off <= 60; off += 5) {
+          const a = base + (off * Math.PI) / 180;
+          const over = st.hops ? st.last : 0;
+          const px = at.x + Math.sin(a) * (st.dist - over);
+          const pz = at.z + Math.cos(a) * (st.dist - over);
+          if (!this.terrain.carries(px, at.y, pz, 0.004)) continue;
+          kinds.set(`${st.ticks}:${st.hops}:${off}`, [{ start: { ...at }, yaw: Math.atan2(-Math.sin(a), -Math.cos(a)), stride: st, lip: { x: px, z: pz }, score: Math.abs(off) * 0.01 }]);
+          if (!st.ticks && !st.hops) break; // without a run the heading does not matter
+        }
+    } else {
+      const spots: Array<{ x: number; z: number; s: Surface }> = [];
+      const edge = HALF - 0.015;
+      let dMin = Infinity;
+      const seen = new Set<string>();
+      for (const s of near) {
+        const gap = effort > 1 ? 0.14 : 0.22;
+        const nx = Math.max(1, Math.ceil((s.x1 - s.x0 + 2 * edge) / gap));
+        const nz = Math.max(1, Math.ceil((s.z1 - s.z0 + 2 * edge) / gap));
+        for (let i = 0; i <= nx; i++)
+          for (let j = 0; j <= nz; j++) {
+            const x = s.x0 - edge + ((s.x1 - s.x0 + 2 * edge) * i) / nx;
+            const z = s.z0 - edge + ((s.z1 - s.z0 + 2 * edge) * j) / nz;
+            const d = way.at(x, z);
+            const key = `${Math.round(x * 50)},${Math.round(z * 50)}`;
+            if (d === Infinity || seen.has(key) || !this.terrain.bodyFree(x, s.h, z, WALL_GAP)) continue;
+            seen.add(key);
+            dMin = Math.min(dMin, d);
+            spots.push({ x, z, s });
+          }
+      }
+      for (const p of spots) consider(p.x, p.z, p.s, dMin);
+    }
+    for (const list of kinds.values()) list.sort((a, b) => a.score - b.score);
+    // the floor under each run-up is only checked for the ones worth flying
+    const queues = [...kinds.values()].sort((a, b) => (a[0]?.score ?? 0) - (b[0]?.score ?? 0));
+    const keep: RunUp[] = [];
+    const wanted = Math.round(220 * effort);
+    for (let more = true; more && keep.length < wanted; ) {
+      more = false;
+      for (const q of queues) {
+        for (let r = q.shift(); r; r = q.shift()) {
+          if (!this.startable(r)) continue;
+          keep.push(r);
+          more = true;
+          break;
+        }
+      }
+    }
+    return keep;
+  }
+
+  private startable(r: RunUp): boolean {
+    const s = r.start;
+    const stands = () => this.terrain.carries(s.x, s.y, s.z, 0.012) && this.terrain.bodyFree(s.x, s.y, s.z, WALL_GAP);
+    if (!stands()) {
+      // the runway may be a step lower or higher where the run starts
+      const on = this.terrain.platform({ x: s.x, y: s.y, z: s.z }, 0)[0];
+      if (!on || Math.abs(on.h - s.y) > 0.6 || Math.abs(on.h - s.y) < 1e-6) return false;
+      s.y = on.h;
+      return stands();
+    }
+    if (r.stride.hops > 0) return this.groundAlong(s.x, s.z, r.lip.x, r.lip.z, s.y);
+    return r.stride.ticks === 0 || this.clearRun(s.x, s.z, r.lip.x, r.lip.z, s.y);
+  }
+
+  /** Ground all the way between two spots, so the bot can walk to the far one: a hop starts on this platform, not on the next one. */
+  private groundAlong(ax: number, az: number, bx: number, bz: number, h: number): boolean {
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.3));
+    for (let i = 0; i <= steps; i++) if (!this.terrain.carries(ax + ((bx - ax) * i) / steps, h, az + ((bz - az) * i) / steps, 0, 0.6)) return false;
+    return true;
+  }
+
+  /** Run, fly and stop for one run-up. Returns a plan the real engine has confirmed. */
+  private tryRun(run: RunUp, yaw0: number, way: WayField, land: Surface[], box: Box, h: number, strict: boolean, effort: number): JumpPlan | null {
+    const s = this.st;
+    const inputs: JumpInput[] = [];
+    const yaw = snapYaw(yaw0, run.yaw);
+    this.rest(run.start);
+    const press = (jump: boolean): boolean => {
+      const k: JumpInput = { yaw, forward: true, back: false, sprint: true, jump, sneak: false };
+      inputs.push(k);
+      this.keys(k);
+      this.tick();
+      return !s.isCollidedHorizontally && s.pos.y > run.start.y - 0.61;
+    };
+    for (let i = 0; i < run.stride.ticks; i++) if (!press(false) || (!s.onGround && !this.bouncing())) return null;
+    for (let k = 0; k < run.stride.hops; k++) {
+      if (!s.onGround || !press(true)) return null;
+      for (let t = 0; !s.onGround; t++) if (t > 30 || !press(false)) return null;
+    }
+    if (!s.onGround || this.onIceEdge()) return null;
+    const landings = this.flight(way, land, box, h, strict, effort);
+    let best: JumpPlan | null = null;
+    for (const node of landings.slice(0, 6)) {
+      const plan = this.confirm(run.start, yaw0, [...inputs, ...this.inputsTo(node, yaw)], land, h, strict);
+      if (plan && (!best || plan.margin > best.margin)) best = plan;
+      if (best && best.margin > 0.12) break;
+    }
+    return best;
+  }
+
+  /** On slime the feet leave the ground every other tick while walking. */
+  private bouncing(): boolean {
+    const s = this.st;
+    return this.terrain.getBlock({ x: s.pos.x, y: s.pos.y - 0.2, z: s.pos.z })?.name === "slime_block" && Math.abs(s.vel.y) < 0.1;
+  }
+
+  /** On ice the last tick beyond the block grips like stone here but not in the game. */
+  private onIceEdge(): boolean {
+    const p = this.st.pos;
+    if (this.terrain.cell(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z)).kind & Kind.Ice) return false;
+    for (const dx of [-HALF, HALF]) for (const dz of [-HALF, HALF]) if (this.terrain.cell(Math.floor(p.x + dx), Math.floor(p.y - 0.5), Math.floor(p.z + dz)).kind & Kind.Ice) return true;
+    return false;
+  }
+
+  private basePush: number | undefined;
+  /** Speed one sprint tick adds on ground of this inertia. */
+  private groundPush(inertia: number): number {
+    // one sprint tick from rest on plain ground, from the engine (speed effects included)
+    this.basePush ??= this.strides(0, { name: "stone", type: 1, shapes: [[0, 0, 0, 1, 1, 1]], position: new Vec3(0, 0, 0) }, 9).find((q) => q.ticks === 1 && !q.hops)!.dist;
+    const base = this.basePush;
+    const plain = 0.6 * 0.91;
+    return base * ((plain * plain * plain) / (inertia * inertia * inertia));
+  }
+
+  /** How soul sand under or behind the feet holds the next tick back. */
+  private softAt(x: number, y: number, z: number): number {
+    if (!this.softGround) return 1;
+    const at = (py: number) => this.terrain.cell(Math.floor(x), Math.floor(py), Math.floor(z)).kind & Kind.Soul;
+    return at(y) || at(y - 0.500001) ? 0.4 : 1;
+  }
+
+  /** One tick on the ground from node i, with or without leaving it. -1 when that is no good. */
+  private pushOff(i: number, dir: number, jump: boolean): number {
+    const o = this.node();
+    const N = this.nodes;
+    const under = this.terrain.cell(Math.floor(N[i]!), Math.floor(N[i + 1]! - 1), Math.floor(N[i + 2]!)).block;
+    const inertia = slipOf(under) * 0.91;
+    const ux = Math.sin(dir);
+    const uz = Math.cos(dir);
+    const push = this.groundPush(inertia) + (jump ? 0.2 : 0);
+    const r = this.fly(i, o, ux * push, uz * push, inertia, jump);
+    if (r !== (jump ? 0 : 1)) {
+      this.count--;
+      return -1;
+    }
+    const soft = this.softAt(N[o]!, N[o + 1]!, N[o + 2]!);
+    N[o + 3]! *= soft;
+    N[o + 5]! *= soft;
+    N[o + 6] = Math.atan2(-ux, -uz);
+    N[o + 7] = jump ? FLAG_JUMP : FLAG_STEP;
+    N[o + 8] = i;
+    return o;
+  }
+
+  /** Best ways through the air from the shared state (on the ground at the lip). */
+  private flight(way: WayField, land: Surface[], box: Box, h: number, strict: boolean, effort: number): number[] {
+    const s = this.st;
+    this.count = 0;
+    const root = this.node();
+    let N = this.nodes;
+    N[root] = s.pos.x;
+    N[root + 1] = s.pos.y;
+    N[root + 2] = s.pos.z;
+    N[root + 3] = s.vel.x;
+    N[root + 4] = -GRAVITY * DRAG;
+    N[root + 5] = s.vel.z;
+    N[root + 6] = 0;
+    N[root + 7] = 0;
+    N[root + 8] = -1;
+    const width = Math.round(14 * effort);
+    const landed: Array<{ n: number; score: number }> = [];
+    let level: number[] = [];
+    const heading = (i: number) => {
+      N = this.nodes;
+      const hd = way.heading(N[i]!, N[i + 2]!, 1.2);
+      return hd ? Math.atan2(hd.x, hd.z) : Math.atan2(N[i + 3]!, N[i + 5]!);
+    };
+    const leave = (i: number, offs: number[]) => {
+      const b = heading(i);
+      for (const off of offs) {
+        const o = this.pushOff(i, b + (off * Math.PI) / 180, true);
+        if (o >= 0) level.push(o);
+      }
+    };
+    leave(root, [0, 8, -8, 16, -16, 26, -26, 38, -38, 55, -55, 75, -75]);
+    // One more step first: the feet still count as on the ground for one tick past the edge.
+    // On ice that step would grip like stone here, on slime they are off the ground every other tick.
+    const under = this.terrain.cell(Math.floor(s.pos.x), Math.floor(s.pos.y - 0.2), Math.floor(s.pos.z)).kind;
+    if (!(under & Kind.Slime)) {
+      const b = heading(root);
+      const steps: number[] = [];
+      for (const off of [0, 12, -12, 30, -30, 55, -55, 90, -90]) {
+        const g = this.pushOff(root, b + (off * Math.PI) / 180, false);
+        if (g < 0) continue;
+        N = this.nodes;
+        if (under & Kind.Ice && !(this.terrain.cell(Math.floor(N[g]!), Math.floor(N[g + 1]! - 0.5), Math.floor(N[g + 2]!)).kind & Kind.Ice)) continue;
+        steps.push(g);
+      }
+      for (const g of steps) leave(g, [0, 12, -12, 28, -28, 50, -50, 75, -75]);
+    }
+    level = this.select(level, width * 2, way, box, h);
+    const maxTicks = 60;
+    for (let t = 1; t < maxTicks && level.length; t++) {
+      const next: number[] = [];
+      for (const i of level) {
+        N = this.nodes;
+        const walk = N[i + 7]! & FLAG_WALK;
+        const push = walk ? WALK_AIR : SPRINT_AIR;
+        const n = Math.max(0, ticksAbove(N[i + 1]!, N[i + 4]!, h, this.gravity));
+        // where it comes down without a key pressed, and the way it should be pushed instead
+        const cx = N[i]! + N[i + 3]! * S_SUM[n]!;
+        const cz = N[i + 2]! + N[i + 5]! * S_SUM[n]!;
+        const d = way.at(N[i]!, N[i + 2]!);
+        const hd = d > 0.3 ? way.heading(N[i]!, N[i + 2]!, Math.min(1.2, Math.max(0.5, d))) : null;
+        const aimX = clamp(cx, box.ax0, box.ax1) - cx;
+        const aimZ = clamp(cz, box.az0, box.az1) - cz;
+        const bases: number[] = [];
+        if (Math.hypot(aimX, aimZ) > 0.02) bases.push(Math.atan2(aimX, aimZ));
+        if (hd) bases.push(Math.atan2(hd.x, hd.z));
+        if (!bases.length) bases.push(Math.atan2(N[i + 3]!, N[i + 5]!));
+        const tried: number[] = [];
+        for (const b of bases)
+          for (const off of [0, 25, -25, 60, -60, 100, -100]) {
+            const a = b + (off * Math.PI) / 180;
+            if (tried.some((q) => Math.abs(wrap(q - a)) < 0.12)) continue;
+            tried.push(a);
+            this.expand(i, next, landed, Math.sin(a), Math.cos(a), push, walk, strict, land, box, h);
+          }
+        // hands off the keys, and pulling back
+        this.expand(i, next, landed, 0, 0, 0, walk, strict, land, box, h);
+        N = this.nodes;
+        const y = N[i + 6]!;
+        this.expand(i, next, landed, Math.sin(y), Math.cos(y), -WALK_AIR, walk, strict, land, box, h);
+      }
+      level = this.select(next, width, way, box, h);
+    }
+    landed.sort((a, b) => a.score - b.score);
+    return landed.map((l) => l.n);
+  }
+
+  /** push < 0 pulls back along the current heading (ux,uz is then sin/cos of the yaw) */
+  private expand(i: number, next: number[], landed: Array<{ n: number; score: number }>, ux: number, uz: number, push: number, walk: number, strict: boolean, land: Surface[], box: Box, h: number): void {
+    const o = this.node();
+    let N = this.nodes;
+    const ax = push < 0 ? ux * WALK_AIR : ux * push;
+    const az = push < 0 ? uz * WALK_AIR : uz * push;
+    let r = this.fly(i, o, ax, az, AIR);
+    N = this.nodes;
+    const yaw = push > 0 ? Math.atan2(-ux, -uz) : N[i + 6]!;
+    if (r === 3) r = this.flyEngine(i, o, { yaw, forward: push > 0, back: push < 0, sprint: push > 0 && !walk, jump: false, sneak: false });
+    if (r === 2 && strict) {
+      this.count--;
+      return;
+    }
+    N[o + 6] = yaw;
+    N[o + 7] = (walk | (r === 2 ? FLAG_WALK : 0)) + (push === 0 ? FLAG_IDLE : push < 0 ? FLAG_BACK : 0);
+    N[o + 8] = i;
+    if (r === 1 || (r === 2 && N[o + 4]! > -0.0785 && N[o + 4]! < -0.0783 && this.terrain.carries(N[o]!, N[o + 1]!, N[o + 2]!))) {
+      if (Math.abs(N[o + 1]! - h) > 0.01) return; // stands somewhere else
+      const on = onSurface(land, N[o]!, N[o + 2]!, 0.02);
+      if (!on) return;
+      const speed = Math.hypot(N[o + 3]!, N[o + 5]!);
+      // where the feet come to rest without a key
+      const rx = N[o]! + N[o + 3]! / 0.454;
+      const rz = N[o + 2]! + N[o + 5]! / 0.454;
+      const out = Math.hypot(clamp(rx, box.ax0, box.ax1) - rx, clamp(rz, box.az0, box.az1) - rz);
+      const inside = insideBy(land, N[o]!, N[o + 2]!);
+      landed.push({ n: o, score: out * 2 + speed * 0.4 + Math.max(0, 0.2 - inside) * 3 + this.effortOf(o) });
+      return;
+    }
+    if (N[o + 1]! < h - 0.05 && N[o + 4]! < 0) {
+      this.count--;
+      return;
+    }
+    next.push(o);
+  }
+
+  /** Sharp turns and released keys cost a little, so a calm flight wins among equals. */
+  private effortOf(o: number): number {
+    const N = this.nodes;
+    let cost = 0;
+    for (let i = o; N[i + 8]! >= 0; i = N[i + 8]!) {
+      if (N[i + 7]! & (FLAG_IDLE | FLAG_BACK)) cost += 0.004;
+      const p = N[i + 8]!;
+      if (N[p + 8]! >= 0) cost += Math.max(0, Math.abs(wrap(N[i + 6]! - N[p + 6]!)) - 0.35) * 0.03;
+    }
+    return cost;
+  }
+
+  /** Keep the flights that can still make it, the best and most different ones. */
+  private select(list: number[], width: number, way: WayField, box: Box, h: number): number[] {
+    const N = this.nodes;
+    const scored: Array<{ n: number; s: number }> = [];
+    for (const i of list) {
+      const n = ticksAbove(N[i + 1]!, N[i + 4]!, h, this.gravity);
+      if (n < 0) continue;
+      const cx = N[i]! + N[i + 3]! * S_SUM[n]!;
+      const cz = N[i + 2]! + N[i + 5]! * S_SUM[n]!;
+      const push = N[i + 7]! & FLAG_WALK ? WALK_AIR : SPRINT_AIR;
+      const reach = push * W_SUM[n]!;
+      const off = Math.hypot(clamp(cx, box.x0, box.x1) - cx, clamp(cz, box.z0, box.z1) - cz);
+      if (off > reach + 0.001) continue; // out of reach even in a straight line
+      const d = way.at(N[i]!, N[i + 2]!);
+      if (d === Infinity) continue;
+      const hd = d > 0.15 ? way.heading(N[i]!, N[i + 2]!, 0.8) : null;
+      const along = hd ? N[i + 3]! * hd.x + N[i + 5]! * hd.z : Math.hypot(N[i + 3]!, N[i + 5]!);
+      const slack = along * S_SUM[n]! + reach - d;
+      const aim = Math.hypot(clamp(cx, box.ax0, box.ax1) - cx, clamp(cz, box.az0, box.az1) - cz);
+      scored.push({ n: i, s: Math.max(0, 0.35 - slack) * 4 + Math.max(0, aim - reach * 0.5) + aim * 0.15 });
+    }
+    scored.sort((a, b) => a.s - b.s);
+    const out: number[] = [];
+    const cells = new Set<number>();
+    for (const c of scored) {
+      const i = c.n;
+      const key =
+        (Math.round(N[i]! * 16) & 1023) * 1048576 * 4 +
+        (Math.round(N[i + 2]! * 16) & 1023) * 4096 +
+        (Math.round(N[i + 3]! * 24) & 63) * 64 +
+        (Math.round(N[i + 5]! * 24) & 63);
+      if (cells.has(key)) continue;
+      cells.add(key);
+      out.push(i);
+      if (out.length >= width) break;
+    }
+    return out;
+  }
+
+  /** Keys along the flight that ends in this node. */
+  private inputsTo(node: number, yaw: number): JumpInput[] {
+    const N = this.nodes;
+    const chain: number[] = [];
+    for (let i = node; N[i + 8]! >= 0; i = N[i + 8]!) chain.push(i);
+    chain.reverse();
+    let cur = yaw;
+    let walk = false;
+    return chain.map((i) => {
+      cur = snapYaw(cur, N[i + 6]!);
+      const f = N[i + 7]!;
+      const push = !(f & (FLAG_IDLE | FLAG_BACK));
+      const k: JumpInput = { yaw: cur, forward: push, back: Boolean(f & FLAG_BACK), sprint: push && !walk, jump: Boolean(f & FLAG_JUMP), sneak: false };
+      if (f & FLAG_WALK) walk = true;
+      return k;
+    });
+  }
+
+  /** Replay the whole thing in the engine, stop on the landing, and measure how tight it was. */
+  private confirm(start: Point, yaw0: number, inputs: JumpInput[], land: Surface[], h: number, strict: boolean): JumpPlan | null {
+    const s = this.st;
+    let jumpTick = inputs.length - 1;
+    while (jumpTick > 0 && !inputs[jumpTick]!.jump) jumpTick--;
+    this.rest(start);
+    const path: Point[] = [];
+    let margin = 0.3;
+    let yaw = yaw0;
+    const all: JumpInput[] = [];
+    let landTick = -1;
+    for (let t = 0; t < inputs.length + 3; t++) {
+      const src = inputs[Math.min(t, inputs.length - 1)]!;
+      const k = t < inputs.length ? src : { ...src, jump: false };
+      yaw = snapYaw(yaw, k.yaw);
+      const key = { ...k, yaw };
+      const px = s.pos.x;
+      const py = s.pos.y;
+      const pz = s.pos.z;
+      // the last tick that still touches ground decides: how close to the edge was it?
+      if (t === jumpTick && jumpTick > 0 && !this.terrain.carries(px, py, pz)) {
+        const b = jumpTick > 1 ? path[jumpTick - 2]! : start;
+        margin = Math.min(margin, edgeRoom(this.terrain, b.x, b.y, b.z));
+      } else if (t === jumpTick) margin = Math.min(margin, edgeRoom(this.terrain, px, py, pz));
+      this.keys(key);
+      this.tick();
+      all.push(key);
+      path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
+      if (t < jumpTick) continue;
+      if (s.isCollidedHorizontally && strict) return null;
+      if (strict && !s.onGround) {
+        const room = this.sideRoom(px, py, pz, s.pos.x, s.pos.y, s.pos.z);
+        if (room < 0) return null;
+        margin = Math.min(margin, 0.1 + room);
+      }
+      if (t > jumpTick && s.onGround) {
+        landTick = t;
+        break;
+      }
+    }
+    if (landTick < 0 || Math.abs(s.pos.y - h) > 0.01) return null;
+    if (!onSurface(land, s.pos.x, s.pos.z, 0.005)) return null;
+    // over the landing before the feet came down to it: how far in?
+    const before = path[landTick - 1]!;
+    margin = Math.min(margin, insideBy(land, before.x, before.z));
+    if (margin < 0.004) return null;
+    const stop = this.stop(land, h, yaw);
+    if (!stop) return null;
+    all.push(...stop.inputs);
+    path.push(...stop.path);
+    return { start: { ...start }, inputs: all, path, jumpTick, landTick, end: path[path.length - 1]!, margin };
+  }
+
+  /** Free room to the sides while moving one tick, whichever axis goes first; negative when it touches. */
+  private sideRoom(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    let room = 0.2;
+    // the two corners of the L-shaped ways between the spots
+    for (const [x, z] of [[bx, az], [ax, bz], [bx, bz]] as const) {
+      if (!this.terrain.bodyFree(x, by, z)) return -1;
+      if (!this.terrain.bodyFree(x, by, z, 0.02)) room = Math.min(room, 0);
+      else if (!this.terrain.bodyFree(x, by, z, 0.06)) room = Math.min(room, 0.04);
+    }
+    return room;
+  }
+
+  /** Come to a stop on the landing: crouch, and push against the slide when that alone is not enough. */
+  private stop(land: Surface[], h: number, yaw0: number): { inputs: JumpInput[]; path: Point[] } | null {
+    const s = this.st;
+    const from = { x: s.pos.x, y: s.pos.y, z: s.pos.z, vx: s.vel.x, vy: s.vel.y, vz: s.vel.z };
+    const speed = Math.hypot(from.vx, from.vz);
+    const back = speed > 0.01 ? Math.atan2(from.vx, from.vz) : yaw0; // facing against the slide
+    const ways: Array<(t: number) => JumpInput> = [
+      () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: true }),
+      (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 2, sprint: false, jump: false, sneak: false }),
+      (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 3, sprint: false, jump: false, sneak: t >= 2 }),
+      () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: false })
+    ];
+    let best: { inputs: JumpInput[]; path: Point[]; score: number } | null = null;
+    for (const w of ways) {
+      s.pos.set(from.x, from.y, from.z);
+      s.vel.set(from.vx, from.vy, from.vz);
+      s.onGround = true;
+      s.isInWeb = false;
+      const inputs: JumpInput[] = [];
+      const path: Point[] = [];
+      let ok = false;
+      for (let t = 0; t < 40; t++) {
+        const k = w(t);
+        inputs.push(k);
+        this.keys(k);
+        this.tick();
+        path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
+        if (s.pos.y < h - 0.6) break;
+        if (Math.abs(s.vel.x) < TINY && Math.abs(s.vel.z) < TINY && s.onGround && t > 1) {
+          ok = Math.abs(s.pos.y - h) < 0.6 && this.terrain.carries(s.pos.x, s.pos.y, s.pos.z, 0.004);
+          break;
+        }
+      }
+      if (!ok) continue;
+      const inside = Math.min(0.3, insideBy(land, s.pos.x, s.pos.z));
+      const score = inside - inputs.length * 0.002;
+      if (!best || score > best.score) best = { inputs, path, score };
+      if (inside >= 0.25) break;
+    }
+    return best;
+  }
+}
+
+interface Box {
+  /** where the centre may come down */
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  /** where it should come down */
+  ax0: number;
+  ax1: number;
+  az0: number;
+  az1: number;
+}
+
+function landBounds(land: Surface[]): Box {
+  const x0 = Math.min(...land.map((s) => s.x0));
+  const x1 = Math.max(...land.map((s) => s.x1));
+  const z0 = Math.min(...land.map((s) => s.z0));
+  const z1 = Math.max(...land.map((s) => s.z1));
+  const r = HALF - 0.01;
+  const inset = (a: number, b: number) => Math.min(0.3, (b - a) / 2);
+  const ix = inset(x0, x1);
+  const iz = inset(z0, z1);
+  return { x0: x0 - r, x1: x1 + r, z0: z0 - r, z1: z1 + r, ax0: x0 + ix, ax1: x1 - ix, az0: z0 + iz, az1: z1 - iz };
+}
+
+/** How far the centre is inside the area that carries it (0 at the point of falling). */
+function insideBy(land: Surface[], x: number, z: number): number {
+  let best = -1;
+  for (const s of land) {
+    const d = Math.min(x - (s.x0 - HALF), s.x1 + HALF - x, z - (s.z0 - HALF), s.z1 + HALF - z);
+    if (d > best) best = d;
+  }
+  return best;
+}
+
+function onSurface(land: Surface[], x: number, z: number, inset: number): boolean {
+  return insideBy(land, x, z) > inset;
+}
+
+/** Room left at the lip before the feet lose the ground. */
+function edgeRoom(t: Terrain, x: number, y: number, z: number): number {
+  for (const r of [0.16, 0.08, 0.04, 0.02, 0.01]) if (t.carries(x, y, z, r)) return r + 0.08;
+  return 0.02;
+}
+
+function slipOf(b: Block | null): number {
+  switch (b?.name) {
+    case "slime_block":
+      return 0.8;
+    case "ice":
+    case "packed_ice":
+    case "frosted_ice":
+      return 0.98;
+    case "blue_ice":
+      return 0.989;
+    default:
+      return 0.6;
+  }
+}
+
+function clamp(v: number, a: number, b: number): number {
+  return v < a ? a : v > b ? b : v;
+}
+
+function wrap(a: number): number {
+  while (a > Math.PI) a -= 2 * Math.PI;
+  while (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
+/** The heading bot.look() really ends up with when asked for `want` while facing `cur`. */
+export function snapYaw(cur: number, want: number): number {
+  const target = cur + wrap(want - cur);
+  return cur + Math.round((target - cur) / YAW_STEP) * YAW_STEP;
+}
+
+/** Ticks a jump keeps the feet above a level `dy` higher (or lower), bumping the head `clear` above. */
+export function flightTicks(speed: number, gravity: number, dy: number, clear: number): number {
+  let y = 0;
+  let v = speed;
+  for (let n = 0; n < 62; n++) {
+    if (Math.abs(v) < TINY) v = 0;
+    let next = y + v;
+    if (next > clear) {
+      next = Math.max(0, clear);
+      v = 0;
+    }
+    if (next < dy - 1e-9 && v <= 0) return y >= dy - 1e-9 ? n : -1;
+    y = next;
+    v = (v - gravity) * DRAG;
+  }
+  return 62;
+}
+
+/** How high a jump lifts the feet. */
+export function jumpHeight(speed = JUMP_SPEED, gravity = GRAVITY): number {
+  let y = 0;
+  let v = speed;
+  while (v > TINY) {
+    y += v;
+    v = (v - gravity) * DRAG;
+  }
+  return y;
+}
