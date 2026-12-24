@@ -77,6 +77,23 @@ const FROM_LADDER: ReadonlyArray<readonly [number, number]> = [
 ];
 /** Deepest jump down that is looked at. */
 const DEEPEST = 8;
+/** Points of health the falls of a route leave the bot at least. */
+const KEEP_HEALTH = 6;
+/** Three blocks of a fall are free, then each block costs a point. */
+export const FREE_FALL = 3;
+
+/** Longest fall, from its highest point, that leaves a bot with this health enough of it. */
+export function safeFall(health = 20): number {
+  return FREE_FALL + Math.max(0, Math.floor(health - KEEP_HEALTH));
+}
+
+/** How far a jump lifts the bot first; a push off a ladder hardly does. */
+const rise = (from: Floor) => (from.rungs ? 0.2 : jumpHeight());
+
+/** How far a jump falls: from its highest point, not from where it began. */
+export function fallOf(from: Floor, to: Floor): number {
+  return Math.max(0, from.h + rise(from) - to.h);
+}
 
 function farthest(dy: number, hanging = false): number {
   const table = hanging ? FROM_LADDER : TRAVEL;
@@ -101,8 +118,10 @@ export interface RouteOptions {
   budgetMs: number;
   /** most blocks between two platforms at one height (the bot's parkour setting) */
   maxGap: number;
-  /** deepest fall that is fine */
+  /** deepest step down the walking moves take: a jump goes no deeper */
   maxDrop: number;
+  /** longest fall the bot can afford (safeFall); all falls of the route together cost no more than this one */
+  maxFall: number;
   /** jumps that failed before, by leapKey: leave them out */
   avoid?: ReadonlySet<string>;
   cancelled: () => boolean;
@@ -300,7 +319,7 @@ export class JumpRouter extends Floors {
     const out: Array<{ to: Floor; cost: number }> = [];
     const near = (f: Floor, h: number) => Math.abs(f.h - h) < 0.6;
     let ways: Float32Array | null = null;
-    const deepest = Math.min(DEEPEST, this.options.maxDrop);
+    const deepest = Math.min(DEEPEST, this.options.maxDrop, this.options.maxFall - rise(from));
     const highest = from.h + (hanging ? FROM_LADDER[0]![0] : jumpHeight());
     // the centre may be this far out over an edge; on a ladder it is the border of the cell that counts
     const over = (f: Floor) => (f.rungs ? 0.3 : 0.29);
@@ -353,12 +372,23 @@ export class JumpRouter extends Floors {
           for (let d = -1; d <= 1; d++) if ((!from.rungs || (!a && !b)) && (!to.rungs || (!c && !d))) this.struck.add(`${from.cx + a},${from.y},${from.cz + b}>${to.cx + c},${to.y},${to.cz + d}`);
   }
 
+  /** The jump of this path whose fall costs more health than the falls before it have left to spare. */
+  private tooDear(path: Node[]): Node["leap"] {
+    let spare = this.options.maxFall - FREE_FALL;
+    for (const { leap } of path) {
+      const cost = leap ? Math.ceil(fallOf(leap.from, leap.to) - FREE_FALL) : 0;
+      if (cost > spare) return leap;
+      spare -= Math.max(0, cost);
+    }
+    return undefined;
+  }
+
   /** Pathfinder's walking moves plus the jumps. */
   private movements(): Movements {
     const walk = this.options.walk as unknown as { getNeighbors(n: Node): Node[] };
     const m = Object.create(walk) as { getNeighbors(n: Node): Node[] };
     m.getNeighbors = (node: Node) => {
-      const list = walk.getNeighbors(node).filter((n) => !n.parkour && !n.toBreak.length && !n.toPlace.length && n.y >= node.y - this.options.maxDrop);
+      const list = walk.getNeighbors(node).filter((n) => !n.parkour && !n.toBreak.length && !n.toPlace.length && n.y >= node.y - DEEPEST);
       // in the middle of a floor there is nothing to jump to
       let sides = 0;
       for (const n of list) if (Math.abs(n.x - node.x) + Math.abs(n.z - node.z) === 1 && Math.abs(n.y - node.y) <= 1) sides++;
@@ -417,6 +447,11 @@ export class JumpRouter extends Floors {
         }
         if (!path) break;
         if (!path.some((n) => n.leap)) return this.route(path, under);
+        const dear = this.tooDear(path);
+        if (dear) {
+          this.strike(dear.from, dear.to);
+          continue;
+        }
         let good = true;
         for (const n of path) {
           if (!n.leap) continue;

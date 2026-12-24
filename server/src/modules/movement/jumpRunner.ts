@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import type { goals, Movements } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
-import { Floors, JumpRouter, leapKey, type Floor } from "./jumpRoute";
+import { fallOf, Floors, FREE_FALL, JumpRouter, leapKey, safeFall, type Floor } from "./jumpRoute";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
 import { handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
@@ -176,6 +176,9 @@ export interface TravelHooks {
 /** A plan with less to spare only works from some of the spots a few millimetres round its start (see JumpSolver.solve). */
 const STEADY = 0.015;
 
+/** When a bot last came down from a fall that costs health. */
+const lastFall = new WeakMap<Bot, number>();
+
 /**
  * Take one jump between two floors. "none": there is no such jump, the bot has not moved.
  * "stuck": the start spot could not be reached. "missed": it jumped and came down elsewhere.
@@ -201,6 +204,7 @@ async function leap(
   let moved = false;
   const hanging = from.rungs !== undefined;
   const grab = to.rungs !== undefined;
+  const fall = fallOf(from, to);
   try {
     await handoffToManualControl(bot, 40);
     const a = { x: from.cx, y: from.h, z: from.cz };
@@ -253,6 +257,15 @@ async function leap(
       const close = plan.margin > 0.15 ? 0.06 : plan.margin > 0.08 ? 0.02 : 0.004;
       const off = !hanging && Math.hypot(plan.start.x - bot.entity.position.x, plan.start.z - bot.entity.position.z) > 0.002 ? await standAt(bot, solver, plan.start, { cancelled }, close) : 0;
       if (cancelled()) return "missed";
+      if (fall > FREE_FALL) {
+        // what the last fall cost is known a moment later, and something may have hurt the bot since the search
+        await onTicks(bot, { cancelled }, 20, () => performance.now() - (lastFall.get(bot) ?? -Infinity) > 1000);
+        if (cancelled()) return "missed";
+        if (fall > safeFall(bot.health)) {
+          log.debug("Planned jump", `a fall of ${fall.toFixed(1)} is too much with ${bot.health} health`);
+          return "stuck";
+        }
+      }
       const t2 = performance.now();
       const fitted = off < 0.1 && Math.abs(bot.entity.position.y - plan.start.y) < 0.05 ? solver.refit(plan, { ...bot.entity.position }, bot.entity.yaw) : null;
       if (!fitted) {
@@ -260,6 +273,7 @@ async function leap(
         continue;
       }
       const ran = await playPlan(bot, fitted, solver, { cancelled }, grab);
+      if (fall > FREE_FALL) lastFall.set(bot, performance.now());
       const times = `plan ${Math.round(t1 - t0)} ms, start ${Math.round(t2 - t1)} ms, margin ${fitted.margin.toFixed(3)}`;
       if (ran.landed) {
         log.info("Planned jump", `${a.x},${a.y},${a.z} -> ${b.x},${b.y},${b.z} landed (${times})`);
@@ -331,7 +345,7 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
   // from a ladder also onto the next one; pathfinder means the cell above its top rung at times
   const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
-  if (!from || !to) return null;
+  if (!from || !to || fallOf(from, to) > safeFall(bot.health)) return null;
   const r = await leap(instance, from, to, floors.terrain, token, null);
   if (r === "none") return null;
   if (r === "landed" && !to.rungs) await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
@@ -425,7 +439,10 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       // pathfinder goes on along its best guess after it said there is no way, and jumps
       clearPath(bot);
       if (hangs(bot, ground)) cling(bot);
-      const router = new JumpRouter(bot, { walk: hooks.walkingMoves(), goal, budgetMs, maxGap: cfg.maxGap, maxDrop: 8, avoid, cancelled });
+      const walk = hooks.walkingMoves();
+      const maxFall = safeFall(bot.health);
+      walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);
+      const router = new JumpRouter(bot, { walk, goal, budgetMs, maxGap: cfg.maxGap, maxDrop: walk.maxDropDown, maxFall, avoid, cancelled });
       const t0 = performance.now();
       const route = await think(router.search(), cancelled);
       log.debug("Jump route", `${route ? route.cells : "none"} (${Math.round(performance.now() - t0)} ms)`);
@@ -444,6 +461,7 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
           // the run-up is chosen on the whole platform: no need to walk to its edge first
           if (next?.kind === "leap" && !next.from.rungs && Math.hypot(leg.to.x + 0.5 - p.x, leg.to.z + 0.5 - p.z) < 4 && Math.abs(leg.to.y - p.y) < 0.6) continue;
           letGo();
+          walk.maxDropDown = Math.min(walk.maxDropDown, safeFall(bot.health));
           try {
             await hooks.walkTo(leg.to);
           } catch {

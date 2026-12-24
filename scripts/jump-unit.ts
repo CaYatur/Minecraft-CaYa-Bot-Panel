@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
-import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
+import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -150,7 +150,7 @@ function climbs(name: string, cells: Cell[], from: [number, number, number], to:
   assert(name, Math.floor(r.x) === to[0] && Math.floor(r.z) === to[2] && r.y > -1 && !r.ground && r.fair && r.off < 1e-9, JSON.stringify(r));
 }
 
-function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3) {
+function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3, health = 20, maxDrop = 10) {
   const bot = botIn(cells, at) as ReturnType<typeof botIn> & { pathfinder: { setMovements(m: unknown): void } };
   pathfinder(bot as never);
   const walk = new Movements(bot as never);
@@ -161,7 +161,7 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   walk.climbables.add(registry.blocksByName.vine.id);
   patchMovementsForTurningLadders(walk);
   bot.pathfinder.setMovements(walk);
-  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs: 8000, maxGap, maxDrop: 8, cancelled: () => false });
+  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs: 8000, maxGap, maxDrop, maxFall: safeFall(health), cancelled: () => false });
   const work = router.search();
   for (;;) {
     const r = work.next();
@@ -364,6 +364,18 @@ function main() {
     assert("a route up vines behind a gap", climb?.filter((l) => l !== "walk").length === 1 && climb.at(-1) === "walk", String(climb));
     assert("walking alone needs no jump", route(row(-4, 8), [-2.5, 0, 0.5], [6, 0, 0])?.every((l) => l === "walk") === true);
     assert("a goal nothing leads to has no route", route([...run, ...far(12)], [-2.5, 0, 0.5], [14, 0, 0]) === null);
+    // a jump of 1.25 up and 8 down falls 9.25: that costs 7 points
+    const down = (falls: number, health: number, maxDrop?: number) => {
+      const steps = Array.from({ length: falls }, (_, i) => row(3 + 5 * i, i === falls - 1 ? 9 + 5 * i : 5 + 5 * i, -9 - 8 * i)).flat();
+      return route([...run, ...steps], [-2.5, 0, 0.5], [2 + 5 * falls, -8 * falls, 0], 3, health, maxDrop)?.filter((l) => l !== "walk").length ?? 0;
+    };
+    assert("a jump 8 down with health for it", down(1, 20) === 1 && down(1, 13) === 1);
+    assert("no jump 8 down that leaves less than 6 points", down(1, 12.9) === 0 && down(1, 5) === 0 && down(1, 1) === 0);
+    assert("the falls of a route add up", down(2, 20) === 2 && down(2, 19) === 0 && down(3, 20) === 0);
+    assert("no jump deeper than the walking moves may step down", down(1, 20, 7) === 0);
+    const steps = [...run, [2, -2, 1] as Cell, ...far(4, -3)];
+    const jumpsDown = (health: number) => route(steps, [-2.5, 0, 0.5], [6, -2, 0], 3, health)?.filter((l) => l !== "walk");
+    assert("a hurt bot goes down in small jumps instead", jumpsDown(20)?.length === 1 && jumpsDown(5)?.length === 2, `${jumpsDown(20)} / ${jumpsDown(5)}`);
     assert("the longest gap is the bot's own setting", route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 3) === null && route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 4) !== null);
   }
 
