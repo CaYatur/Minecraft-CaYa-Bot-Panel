@@ -1606,6 +1606,15 @@ export async function executeGapJump(
     const crossed = (p: { x: number; z: number }) => p.x * dir.ux + p.z * dir.uz >= landProj - 0.8 && landProj > startProj;
     // A short hop down onto a beam: a sprint jump flew right over it (issue #34).
     const gentle = drop >= 1.5 && g <= 2;
+    // nothing behind the landing: a pillar, a beam end
+    const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    if (narrow) {
+      // The keys have to change in the right step of the flight here, and the loop below looks every
+      // 30 ms at best: on a busy computer it flew past. A planned jump is played step by step.
+      const planned = await takePlannedJump(instance, landing, token);
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      if (planned !== null) return planned;
+    }
     await prepareRunUp(bot, dir, g, token);
     if (token.cancelled) {
       clearControls(bot);
@@ -1614,8 +1623,7 @@ export async function executeGapJump(
 
     // Look toward landing XZ at takeoff eye height — staring down kills sprint distance.
     await alignManualLookAt(bot, v3(lx, pos0.y + 0.3, lz));
-    // brake over a landing with nothing behind it (a pillar, a beam end) or below us
-    const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    // brake over a landing with nothing behind it or below us
     const brake = drop >= 1 || narrow;
     // onto a 1x1 or a beam end a walking jump is enough and much easier to stop
     let sprintMode = !(gentle || (narrow && g <= 2));
