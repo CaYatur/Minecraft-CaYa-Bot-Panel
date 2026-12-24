@@ -1,3 +1,4 @@
+import { installToolChoice } from "./toolChoice";
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
@@ -1285,6 +1286,7 @@ export class BotInstance extends EventEmitter {
       if (!invHooked) {
         invHooked = true;
         this.hookInventory(bot);
+        installToolChoice(bot, () => this.config.inventory.bannedItems);
         if (this.config.inventory.autoBestGear) this.loadArmorManager(bot);
         this.combat.attach(bot);
         this.survival.attach(bot);

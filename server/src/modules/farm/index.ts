@@ -939,6 +939,7 @@ export class FarmService {
     let harvested = 0;
     let replanted = 0;
     let failed = 0;
+    const again = new Set<number>();
     for (let i = 0; i < cells.length; i++) {
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
       const cell = cells[i]!;
@@ -981,6 +982,13 @@ export class FarmService {
         } catch (e) {
           if (token.cancelled) throw e;
         }
+      }
+      // the server can put a crop back that it did not see dug the way it wants
+      const back = bot.blockAt(cell.position);
+      if (back && isMatureCrop(back) && !again.has(i)) {
+        again.add(i--);
+        harvested--;
+        continue;
       }
       // yeniden ekim (drop'lar yerdeyken bile tohum envanterde olabilir)
       if (replant) {
