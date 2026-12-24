@@ -7,6 +7,7 @@ import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { findStand, isShutIn, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import * as path from "path";
+import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
 import {
@@ -41,7 +42,9 @@ import {
   yawOfCardinal,
   type Offset
 } from "../server/src/modules/build/attach";
+import { handUser, takeHand, withHand } from "../server/src/core/hand";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
+import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
@@ -380,6 +383,50 @@ async function pausedQueue() {
 }
 
 /** A fight, a lost connection or a second start in the middle of a build. */
+/** A hungry bot eats while it builds: the server lets it eat only while the food stays in the hand. */
+async function meals() {
+  const bot = {} as Bot;
+  const first = await takeHand(bot, "build");
+  const again = await takeHand(bot, "build");
+  const order: string[] = [];
+  const eats = withHand(bot, "eat", async () => void order.push("eat"));
+  const bridges = withHand(bot, "route", async () => void order.push("route"));
+  first!();
+  first!();
+  await new Promise((r) => setTimeout(r, 20));
+  const kept = order.length === 0 && handUser(bot) === "build";
+  again!();
+  await Promise.all([eats, bridges]);
+  assert("the hand goes from one to the next, and only when all of a job is done", kept && order.join() === "eat,route" && handUser(bot) === null, order.join());
+  const keeps = await takeHand(bot, "eat");
+  assert("nobody waits for the hand forever", (await takeHand(bot, "build", 30)) === null);
+  keeps!();
+  assert("somebody who stopped waiting does not get it later", handUser(bot) === null);
+
+  const box: PlannedBlock[] = [0, 1, 2].flatMap((dy) => [0, 1, 2, 3, 4].flatMap((dx) => [0, 1, 2, 3, 4].filter((dz) => dx % 4 === 0 || dz % 4 === 0).map((dz) => ({ dx, dy, dz, name: "oak_planks" }))));
+  const w = fakeWorld({ items: { oak_planks: box.length, bread: 9 } });
+  const eaten = { tries: 0, meals: 0 };
+  Object.assign(w.bot, {
+    food: 6,
+    health: 20,
+    consume: async () => {
+      eaten.tries++;
+      for (const end = Date.now() + 250; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) if (w.bot.heldItem?.name !== "bread") throw new Error("Promise timed out.");
+      w.bag.set("bread", w.bag.get("bread")! - 1);
+      eaten.meals++;
+    }
+  });
+  Object.assign(w.instance.config, { survival: { autoEat: true, foodBlacklist: [] }, inventory: { keepItems: [], bannedItems: [] } });
+  const survival = new SurvivalService(w.instance as never);
+  w.order(box);
+  for (let i = 0; i < 4; i++) {
+    await w.finish(20_000, () => w.stats.placed >= 4 + i * 10);
+    await survival.eatBest();
+  }
+  await w.finish();
+  assert("a hungry bot eats while it builds, and the build goes on after the meal", eaten.meals === 4 && eaten.tries === 4 && w.service.getRuntime().phase === "done" && !w.wrong(box).length, `${JSON.stringify(eaten)} ${w.service.getRuntime().label} ${w.wrong(box)}`);
+}
+
 async function interrupted() {
   const cells = (name: string, at: Array<[number, number, number]>): PlannedBlock[] => at.map(([dx, dy, dz]) => ({ dx, dy, dz, name }));
   const box = cells("oak_planks", [0, 1, 2].flatMap((y) => [0, 1, 2, 3].flatMap((x) => [0, 1, 2, 3].filter((z) => x % 3 === 0 || z % 3 === 0).map((z): [number, number, number] => [x, y, z]))));
@@ -691,6 +738,7 @@ async function main() {
   chests();
   await placing();
   await wholeBuilds();
+  await meals();
   await pausedQueue();
   await interrupted();
 

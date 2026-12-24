@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { BotInstance } from "../../core/BotInstance";
+import { takeHand } from "../../core/hand";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { BucketScoopService } from "./bucketScoop";
 import { FallGuardService, type FallGuardState } from "./fallGuard";
@@ -110,19 +111,26 @@ export class SurvivalService {
     const blacklist = this.cfg().foodBlacklist ?? [];
     const banned = this.banned();
 
-    const candidates = bot.inventory
-      .items()
-      .filter((i) => isFood(i.name) && !blacklist.includes(i.name) && !banned.includes(i.name))
-      .sort((a, b) => foodScore(b.name) - foodScore(a.name));
+    const best = () =>
+      bot.inventory
+        .items()
+        .filter((i) => isFood(i.name) && !blacklist.includes(i.name) && !banned.includes(i.name))
+        .sort((a, b) => foodScore(b.name) - foodScore(a.name))[0];
 
-    const item = candidates[0];
-    if (!item) {
+    if (!best()) {
       this.log().debug("Yenilecek yiyecek yok");
       return false;
     }
 
     this.eating = true;
+    // a block may be on its way to its place just now, and the next one waits until the bot has eaten
+    const done = await takeHand(bot, "eat");
     try {
+      const item = best();
+      if (!done || !item) {
+        this.log().debug("Eating skipped", "the hand is busy");
+        return false;
+      }
       await bot.equip(item, "hand");
       await bot.consume();
       this.lastEatAt = Date.now();
@@ -139,6 +147,7 @@ export class SurvivalService {
       }
       return false;
     } finally {
+      done?.();
       this.eating = false;
     }
   }

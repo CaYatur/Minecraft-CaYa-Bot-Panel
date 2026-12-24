@@ -3,6 +3,7 @@ import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
 import { goals } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
+import { handFree, handUser, takeHand, withHand } from "../../core/hand";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
 import { cutPathAtDrop } from "../movement/trail";
@@ -209,7 +210,7 @@ export async function pathNear(
   let budget = 0;
   setSearchBudget(bot, budget);
   bot.pathfinder.setGoal(goal);
-  const t0 = Date.now();
+  let t0 = Date.now();
   const timeout = opts?.timeoutMs ?? PATH_TIMEOUT_MS;
   let noPath = false;
   let lastBest = dist3(bot, x, y, z);
@@ -245,6 +246,15 @@ export async function pathNear(
     while (!token.cancelled && Date.now() - t0 < timeout) {
       if (token.cancelled) break;
       if (noPath) break;
+      if (handUser(bot) === "eat") {
+        // nobody runs while eating, and some servers look at that
+        const since = Date.now();
+        await standStill(bot);
+        await handFree(bot, "build");
+        t0 += Date.now() - since;
+        lastProgressAt = Date.now();
+        if (!token.cancelled) bot.pathfinder.setGoal(goal);
+      }
       const d = dist3(bot, x, y, z);
       if (d <= range + 0.55) break;
       // patience while progressing; bail when stuck (do not force-wait far away)
@@ -466,15 +476,17 @@ async function placeBlockAtOnce(
         await pathNear(instance, tx, target.y + 1, tz, 1.6, token, { clearGoal: true, timeoutMs: 8_000 });
         point = pourPoint(bot, target);
       }
-      if (!(await takeInHand(bot, item, token))) return "failed";
-      await bot.lookAt(point ?? target.offset(0.5, 0.25, 0.5), true);
-      bot.activateItem(false);
-      await sleep(40);
-      try {
-        bot.deactivateItem();
-      } catch {
-        /* */
-      }
+      await withHand(bot, "build", async () => {
+        await takeInHand(bot, item, token);
+        await bot.lookAt(point ?? target.offset(0.5, 0.25, 0.5), true);
+        bot.activateItem(false);
+        await sleep(40);
+        try {
+          bot.deactivateItem();
+        } catch {
+          /* */
+        }
+      });
       const matched = await waitForBlockMatch(
         bot,
         target,
@@ -504,8 +516,6 @@ async function placeBlockAtOnce(
 
   try {
     if (!opts?.skipPath) return await placeCarefully(instance, want, item, token, scaffolds, { onTick: opts?.onWalk });
-    // the route finder is just clicking with a bridge block of its own
-    if (!(await handFree(bot, "route", 0))) return "outofreach";
     const walking = Boolean(opts.softSettle);
     const { answer, click } = await press(instance, want, item, passingRules(instance, walking), walking ? "passing" : "here", token);
     if (walking && click && answer !== "silent") learn(trustIn(instance, "walk"), answer === "changed");
@@ -541,7 +551,7 @@ export function canPlaceFromHere(instance: BotInstance, cell: Cell, name: string
 const POURED = /^((flowing_)?(water|lava)|powder_snow)$/;
 
 const finishTools = (instance: BotInstance, token: TaskToken, scaffolds: ScaffoldTracker, walk: Walk = {}): FinishTools => ({
-  equip: async (item) => void (await takeInHand(instance.bot!, item, token)),
+  equip: (item) => takeInHand(instance.bot!, item, token),
   use: (target, name, step, item) => useBlock(instance, { target, name, on: { sides: step.sides ?? ALL_SIDES, look: step.look ?? null, add: step.how === "add" } }, item, token, scaffolds, walk)
 });
 const HOLDS_THINGS = /(chest|barrel|shulker_box|furnace|smoker|hopper|dispenser|dropper|crafter|brewing_stand|chiseled_bookshelf|lectern|jukebox|decorated_pot|shelf|_sign|_banner|_head|_skull)$/;
@@ -808,11 +818,10 @@ const mayClickBlind = (instance: BotInstance, { x, y, z }: Cell) => placeDist(in
 const inHotbar = (bot: Bot, item: HeldItem) => bot.heldItem?.name === item.name || item.slot >= (bot.inventory.hotbarStart ?? 36);
 
 /** Fetching something from the inventory while walking is refused by some servers, so the bot stops for that. */
-async function takeInHand(bot: Bot, item: HeldItem, token: TaskToken | null): Promise<boolean> {
-  if (bot.heldItem?.name === item.name) return true;
+async function takeInHand(bot: Bot, item: HeldItem, token: TaskToken | null): Promise<void> {
+  if (bot.heldItem?.name === item.name) return;
   if (!inHotbar(bot, item)) await standStill(bot);
   await equipSafe(bot, item, token);
-  return true;
 }
 
 /**
@@ -834,8 +843,8 @@ async function press(
       : seesFrom(bot, want, rules, feet);
   let click: Click | null = null;
   let sneak = false;
-  const hand = handOf(bot);
-  hand.build++;
+  if (how === "passing" && !["build", null].includes(handUser(bot))) return { answer: "unseen", click };
+  const done = await takeHand(bot, "build");
   try {
     if (item) await takeInHand(bot, item, token);
     if (how === "passing") {
@@ -880,7 +889,7 @@ async function press(
     }
     return { answer, click };
   } finally {
-    hand.build--;
+    done?.();
     if (sneak) bot.setControlState("sneak", false);
     if (how === "jump") bot.setControlState("jump", false);
   }
@@ -901,8 +910,6 @@ async function placeCarefully(
     // placed on the way here
     if (!isFree(bot, want.target)) return namesMatch(bot.blockAt(want.target)?.name ?? "", want.name) ? "skipped" : "failed";
     if (!plan) return pillarUp(instance, want, item, token, scaffolds);
-    // the route finder is just clicking with a bridge block of its own
-    await handFree(bot, "route", 1_000);
     const { answer, click } = await press(instance, want, item, plan.rules, plan.how, token);
     if (answer === "unseen" || !click) continue; // it slid a little, look again
     if (plan.how === "blind") learn(trustIn(instance, "blind"), answer === "changed");
@@ -921,7 +928,6 @@ async function useBlock(instance: BotInstance, want: Want, item: HeldItem | null
   await standStill(bot);
   const how = (await comeToClick(instance, want, {}, token, scaffolds, walk)) ?? (mayClickBlind(instance, want.target) ? "blind" : null);
   if (!how) return false;
-  await handFree(bot, "route", 1_000);
   const { answer, click } = await press(instance, want, item, {}, how, token);
   if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
   if (answer === "refused" && click) noteRefused(bot, want, click);
@@ -936,13 +942,7 @@ async function finishPlaced(instance: BotInstance, want: Want, click: Click, tok
   if (!namesMatch(now, name) && !itemNameForBlock(name).some((n) => namesMatch(now, n))) return "failed";
   scaffolds.protectStructure(target.x, target.y, target.z);
   if (walking) return "placed";
-  const hand = handOf(bot);
-  hand.build++;
-  try {
-    if (await undoTurned(bot, target, name, props, token, scaffolds, { lookTaken: Boolean(click.way.look) })) return "failed";
-  } finally {
-    hand.build--;
-  }
+  if (await undoTurned(bot, target, name, props, token, scaffolds, { lookTaken: Boolean(click.way.look) })) return "failed";
   if (takesMore(name, props)) await finishBlock(instance, target, name, props, token, finishTools(instance, token, scaffolds));
   return "placed";
 }
@@ -963,6 +963,7 @@ async function placeUnderFeet(bot: Bot, cell: Vec3, item: HeldItem, token: TaskT
   if (!below || below.boundingBox !== "block") return false;
   const way: Way = { ref: below, at: [0, -1, 0], wanted: true, sneak: CLICKABLE.test(below.name), part: null, look: null };
   const before = bot.blockAt(cell)?.stateId;
+  const done = await takeHand(bot, "build");
   try {
     await takeInHand(bot, item, token);
     if (way.sneak) bot.setControlState("sneak", true);
@@ -982,6 +983,7 @@ async function placeUnderFeet(bot: Bot, cell: Vec3, item: HeldItem, token: TaskT
     }
     return false;
   } finally {
+    done?.();
     bot.setControlState("jump", false);
     if (way.sneak) bot.setControlState("sneak", false);
   }
@@ -1099,6 +1101,7 @@ async function undoTurned(
 ): Promise<boolean> {
   if (!shouldUndo(bot, target, name, props, scaffolds, last)) return false;
   const now = bot.blockAt(target)!;
+  const done = await takeHand(bot, "build");
   try {
     await equipBestToolForBlock(bot, now);
     if (!isCreativeMode(bot) && !now.canHarvest(bot.heldItem?.type ?? null)) return false;
@@ -1109,6 +1112,8 @@ async function undoTurned(
   } catch (e) {
     if (token.cancelled) throw e;
     return false;
+  } finally {
+    done?.();
   }
 }
 
@@ -1251,6 +1256,7 @@ export async function clearBlockAt(
   if (!live || isReplaceableBlock(live.name)) return true;
   if (!bot.canDigBlock(live)) return false;
 
+  const done = await takeHand(bot, "build");
   try {
     await equipBestToolForBlock(bot, live);
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
@@ -1262,6 +1268,8 @@ export async function clearBlockAt(
   } catch (e) {
     if (token.cancelled) throw e instanceof Error ? e : new Error(token.reason ?? "cancelled");
     return false;
+  } finally {
+    done?.();
   }
 }
 
@@ -1434,8 +1442,10 @@ async function climbDown(instance: BotInstance, token: TaskToken, scaffolds: Sca
     const rec = scaffolds.records.find((r) => r.x === x && r.y === y - 1 && r.z === z);
     const block = rec && bot.blockAt(v3(x, y - 1, z));
     if (!rec || !block) return down > 0;
-    await equipBestToolForBlock(bot, block);
-    await digCancelable(bot, block, token);
+    await withHand(bot, "build", async () => {
+      await equipBestToolForBlock(bot, block);
+      await digCancelable(bot, block, token);
+    });
     if (!isReplaceableBlock(bot.blockAt(block.position)?.name ?? "stone")) return down > 0;
     scaffolds.remove(rec);
     down++;
@@ -1453,10 +1463,11 @@ async function takeOutSlab(instance: BotInstance, x: number, y: number, z: numbe
   const slab = bot.blockAt(pos);
   if (!slab || !slab.name.endsWith("_slab") || instance.config.movement.canDig === false || scaffolds.isPlanned(x, y, z)) return false;
   if (bot.blockAt(v3(x, y - 1, z))?.boundingBox !== "block") return false;
-  await equipBestToolForBlock(bot, slab);
-  if (!isCreativeMode(bot) && !slab.canHarvest(bot.heldItem?.type ?? null)) return false;
   const props = slab.getProperties() as BlockProps;
-  await digCancelable(bot, slab, token);
+  await withHand(bot, "build", async () => {
+    await equipBestToolForBlock(bot, slab);
+    if (isCreativeMode(bot) || slab.canHarvest(bot.heldItem?.type ?? null)) await digCancelable(bot, slab, token);
+  });
   if (bot.blockAt(pos)?.name === slab.name) return false;
   scaffolds.putBack.push({ x, y, z, name: slab.name, props });
   for (let i = 0; i < 40 && !bot.entity.onGround; i++) await sleep(25);
@@ -1481,19 +1492,6 @@ export async function putSlabsBack(instance: BotInstance, token: TaskToken, scaf
   return missing;
 }
 
-/** Who is using the hand between taking a block and clicking with it. */
-const hands = new WeakMap<Bot, { build: number; route: number }>();
-function handOf(bot: Bot) {
-  let h = hands.get(bot);
-  if (!h) hands.set(bot, (h = { build: 0, route: 0 }));
-  return h;
-}
-async function handFree(bot: Bot, by: "build" | "route", ms: number): Promise<boolean> {
-  const h = handOf(bot);
-  for (const until = Date.now() + ms; h[by] > 0; await sleep(15)) if (Date.now() > until) return false;
-  return true;
-}
-
 const byRouteFinder = () => (new Error().stack ?? "").includes("mineflayer-pathfinder");
 const inHotbarNow = (bot: Bot, allowed: (name: string) => boolean) => bot.inventory.items().find((i) => i.slot >= (bot.inventory.hotbarStart ?? 36) && allowed(i.name));
 
@@ -1501,7 +1499,7 @@ const inHotbarNow = (bot: Bot, allowed: (name: string) => boolean) => bot.invent
 async function bridgeBlockAtHand(instance: BotInstance, bot: Bot): Promise<void> {
   const allowed = (name: string) => instance.config.movement.scaffoldBlocks.includes(name);
   const item = inHotbarNow(bot, allowed) ? null : bot.inventory.items().find((i) => allowed(i.name));
-  if (item) await takeInHand(bot, item, null).catch(() => {});
+  if (item) await withHand(bot, "build", () => takeInHand(bot, item, null)).catch(() => {});
 }
 
 /**
@@ -1515,7 +1513,7 @@ export function guardRoutePlacing(bot: Bot, allowed: (name: string) => boolean):
   const take = async function (...args: Parameters<Bot["equip"]>) {
     const name = typeof args[0] === "object" ? args[0]?.name : undefined;
     if (!name || !allowed(name) || !byRouteFinder()) return equip.apply(bot, args);
-    await handFree(bot, "build", 1_000);
+    await handFree(bot, "route");
     const near = inHotbarNow(bot, allowed);
     // it has just stopped, and the server hears of that with the next step
     if (!near) await nextTick(bot);
@@ -1524,16 +1522,11 @@ export function guardRoutePlacing(bot: Bot, allowed: (name: string) => boolean):
   bot.equip = take;
   const guarded = async function (...args: Parameters<Bot["placeBlock"]>) {
     if (!byRouteFinder()) return place.apply(bot, args);
-    await handFree(bot, "build", 1_000);
-    const held = bot.heldItem?.name;
-    if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
-    const h = handOf(bot);
-    h.route++;
-    try {
-      return await place.apply(bot, args);
-    } finally {
-      h.route--;
-    }
+    return withHand(bot, "route", async () => {
+      const held = bot.heldItem?.name;
+      if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
+      return place.apply(bot, args);
+    });
   } as Bot["placeBlock"];
   bot.placeBlock = guarded;
   return () => {

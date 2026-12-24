@@ -242,7 +242,7 @@ export function fakeWorld(options: WorldOptions = {}) {
         }
         const barren = name === "carrots" && at(cell.x, cell.y - 1, cell.z).name !== "farmland";
         if (barren) stats.eating = true;
-        if (barren || !bag.get(inBag) || solid(cell.x, cell.y, cell.z) || (body && registry.blocksByName[name]?.boundingBox !== "empty") || (options.strict && !(fair && looks)) || options.refuse?.(cell, name, looks)) {
+        if (barren || !bag.get(inBag) || !registry.blocksByName[name] || solid(cell.x, cell.y, cell.z) || (body && registry.blocksByName[name]?.boundingBox !== "empty") || (options.strict && !(fair && looks)) || options.refuse?.(cell, name, looks)) {
           stats.refused++;
           for (const p of [ref.position, cell]) this.put(p.x, p.y, p.z, at(p.x, p.y, p.z).stateId);
           return;

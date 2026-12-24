@@ -1,6 +1,7 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
+import { withHand } from "../../core/hand";
 import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
@@ -240,8 +241,10 @@ export async function cleanupScaffolds(
       }
       const b = bot.blockAt(pos);
       if (!b || !bot.canDigBlock(b)) continue;
-      await equipBestToolForBlock(bot, b);
-      await digCancelable(bot, b, token);
+      await withHand(bot, "build", async () => {
+        await equipBestToolForBlock(bot, b);
+        await digCancelable(bot, b, token);
+      });
       await sleep(40);
       const after = bot.blockAt(pos);
       if (after && !isAirLike(after.name)) continue;

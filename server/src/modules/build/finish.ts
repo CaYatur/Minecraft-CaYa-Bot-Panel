@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { withHand } from "../../core/hand";
 import type { TaskToken } from "../../core/TaskQueue";
 import { yawOfCardinal, type BlockProps, type Look, type Offset } from "./attach";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
@@ -215,11 +216,14 @@ export async function finishBlock(
       }
       if (step.how === "pour") {
         const point = pourPoint(bot, target, true);
-        if (!point || !item) return false;
-        await tools.equip(item);
-        await bot.lookAt(point, true);
-        await sleep(110);
-        bot.activateItem(false);
+        const bucket = item;
+        if (!point || !bucket) return false;
+        await withHand(bot, "build", async () => {
+          await tools.equip(bucket);
+          await bot.lookAt(point, true);
+          await sleep(110);
+          bot.activateItem(false);
+        });
         const before = JSON.stringify(now);
         for (let t = 0; t < 14 && !changed; t++) {
           await sleep(40);
