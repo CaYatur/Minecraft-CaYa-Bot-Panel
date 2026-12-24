@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
-import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
+import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport, patchTinySpeeds } from "../server/src/core/protocolCompat";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
 let failures = 0;
@@ -18,7 +18,7 @@ const assert = (name: string, cond: boolean, detail?: string) => (cond ? ok(name
 type Sent = { name: string; params: Record<string, unknown> };
 const HOOK = Symbol.for("caya.protocolCompat");
 
-function fakeBot(version: string) {
+function fakeBot(version: string, beforeLogin?: (bot: Record<string, unknown>, client: EventEmitter) => void) {
   const sent: Sent[] = [];
   const client = new EventEmitter() as EventEmitter & { write: (n: string, p: Record<string, unknown>) => void; state: string };
   client.state = "play";
@@ -29,7 +29,9 @@ function fakeBot(version: string) {
   bot._client = client;
   bot.version = version;
   bot.entity = { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, isCollidedHorizontally: false };
+  bot.clearControlStates = () => {};
   const handle = installProtocolCompat(bot as never);
+  beforeLogin?.(bot, client); // mineflayer adds its handlers in between
   bot.emit("login");
   const tick = (state: Record<string, unknown>) => (bot[HOOK] as { onTick(s: unknown): void }).onTick(state);
   return { bot, client, sent, handle, tick };
@@ -190,9 +192,89 @@ async function main() {
     );
   }
 
+  // speeds: blocks per tick from 1.21.9 on, 1/8000 of that before
+  for (const [version, factor] of [["1.21.11", 8000], ["1.21.8", 1], ["1.20.4", 1]] as const) {
+    const { client } = fakeBot(version);
+    const pkt = { entityId: 1, velocity: { x: 0.5, y: -0.25, z: 0 } };
+    client.emit("entity_velocity", pkt);
+    assert(`${version}: speed reaches mineflayer in the unit it divides by`, pkt.velocity.x === 0.5 * factor && pkt.velocity.y === -0.25 * factor, JSON.stringify(pkt));
+  }
+
+  // tiny speeds: per axis before 1.21.5, together since
+  {
+    assert("the joint rule starts with 1.21.5", !compatInfoFor("1.21.4").jointStop && compatInfoFor("1.21.5").jointStop && !compatInfoFor("1.20.4").jointStop);
+    let width = 0;
+    fakeBot("1.20.4", (b) => {
+      const ph = { playerHalfWidth: 0.3 };
+      b.physics = ph;
+      (b as unknown as EventEmitter).on("login", () => (width = ph.playerHalfWidth));
+    });
+    assert("the body is as wide as the game's", width > 0.3 && width < 0.3000001, String(width));
+    const seen: number[][] = [];
+    const physics = { negligeableVelocity: 0.003, playerHalfWidth: 0.3, simulatePlayer: (s: { vel: { x: number; y: number; z: number } }) => seen.push([s.vel.x, s.vel.y, s.vel.z]) };
+    patchTinySpeeds(physics);
+    for (const vel of [{ x: 0.08, y: 0.001, z: -0.0013 }, { x: 0.002, y: -0.0784, z: 0.001 }]) physics.simulatePlayer({ vel });
+    assert("a small drift next to a real speed stays", JSON.stringify(seen[0]) === "[0.08,0,-0.0013]" && physics.negligeableVelocity === 0, JSON.stringify(seen));
+    assert("a bot that all but stands stops", JSON.stringify(seen[1]) === "[0,-0.0784,0]", JSON.stringify(seen));
+  }
+
+  // the route finder's stop: middle of the block, no speed
+  {
+    const { bot, client, sent, handle, tick } = fakeBot("1.21.11");
+    const ent = bot.entity as { position: Vec3; velocity: Vec3 };
+    const stop = () => {
+      ent.position = new Vec3(0.1, 64, 0.5);
+      ent.velocity = new Vec3(0.15, -0.08, 0);
+      (bot.clearControlStates as () => void)();
+      ent.velocity.x = 0;
+      ent.velocity.z = 0;
+      ent.position.x = 0.5;
+    };
+    stop();
+    await flush();
+    assert("the stop is left alone where nobody checks the movement", ent.position.x === 0.5 && ent.velocity.x === 0);
+
+    const flags = { x: false, y: false, z: false, yaw: false, pitch: false, dx: false, dy: false, dz: false, yawDelta: false };
+    const pull = (x: number) => client.emit("position", { teleportId: 1, x, y: 64, z: 0.5, dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, flags });
+    const now = Date.now;
+    try {
+      pull(0.1);
+      pull(0.1);
+      assert("teleports right after joining do not count as pull-backs", !handle.stats.careful);
+      Date.now = () => now() + 10_000;
+      pull(300);
+      pull(300);
+      assert("neither do long teleports", !handle.stats.careful);
+      pull(0.1);
+      assert("nor a single pull-back", !handle.stats.careful);
+      pull(0.1);
+      assert("two do", handle.stats.careful);
+    } finally {
+      Date.now = now;
+    }
+
+    stop();
+    await flush();
+    assert("then the bot keeps its place and speed", ent.position.x === 0.1 && ent.velocity.x === 0.15 && ent.velocity.y === -0.08, `${ent.position} ${ent.velocity}`);
+
+    sent.length = 0;
+    tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    stop(); // inside the tick, before mineflayer sends the position
+    client.write("position", { x: ent.position.x, y: 64, z: ent.position.z, onGround: true, flags: { onGround: true } });
+    assert("also when it stops within a tick", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
+    await flush();
+  }
+
   // attributes and teleport velocity
   {
-    const { bot, client } = fakeBot("26.1");
+    // what mineflayer's own handler does with every teleport
+    const { bot, client } = fakeBot("26.1", (b, c) =>
+      c.on("position", () => {
+        const e = b.entity as { onGround: boolean; velocity: Vec3 };
+        e.onGround = false;
+        e.velocity.set(0, 0, 0);
+      })
+    );
     const pkt = { entityId: 1, properties: [{ key: "generic.scale", value: 0.1, modifiers: [{ id: "minecraft:sprinting", amount: 0.3, operation: 2 }] }] };
     client.emit("entity_update_attributes", pkt);
     assert(
@@ -212,11 +294,6 @@ async function main() {
 
     // mineflayer marks the bot airborne on every teleport; the game keeps the ground state
     const g = bot.entity as unknown as { onGround: boolean };
-    const ls = client.listeners("position") as Array<(p: unknown) => void>;
-    client.removeAllListeners("position");
-    client.on("position", ls[0]!); // compat: remembers the state before the teleport
-    client.on("position", () => (g.onGround = false)); // mineflayer's handler
-    for (const l of ls.slice(1)) client.on("position", l);
     g.onGround = true;
     client.emit("position", { teleportId: 3, x: 0, y: 64, z: 0, dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, flags });
     assert("a setback keeps the bot on the ground (no air-speed step that is set back again)", g.onGround === true);

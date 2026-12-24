@@ -23,6 +23,15 @@ import type { Bot } from "mineflayer";
  * 8. 1.21.2+ entity teleports may be relative and carry degrees and a velocity;
  *    mineflayer reads them as absolute with byte angles, so the entity ended up
  *    near 0,0 or facing the wrong way. Fixed upstream in mineflayer 4.39.1.
+ * 9. 1.21.9+ sends speeds in blocks per tick; mineflayer still divides them by 8000,
+ *    so knockback, and the speed a server gives back after a teleport, did nothing.
+ * 10. Since 1.21.5 a player's sideways speed is dropped below 0.003 in all, no longer
+ *    per axis: walking almost straight along an axis drifted by up to 0.003 per tick.
+ * 11. The game's body is 0.6 wide as a float, a hair more than the physics' 0.6: a bot
+ *    leaning on a wall stood that hair inside it, and Paper servers sent it back on
+ *    every step along the wall.
+ * 12. The route finder ends a walk by moving the bot to the middle of the block and
+ *    dropping its speed. Only undone where the server keeps pulling the bot back.
  *
  * Every packet below describes exactly the state the physics simulated in that
  * tick, in vanilla order: input → sprint → movement → tick_end.
@@ -112,6 +121,33 @@ export interface CompatInfo {
   fullInput: boolean;
   entityActionNames: Set<string> | null;
   attributeFix: Map<string, string> | null;
+  /** speeds arrive in blocks per tick (1.21.9+) */
+  plainVelocity: boolean;
+  /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+) */
+  jointStop: boolean;
+}
+
+interface PhysicsLike {
+  negligeableVelocity: number;
+  playerHalfWidth: number;
+  simulatePlayer(state: { vel: { x: number; y: number; z: number } }, world: unknown): unknown;
+}
+
+const HALF_WIDTH = Math.fround(0.6) / 2;
+
+/** The game's rule for tiny speeds since 1.21.5. Exported for unit tests. */
+export function patchTinySpeeds(physics: PhysicsLike): void {
+  const simulate = physics.simulatePlayer;
+  physics.negligeableVelocity = 0;
+  physics.simulatePlayer = function (state, world) {
+    const v = state.vel;
+    if (Math.abs(v.y) < 0.003) v.y = 0;
+    if (v.x * v.x + v.z * v.z < 9e-6) {
+      v.x = 0;
+      v.z = 0;
+    }
+    return simulate.call(physics, state, world);
+  };
 }
 
 /** What this version needs. Exported for unit tests. */
@@ -123,7 +159,7 @@ export function compatInfoFor(version: string): CompatInfo {
     supportFeature(name: string): boolean;
     version: { ">="(v: string): boolean };
   } | null;
-  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, attributeFix: null };
+  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, attributeFix: null, plainVelocity: false, jointStop: false };
   const tickEnd = mcData.supportFeature("sendsClientTickEndPacket");
   const fullInput = mcData.supportFeature("newPlayerInputPacket");
 
@@ -150,7 +186,14 @@ export function compatInfoFor(version: string): CompatInfo {
       attributeFix.set(String(i), registry[i]!.resource);
     }
   }
-  return { tickEnd, fullInput, entityActionNames, attributeFix };
+  return {
+    tickEnd,
+    fullInput,
+    entityActionNames,
+    attributeFix,
+    plainVelocity: mcData.supportFeature("entityVelocityIsLpVec3"),
+    jointStop: mcData.version[">="]("1.21.5")
+  };
 }
 
 interface TeleportedEntity {
@@ -206,12 +249,16 @@ function mineflayerReadsEntityTeleport(): boolean {
 
 export interface ProtocolCompatHandle {
   info: CompatInfo | null;
-  stats: { setbacks: number; lastSetbackAt: number };
+  stats: { setbacks: number; lastSetbackAt: number; careful: boolean };
 }
+
+/** Two pull-backs over a short way within this time: something checks the movement. */
+const PULL_WINDOW_MS = 30_000;
+const PULL_DISTANCE = 2;
 
 /** Install right after createBot(); safe on every version (no-ops where not needed). */
 export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
-  const handle: ProtocolCompatHandle = { info: null, stats: { setbacks: 0, lastSetbackAt: 0 } };
+  const handle: ProtocolCompatHandle = { info: null, stats: { setbacks: 0, lastSetbackAt: 0, careful: false } };
   const client = (bot as unknown as { _client: { write: Write; state: string; on: Function; prependListener: Function } })._client;
   if (!client || typeof client.write !== "function") return handle;
   if (/^(0|off|false)$/i.test(process.env.CAYA_PROTOCOL_COMPAT ?? "")) return handle; // escape hatch
@@ -239,6 +286,23 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }
   };
   const playing = () => client.state === "play";
+
+  let snap: { x: number; z: number; vx: number; vz: number } | null = null;
+  /** Take back the jump to the middle of the block and the lost speed; true when the bot had been moved. */
+  const undoSnap = (): boolean => {
+    const e = bot.entity;
+    const s = snap;
+    snap = null;
+    if (!s || !e?.position) return false;
+    if (e.velocity.x === 0 && e.velocity.z === 0) {
+      e.velocity.x = s.vx;
+      e.velocity.z = s.vz;
+    }
+    if ((e.position.x === s.x && e.position.z === s.z) || Math.hypot(e.position.x - s.x, e.position.z - s.z) > 0.75) return false;
+    e.position.x = s.x;
+    e.position.z = s.z;
+    return true;
+  };
 
   const endTick = () => {
     if (!inTick) return;
@@ -272,6 +336,11 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }
     if (name === "use_entity" || name === "attack") hitSince = true;
     if (MOVE_PACKETS.has(name) && params) {
+      if (snap && undoSnap() && typeof params.x === "number") {
+        // mineflayer's own record of what it sent last
+        params.x = bot.entity.position.x;
+        params.z = bot.entity.position.z;
+      }
       if (inTick && sim) {
         if (sentYaw !== sim.yaw || sentPitch !== sim.pitch) {
           if (name === "position") name = "position_look";
@@ -353,11 +422,23 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
 
   // clientbound teleport (setback): 1.21.2+ carries velocity + its own relative flags
   let before: { vx: number; vy: number; vz: number; yaw: number; onGround: boolean } | null = null;
-  client.prependListener("position", () => {
+  const pulls: number[] = [];
+  let joinedAt = 0;
+  client.prependListener("position", (p: Params) => {
     const e = bot.entity;
+    snap = null;
+    const f = p.flags as Record<string, boolean> | undefined;
+    const now = Date.now();
+    if (info?.tickEnd && e?.position && f && typeof f === "object" && now - joinedAt > 3000) {
+      const away = Math.hypot(...(["x", "y", "z"] as const).map((k) => (p[k] as number) - (f[k] ? 0 : e.position[k])));
+      if (away > 0.001 && away < PULL_DISTANCE) {
+        while (pulls.length && now - pulls[0]! > PULL_WINDOW_MS) pulls.shift();
+        if (pulls.push(now) >= 2) handle.stats.careful = true;
+      }
+    }
     before = e ? { vx: e.velocity.x, vy: e.velocity.y, vz: e.velocity.z, yaw: e.yaw, onGround: Boolean(e.onGround) } : null;
   });
-  client.on("position", (p: Params) => {
+  const afterTeleport = (p: Params) => {
     handle.stats.setbacks++;
     handle.stats.lastSetbackAt = Date.now();
     inTick = false; // the confirm went out mid-cycle; next tick starts clean
@@ -383,7 +464,13 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       f.dy ? before.vy + (p.dy as number) : (p.dy as number),
       f.dz ? vz + (p.dz as number) : (p.dz as number)
     );
-  });
+  };
+
+  /** mineflayer divides by 8000, whatever the unit */
+  const scaleVelocity = (packet: Params) => {
+    const v = packet.velocity as { x: number; y: number; z: number } | undefined;
+    if (info?.plainVelocity && v) packet.velocity = { x: v.x * 8000, y: v.y * 8000, z: v.z * 8000 };
+  };
 
   // attribute names: re-key with the registry name the physics looks up
   const fixAttributes = (packet: { properties?: Array<{ key: string; modifiers?: Array<Record<string, unknown>> }> }) => {
@@ -410,6 +497,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   // a new body does not sprint
   client.on("respawn", () => {
     sentSprint = false;
+    joinedAt = Date.now();
   });
 
   bot.once("login", () => {
@@ -419,6 +507,24 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       info = null;
     }
     handle.info = info;
+    joinedAt = Date.now();
+    // mineflayer adds its own handlers after this function ran: only now is this one behind them
+    client.on("position", afterTeleport);
+    client.prependListener("entity_velocity", scaleVelocity);
+    client.prependListener("spawn_entity", scaleVelocity);
+    const physics = (bot as unknown as { physics?: PhysicsLike }).physics;
+    if (physics) physics.playerHalfWidth = HALF_WIDTH;
+    if (info?.jointStop && physics) patchTinySpeeds(physics);
+    if (typeof bot.clearControlStates === "function") {
+      const clear = bot.clearControlStates.bind(bot);
+      bot.clearControlStates = () => {
+        clear();
+        const e = bot.entity;
+        if (!handle.stats.careful || !e?.position) return;
+        snap = { x: e.position.x, z: e.position.z, vx: e.velocity.x, vz: e.velocity.z };
+        queueMicrotask(undoSnap);
+      };
+    }
     (bot as unknown as Record<symbol, CompatHooks>)[HOOK] = hooks;
   });
   bot.once("end", () => {
