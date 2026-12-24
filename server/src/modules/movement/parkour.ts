@@ -2647,7 +2647,9 @@ async function runPathOnce(
         /* */
       }
     };
+    let done = false;
     const cleanup = () => {
+      done = true;
       clearInterval(watch);
       clearTimeout(deadline);
       bot.removeListener("goal_reached", onReached);
@@ -2659,8 +2661,9 @@ async function runPathOnce(
     };
     const onPath = (r: { status: string; path?: unknown[] }) => {
       if (r.status !== "noPath" && r.status !== "timeout") return;
-      cleanup();
       const over = () => {
+        if (done) return;
+        cleanup();
         stop();
         reject(new Error(r.status === "noPath" ? "noPath" : "path timeout"));
       };
