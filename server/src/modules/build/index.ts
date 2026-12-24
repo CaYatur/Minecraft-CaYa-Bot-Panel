@@ -1392,6 +1392,9 @@ export class BuildService {
         return !this.scaffolds.plannedName(...at)?.endsWith("_door") && !worldSolid(...at) && comes(...at, seen);
       });
     };
+    /** It would come out turned from every neighbour there is: only placed standing still, with a temporary block beside it. */
+    const needsProp = (job: BuildJob): boolean =>
+      needsNeighbor(job.name, job.block.properties) && !(preferredOffsets(job.name, job.block.properties) ?? []).some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z));
     /** Still to be placed in this cell, by this bot or another one of the team. */
     const openAt = (x: number, y: number, z: number): { name: string; props?: BuildJob["block"]["properties"] } | null => {
       const mine = jobAt.get(keyOf(x, y, z));
@@ -1537,7 +1540,7 @@ export class BuildService {
       const p = bot.entity.position;
       const cands = board
         .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.4)
-        .filter((job) => job.retryAt <= now && hasItemFor(job.name) && !waitsForNeighbor(job));
+        .filter((job) => job.retryAt <= now && hasItemFor(job.name) && !waitsForNeighbor(job) && !needsProp(job));
       if (!cands.length) return 0;
       // group by item so equips batch; lower first for support
       cands.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.wy - b.wy));

@@ -17,7 +17,7 @@ import {
   namesMatch,
   oppositeFacing
 } from "../server/src/modules/build/maneuver";
-import { attachOffset, cardinalOfYaw, doorSides, goesAfterDoor, hingeBeside, hingeCursor, hingeNeighbors, hingeSpoiledBy, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
+import { attachOffset, cardinalOfYaw, doorSides, goesAfterDoor, hingeBeside, hingeCursor, hingeNeighbors, hingeSpoiledBy, isTurned, lookFor, turnedProps, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
@@ -218,15 +218,28 @@ async function wholeBuilds() {
   const pair = (z: number, east: string, west: string) => [...door(2, z, east), ...door(1, z, west), ...wall([[0, 0, z], [0, 1, z], [3, 0, z], [3, 1, z], [0, 2, z], [1, 2, z], [2, 2, z], [3, 2, z]])];
   const doors: PlannedBlock[] = [...pair(0, "left", "right"), ...pair(4, "left", "left"), ...pair(8, "right", "right")];
 
-  const run = async (blocks: PlannedBlock[], options: Parameters<typeof fakeWorld>[0], more = {}) => {
+  const run = async (blocks: PlannedBlock[], options: Parameters<typeof fakeWorld>[0], more = {}, before?: (w: ReturnType<typeof fakeWorld>) => void) => {
     const w = fakeWorld(options);
+    before?.(w);
     w.order(blocks, more);
     const ended = await w.finish();
     const r = w.service.getRuntime();
     return { w, r, ended, wrong: w.wrong(blocks), text: `${ended ? r.phase : "still running"}: ${r.label} / ${w.wrong(blocks).join("; ")}` };
   };
 
+  const upright = (name: string, cells: Array<[number, number, number]>) => wall(cells, name).map((b) => ({ ...b, properties: { axis: "y" } }));
+  const beam = upright("deepslate", [[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]]);
+  const stairs = ["north", "east", "south", "west"].map((facing, i) => ({ dx: i * 2, dy: 0, dz: 0, name: "oak_stairs", properties: { facing, half: "bottom" } }));
+
   await Promise.all([
+    // a block in the air can only be clicked from the side, so it lies down; digging it up again would lose it
+    run(beam, { items: { deepslate: 4, iron_pickaxe: 1 } }).then((t) => assert("a block that cannot stand up stays and is not dug up", t.r.phase === "done" && t.w.stats.dug === 0 && t.wrong.length === 2, `${t.w.stats.dug} dug, ${t.text}`)),
+    run(beam, { items: { deepslate: 4, iron_pickaxe: 1, dirt: 4 } }).then((t) => assert("with a temporary block below it stands", t.r.phase === "done" && !t.wrong.length, t.text)),
+    run(upright("oak_log", [[0, 0, 0]]), { items: { oak_log: 1 } }, {}, (w) => w.set(0, 64, 0, "oak_log", { axis: "x" })).then((t) => assert("a log that was lying there before is put right", t.w.stats.dug === 1 && !t.wrong.length, t.text)),
+    run(upright("deepslate", [[0, 0, 0]]), { items: { deepslate: 1, iron_pickaxe: 1 } }, {}, (w) => w.set(0, 64, 0, "deepslate", { axis: "x" })).then((t) =>
+      assert("one that would come back as something else is left alone", t.r.phase === "done" && t.w.stats.dug === 0, t.text)
+    ),
+    run(stairs, { items: { oak_stairs: 4 }, refuse: (_cell, _item, look) => !look }).then((t) => assert("nothing is dug up where the server refuses the kept look", t.r.phase === "done" && t.w.stats.dug === 0 && t.w.stats.placed === 4, `${t.w.stats.dug} dug, ${t.text}`)),
     run(doors, { items: { oak_door: 6, oak_planks: 24, dirt: 8 } }).then((t) => assert("double doors go in with their hinges as planned", t.r.phase === "done" && !t.wrong.length, t.text)),
     run(doors, { creative: true }).then((t) => assert("in creative too", t.r.phase === "done" && !t.wrong.length, t.text)),
     // stone for the walls is nowhere to be found: the roof with its material still goes up, then the reason is named
@@ -290,6 +303,7 @@ async function main() {
   assert("the hinge follows the side of the click", cursor("south", "left") === "0.8,0.5" && cursor("south", "right") === "0.2,0.5" && cursor("east", "right") === "0.5,0.8" && hingeCursor("oak_stairs", { facing: "south", hinge: "left" }) === null);
   assert("a door has four cells beside it", hingeNeighbors("oak_door", { facing: "south", half: "lower" }).map((o) => o.map((v) => v + 0).join()).sort().join(" ") === "-1,0,0 -1,1,0 1,0,0 1,1,0" && hingeNeighbors("oak_door", { facing: "south", half: "upper" }).length === 0);
   assert("only what a placement decides counts as turned", isTurned("oak_log", { axis: "y" }, { axis: "x" }) && !isTurned("oak_door", { facing: "north", open: "true" }, { facing: "north", open: false }) && !isTurned("chest", { type: "left" }, { type: "single" }));
+  assert("and it is known what is wrong", turnedProps("oak_stairs", { facing: "north", half: "top", shape: "straight" }, { facing: "south", half: "top", shape: "inner_left" }).join() === "facing" && turnedProps("oak_door", { facing: "north", hinge: "left" }, { facing: "east", hinge: "right" }).join() === "facing,hinge");
   const step = (name: string, props: Record<string, string>, now: Record<string, string | number | boolean>, nowName = name) => {
     const s = nextStep(name, props, { name: nowName, props: now });
     return s && `${s.how} ${s.items?.[0] ?? "hand"}${s.late ? " late" : ""}`;

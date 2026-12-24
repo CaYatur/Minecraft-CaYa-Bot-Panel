@@ -227,9 +227,14 @@ const DECIDED = ["axis", "facing", "half", "type", "hinge", "rotation", "face", 
 
 /** The block has the right name but was put down the wrong way round. */
 export function isTurned(rawName: string, wanted: BlockProps | undefined, now: BlockProps): boolean {
-  if (!wanted) return false;
+  return turnedProps(rawName, wanted, now).length > 0;
+}
+
+/** What is wrong with it: "axis", "facing", "half", … */
+export function turnedProps(rawName: string, wanted: BlockProps | undefined, now: BlockProps): string[] {
+  if (!wanted) return [];
   const name = base(rawName);
-  return DECIDED.some((k) => {
+  return DECIDED.filter((k) => {
     if (wanted[k] === undefined || now[k] === undefined) return false;
     if (k === "type" && (!name.endsWith("_slab") || wanted.type === "double")) return false;
     if (k === "attachment" && String(wanted.attachment).endsWith("_wall")) return !String(now.attachment).endsWith("_wall");

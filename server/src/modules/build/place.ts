@@ -8,6 +8,7 @@ import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, typ
 import { cutPathAtDrop } from "../movement/trail";
 import {
   dist3,
+  isFullCube,
   isGravityBlock,
   isLiquid,
   isReplaceableBlock,
@@ -16,7 +17,7 @@ import {
   sleep,
   waitForBlockMatch
 } from "./maneuver";
-import { attachOffset, hingeCursor, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, type BlockProps, type Offset } from "./attach";
+import { attachOffset, doorSides, hingeBeside, hingeCursor, lookFor, needsNeighbor, preferredOffsets, turnedProps, wantedHalf, type BesideDoor, type BlockProps, type Offset } from "./attach";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { finishBlock, nextStep, pourPoint, takesMore } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
@@ -450,7 +451,9 @@ async function placeBlockAtOnce(
   let existing = bot.blockAt(target);
   if (existing && (existing.name === name || namesMatch(existing.name, name))) {
     // standing here before, but turned: put it right once (nothing that may hold somebody's things)
-    if (opts?.skipPath || HOLDS_THINGS.test(name) || !(await undoTurned(bot, target, name, opts?.props, token, scaffolds))) return "skipped";
+    if (HOLDS_THINGS.test(name) || !shouldUndo(bot, target, name, opts?.props, scaffolds, null)) return "skipped";
+    if (opts?.skipPath) return "outofreach";
+    if (!(await undoTurned(bot, target, name, opts?.props, token, scaffolds, null))) return "skipped";
     existing = bot.blockAt(target);
   }
 
@@ -682,10 +685,10 @@ async function placeFromHand(
       bot.setControlState("sneak", true);
       await sleep(60);
     }
-    const placed = async (): Promise<PlaceResult> => {
+    const placed = async (lookTaken = false): Promise<PlaceResult> => {
       scaffolds.protectStructure(target.x, target.y, target.z);
       if (opts?.softSettle) return "placed";
-      if (await undoTurned(bot, target, name, opts?.props, token, scaffolds)) return "failed";
+      if (await undoTurned(bot, target, name, opts?.props, token, scaffolds, { lookTaken })) return "failed";
       if (takesMore(name, opts?.props)) {
         if (sneak) bot.setControlState("sneak", false);
         await finishBlock(instance, target, name, opts?.props, token, FINISH_TOOLS);
@@ -698,7 +701,7 @@ async function placeFromHand(
     if (await placeFacing(bot, ref.block, ref.face, name, opts?.props, token)) {
       if (await waitForBlockMatch(bot, target, okName, 500)) {
         lookRefusals.delete(bot);
-        return await placed();
+        return await placed(true);
       }
       // refused (an anti-cheat may want the bot to look at the block): place it the plain way
       refused = true;
@@ -743,18 +746,71 @@ async function propUp(instance: BotInstance, target: Vec3, prefer: Offset[], tok
 /** Cells whose block was taken out once because it stood the wrong way round. */
 const turnedOnce = new WeakMap<ScaffoldTracker, Set<string>>();
 
-/** Takes a block out again that came out turned, once per cell; true when it is gone and should be placed anew. */
-async function undoTurned(bot: Bot, target: Vec3, name: string, props: BlockProps | undefined, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+/** Digging it gives the block back: deepslate falls apart into cobbled deepslate, a campfire into charcoal. */
+function dropsItself(bot: Bot, block: Block): boolean {
+  if (block.name.endsWith("_bed")) return true; // missing in the data
+  const items = itemNameForBlock(block.name);
+  return (block.drops as unknown as Array<number | { drop?: unknown }> | undefined ?? []).some((d) => {
+    const id = typeof d === "number" ? d : d?.drop;
+    return typeof id === "number" && items.includes(bot.registry.items[id]?.name ?? "");
+  });
+}
+
+/** Full blocks and doors beside a door as they stand now. */
+function besideDoor(bot: Bot, target: Vec3, name: string, props: BlockProps): BesideDoor | null {
+  const sides = doorSides(name, props);
+  if (!sides) return null;
+  const at = ([x, , z]: Offset, y: number) => bot.blockAt(v3(target.x + x, target.y + y, target.z + z));
+  const walls = (side: Offset) => [0, 1].filter((y) => isFullCube(bot, at(side, y)?.name ?? "air", at(side, y)?.getProperties() as BlockProps)).length;
+  const door = (side: Offset) => Boolean(at(side, 0)?.name.endsWith("_door")) && at(side, 0)!.getProperties().half === "lower";
+  return { walls: { left: walls(sides.left), right: walls(sides.right) }, doors: { left: door(sides.left), right: door(sides.right) } };
+}
+
+/**
+ * Placed anew it can come out right. The clicked neighbour decides axis and half, the look a facing, the cells
+ * beside it the hinge of a door. `last` = it was placed a moment ago: the same click would give the same again.
+ */
+function comesOutBetter(bot: Bot, target: Vec3, name: string, props: BlockProps, wrong: string[], last: { lookTaken: boolean } | null): boolean {
+  const looks = last ? last.lookTaken : (lookRefusals.get(bot) ?? 0) < MAX_LOOK_REFUSALS;
+  const prefer = preferredOffsets(name, props);
+  const clicked = prefer?.find(([x, y, z]) => bot.blockAt(v3(target.x + x, target.y + y, target.z + z))?.boundingBox === "block");
+  if (prefer && !clicked) return false;
+  return wrong.every((k) => {
+    if (k === "hinge") {
+      const beside = besideDoor(bot, target, name, props);
+      const forced = beside && hingeBeside(beside);
+      return forced === null ? looks : forced === props.hinge;
+    }
+    if (k === "axis" || k === "half" || k === "type" || !lookFor(name, props, clicked)) return !last;
+    return looks;
+  });
+}
+
+/** The block came out turned, a second try can help, and digging it up costs nothing. Once per cell. */
+function shouldUndo(bot: Bot, target: Vec3, name: string, props: BlockProps | undefined, scaffolds: ScaffoldTracker, last: { lookTaken: boolean } | null): boolean {
   const now = bot.blockAt(target);
-  if (!props || !now || !isTurned(name, props, now.getProperties?.() as BlockProps ?? {})) return false;
-  const key = `${target.x},${target.y},${target.z}`;
-  let seen = turnedOnce.get(scaffolds);
-  if (!seen) turnedOnce.set(scaffolds, (seen = new Set()));
-  if (seen.has(key)) return false;
-  seen.add(key);
+  const wrong = props && now ? turnedProps(name, props, (now.getProperties?.() ?? {}) as BlockProps) : [];
+  if (!now || !wrong.length || turnedOnce.get(scaffolds)?.has(cellKey(target))) return false;
+  return (isCreativeMode(bot) || dropsItself(bot, now)) && comesOutBetter(bot, target, name, props!, wrong, last);
+}
+
+/** Takes a turned block out again; true when it is gone and should be placed anew. */
+async function undoTurned(
+  bot: Bot,
+  target: Vec3,
+  name: string,
+  props: BlockProps | undefined,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker,
+  last: { lookTaken: boolean } | null
+): Promise<boolean> {
+  if (!shouldUndo(bot, target, name, props, scaffolds, last)) return false;
+  const now = bot.blockAt(target)!;
   try {
     await equipBestToolForBlock(bot, now);
     if (!isCreativeMode(bot) && !now.canHarvest(bot.heldItem?.type ?? null)) return false;
+    const seen = turnedOnce.get(scaffolds) ?? new Set<string>();
+    turnedOnce.set(scaffolds, seen.add(cellKey(target)));
     await digCancelable(bot, now, token);
     return isReplaceableBlock(bot.blockAt(target)?.name ?? "stone");
   } catch (e) {
