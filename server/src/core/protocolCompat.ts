@@ -413,7 +413,41 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }, 150);
   };
 
+  // Up to 1.16.5 a server confirms every click in a window, and mineflayer waits for it. A newer server
+  // behind a version bridge never does: no armour went on, nothing came out of a chest. The game does not wait.
+  const clicks = new Map<number, ReturnType<typeof setTimeout> | null>();
+  let confirms = false;
+  let silent = false;
+  let answering = false;
+  const awaitConfirm = ({ action, windowId }: Params) => {
+    if (confirms || typeof action !== "number") return;
+    const late = setTimeout(() => {
+      clicks.set(action, null); // the real answer may still come
+      if (clicks.size > 50) clicks.delete(clicks.keys().next().value!);
+      silent = true;
+      answering = true;
+      try {
+        (client as unknown as { emit: Function }).emit("transaction", { windowId, action, accepted: true });
+      } finally {
+        answering = false;
+      }
+    }, silent ? 120 : 1_500);
+    clicks.set(action, late);
+  };
+  client.prependListener("transaction", (p: Params) => {
+    const late = clicks.get(p.action as number);
+    if (answering || late === undefined) return;
+    if (late) clearTimeout(late);
+    clicks.delete(p.action as number);
+    confirms = true;
+  });
+  bot.once("end", () => {
+    for (const late of clicks.values()) if (late) clearTimeout(late);
+    clicks.clear();
+  });
+
   client.write = (name: string, params: Params) => {
+    if (name === "window_click" && params) awaitConfirm(params);
     if (own || !info) return rawWrite(name, params);
     if (name === "use_item") usingUntil = Date.now() + useTime(params.hand === 1 ? bot.inventory?.slots[45]?.name : bot.heldItem?.name);
     else if (name === "block_dig" && params.status === 5) usingUntil = 0;

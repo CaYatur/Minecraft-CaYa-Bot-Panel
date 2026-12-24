@@ -224,7 +224,7 @@ export async function tryRealisticAttack(
       const apart = Math.hypot(dx, dz);
       const [ux, uz] = apart > 0.01 ? [dx / apart, dz / apart] : [0, 0];
 
-      if (isSwelling(entity) && apart < 6) return { ok: false, reason: "range", detail: "fuse" };
+      if (isSwelling(entity, bot.version) && apart < 6) return { ok: false, reason: "range", detail: "fuse" };
 
       const off = turnStep(bot, bestAim(eyePos(bot), entity), turn);
       const inReach = inMeleeRange(bot, entity, reach);

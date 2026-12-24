@@ -40,6 +40,38 @@ function fakeBot(version: string, beforeLogin?: (bot: Record<string, unknown>, c
 /** What mineflayer 4.39.0 makes of the angles (lib/conversions.js). */
 const yawFromByte = (b: number) => (((Math.PI - (b * 360) / 256 / (180 / Math.PI)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
 
+async function clickChecks() {
+  console.log("window clicks up to 1.16.5");
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const click = (b: ReturnType<typeof fakeBot>, action: number) => (b.client as unknown as { write(n: string, p: object): void }).write("window_click", { windowId: 0, slot: 37, action });
+  const seen = (b: ReturnType<typeof fakeBot>) => {
+    const got: number[] = [];
+    b.client.on("transaction", (p: { action: number }) => got.push(p.action));
+    return got;
+  };
+  const silent = fakeBot("1.16.5");
+  const a = seen(silent);
+  click(silent, 1);
+  await wait(300);
+  assert("a server gets time to confirm a click", a.length === 0);
+  await wait(1400);
+  assert("a server that never confirms is not waited for", a.join() === "1", a.join());
+  click(silent, 2);
+  await wait(250);
+  assert("the next clicks go on at once", a.join() === "1,2", a.join());
+  silent.client.emit("transaction", { windowId: 0, action: 2, accepted: true });
+  click(silent, 3);
+  await wait(300);
+  assert("one real answer, however late, and the bot waits again", a.join() === "1,2,2", a.join());
+  const normal = fakeBot("1.12.2");
+  const b = seen(normal);
+  click(normal, 1);
+  normal.client.emit("transaction", { windowId: 0, action: 1, accepted: false });
+  click(normal, 2);
+  await wait(1700);
+  assert("a server that answers decides itself", b.join() === "1", b.join());
+}
+
 function entityTeleportChecks() {
   console.log("entity_teleport on 1.21.2+");
   const none = { x: false, y: false, z: false, yaw: false, pitch: false, dx: false, dy: false, dz: false, yawDelta: false };
@@ -398,6 +430,7 @@ async function main() {
     delete process.env.CAYA_PROTOCOL_COMPAT;
   }
 
+  await clickChecks();
   console.log(failures ? `\nprotocol FAILED (${failures})` : "\nprotocol passed");
   process.exit(failures ? 1 : 0);
 }
