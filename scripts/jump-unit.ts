@@ -9,7 +9,7 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, think } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { dropPath, installParkourKick, patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
+import { dropPath, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -69,7 +69,8 @@ function botIn(cells: Cell[], at: [number, number, number]) {
   const physics = Physics(registry, { getBlock: (p: Vec3) => world.at(p) });
   physics.playerHalfWidth = Math.fround(0.6) / 2;
   const { rules } = compatInfoFor(VERSION);
-  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules);
+  const lastStep = { sneak: false };
+  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules, () => false, () => lastStep.sneak);
   if (stepMs) {
     const simulate = physics.simulatePlayer;
     physics.simulatePlayer = (...a: unknown[]) => {
@@ -91,6 +92,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
     world: { getBlock: (p: Vec3) => world.at(p) },
     blockAt: (p: Vec3) => world.at(p),
     physics,
+    lastStep,
     clearControlStates() {}, setControlState() {}
   });
   return bot;
@@ -121,6 +123,7 @@ function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, 
   s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
   s.vel = moving ? new Vec3(moving.vel.x, moving.vel.y, moving.vel.z) : new Vec3(0, -0.08 * Math.fround(0.98), 0);
   s.onGround = moving ? moving.onGround : !hanging;
+  s.sneakedBefore = hanging; // it held on to the ladder that way
   // a tick or two of standing there: on slime the feet leave the ground every other one
   if (!hanging && !moving) for (let t = 0; t < 2 || !s.onGround; t++) (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
   let bumps = 0;
@@ -380,6 +383,7 @@ function alive(bot: ReturnType<typeof botIn>) {
     const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, ...keys });
     live.physics.simulatePlayer(s, bot.world);
     s.apply(bot);
+    (bot.lastStep as { sneak: boolean }).sneak = s.control.sneak;
   };
   return { live, tick };
 }
@@ -544,6 +548,31 @@ async function main() {
     const changes = walk.keys.filter((k, i) => i > 0 && k.includes("c") !== walk.keys[i - 1]!.includes("c"));
     assert("a walk to an exact spot ends there", Math.abs(walk.x - 0.71) < 0.004, String(walk.x));
     assert("the crouch key changes only in a step without walking", changes.length >= 2 && walk.keys.includes("f") && walk.keys.includes("fc") && changes.every((k) => !k.includes("f")), walk.keys.join());
+    // the older long jump moves its start back by a few hundredths of a block
+    const waits = (bot: ReturnType<typeof botIn>) =>
+      Object.assign(bot, {
+        waitForTicks: (n: number) =>
+          new Promise<void>((go) => {
+            const live = bot as unknown as EventEmitter;
+            const each = () => {
+              if (--n > 0) return;
+              live.removeListener("physicsTick", each);
+              go();
+            };
+            live.on("physicsTick", each);
+          })
+      });
+    const east = { ux: 1, uz: 0 };
+    let shifts: number[] = [];
+    const back = await run(row(-9, 0), [0.5, 0, 0.5], 0, async (bot) => {
+      bot.entity.yaw = -Math.PI / 2;
+      await sneakBack(waits(bot) as never, east, 0.08, { cancelled: false } as never);
+      const crouching = planBackShift(bot as never, east);
+      (bot.lastStep as { sneak: boolean }).sneak = false;
+      shifts = [crouching, planBackShift(bot as never, east)];
+    });
+    assert("a small step back is a small one", back.x < 0.44 && back.x > 0.34, String(back.x));
+    assert("and the run is planned as it will be, standing up", shifts[0] === shifts[1], shifts.join());
   }
 
   {

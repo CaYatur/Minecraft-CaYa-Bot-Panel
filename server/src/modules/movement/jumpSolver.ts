@@ -325,6 +325,8 @@ interface EngineState {
   jumpBoost: number;
   slowFalling: number;
   levitation: number;
+  /** the crouch key in the tick before: the slow walk starts and ends one tick after the key (1.15+) */
+  sneakedBefore?: boolean;
 }
 
 type StateCtor = new (bot: Bot, control: EngineState["control"]) => EngineState;
@@ -373,6 +375,7 @@ function tickAlone(bot: Bot, s: EngineState, floor: string | null, top = 1, wide
   s.isInWeb = false;
   s.jumpTicks = 0;
   s.jumpQueued = false;
+  s.sneakedBefore = false;
   for (const k of Object.keys(s.control) as Array<keyof EngineState["control"]>) s.control[k] = false;
   s.control.jump = jump;
   (bot as unknown as { physics: Engine }).physics.simulatePlayer(s, {
@@ -757,6 +760,7 @@ export class JumpSolver {
     s.isInWeb = false;
     s.jumpTicks = 0;
     s.jumpQueued = false;
+    s.sneakedBefore = hanging; // that is how it holds on to the ladder
     this.keys(null);
   }
 
@@ -958,8 +962,8 @@ export class JumpSolver {
     return held;
   }
 
-  /** Where the bot would come to rest from this state: `first` for one tick, then no key but maybe crouching. */
-  private coast(from: { pos: Point; vel: Point }, first: JumpInput | null, sneak: boolean): Point | null {
+  /** Where the bot would come to rest from this state: `first` for one tick, then no key but maybe crouching. `crouched`: it does already. */
+  private coast(from: { pos: Point; vel: Point }, first: JumpInput | null, sneak: boolean, crouched = false): Point | null {
     const s = this.st;
     s.pos.set(from.pos.x, from.pos.y, from.pos.z);
     s.vel.set(from.vel.x, from.vel.y, from.vel.z);
@@ -967,6 +971,7 @@ export class JumpSolver {
     s.isInWeb = false;
     s.jumpTicks = 0;
     s.jumpQueued = false;
+    s.sneakedBefore = crouched;
     const idle: JumpInput = { yaw: first?.yaw ?? s.yaw, forward: false, back: false, sprint: false, jump: false, sneak };
     for (let t = 0; t < 70; t++) {
       this.keys(t === 0 && first ? first : idle);
@@ -998,7 +1003,7 @@ export class JumpSolver {
     let best: { k: JumpInput; d: number } | null = null;
     const consider = (a: number, sneak: boolean) => {
       const k: JumpInput = { yaw: snapYaw(from.yaw, Math.atan2(-Math.sin(a), -Math.cos(a))), forward: true, back: false, sprint: false, jump: false, sneak };
-      const r = this.coast(from, k, true);
+      const r = this.coast(from, k, true, crouched);
       return { k, r, d: off(r) };
     };
     // far away: just walk, crouching near the end
@@ -1152,6 +1157,7 @@ export class JumpSolver {
     s.isInWeb = false;
     s.jumpTicks = 0;
     s.jumpQueued = false;
+    s.sneakedBefore = false;
     this.keys(k);
     this.tick();
     N[o] = s.pos.x;
@@ -1905,6 +1911,7 @@ export class JumpSolver {
       s.vel.set(from.vx, from.vy, from.vz);
       s.onGround = true;
       s.isInWeb = false;
+      s.sneakedBefore = false;
       const inputs: JumpInput[] = [];
       const path: Point[] = [];
       let ok = false;

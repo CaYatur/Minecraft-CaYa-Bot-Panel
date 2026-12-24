@@ -1420,9 +1420,10 @@ function lastGroundReach(bot: Bot, dir: { ux: number; uz: number }, shift: numbe
     jump: false,
     sprint: true,
     sneak: false
-  }) as unknown as { pos: { x: number; y: number; z: number }; vel: { x: number; z: number }; onGround: boolean };
+  }) as unknown as { pos: { x: number; y: number; z: number }; vel: { x: number; z: number }; onGround: boolean; sneakedBefore?: boolean };
   state.pos.x -= dir.ux * shift;
   state.pos.z -= dir.uz * shift;
+  state.sneakedBefore = false; // it crouched back to here, but stands up before the run
   state.vel.x = 0;
   state.vel.z = 0;
   let last: { x: number; z: number } | null = null;
@@ -1454,11 +1455,12 @@ export function planBackShift(bot: Bot, dir: { ux: number; uz: number }): number
 }
 
 /** Sneak straight back (still facing the jump) by about `dist` blocks. */
-async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<void> {
+export async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<void> {
   const p0 = bot.entity.position.clone();
   bot.setControlState("sprint", false);
   bot.setControlState("forward", false);
   bot.setControlState("sneak", true);
+  await waitTicks(bot, 1); // the slow walk begins a step after the key, and a full step is too long here
   bot.setControlState("back", true);
   for (let t = 0; t < 30 && !token.cancelled && bot.entity; t++) {
     await waitTicks(bot, 1);
@@ -1511,12 +1513,14 @@ export function rehearseGapJump(
       control: Record<string, boolean>;
       jumpTicks: number;
       jumpQueued: boolean;
+      sneakedBefore?: boolean;
     };
     st.vel.x = 0;
     st.vel.z = 0;
-    // the real run waits a few ticks first: a jump cooldown from the last landing is gone
+    // the real run waits a few ticks first: a jump cooldown from the last landing is gone, and it stands upright
     st.jumpTicks = 0;
     st.jumpQueued = false;
+    st.sneakedBefore = false;
     st.yaw = Math.atan2(-ux, -uz);
     return st;
   };
