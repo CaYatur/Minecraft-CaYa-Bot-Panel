@@ -2727,7 +2727,7 @@ export function installParkourKick(instance: BotInstance): void {
       const gap = Math.max(1, Math.round(d) - 1);
       // only a jump pathfinder could have planned from here: never a stale or far node
       const maxGap = parkourFromMovement(instance.config.movement).maxGap;
-      if (gap > maxGap || Math.abs(n.y - p.y) > 1.6) return;
+      if (gap > maxGap || Math.abs(n.y - p.y) > (hanging ? 3.2 : 1.6)) return;
       // On a best-guess path only a jump that gets nearer the goal: it once leapt away from the
       // player onto a ledge with no way on, again and again.
       if (!pathComplete && typeof goal.heuristic === "function") {
