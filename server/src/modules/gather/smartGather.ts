@@ -684,7 +684,10 @@ async function runDirectWorldGather(
           noProgress = 0;
           continue;
         }
-        skipAround(spot.block.position);
+        // one dive that brought nothing says little about the rest of the lake
+        const { x, y, z } = spot.block.position;
+        if (noProgress % 2) skipAround(spot.block.position);
+        else skipped.add(`${x},${y},${z}`);
         if (++noProgress >= 4) canDive = false;
         continue;
       }
