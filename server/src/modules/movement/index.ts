@@ -1103,10 +1103,11 @@ export async function runFollow(
    * repeated from the same spot to the same spot for a while, it would end the same way.
    */
   let routeMiss: { bot: Vec3; player: Vec3; at: number } | null = null;
-  let wantRoute = false;
+  let wantRoute: "no" | "first" | "last" = "no";
   const mayJumpRoute = (ent: Entity): boolean => {
     const here = instance.bot?.entity;
-    if (moveCfg(instance).allowParkour === false || !here || !here.onGround || isParkourLocked(instance.bot)) return false;
+    if (moveCfg(instance).allowParkour === false || !here || isParkourLocked(instance.bot)) return false;
+    if (!here.onGround && !onLadderNow(instance.bot!)) return false;
     return !(routeMiss && Date.now() - routeMiss.at < 20_000 && routeMiss.bot.distanceTo(here.position) < 1.5 && routeMiss.player.distanceTo(ent.position) < 1.5);
   };
   const tryJumpRoute = async (ent: Entity): Promise<boolean> => {
@@ -1153,7 +1154,7 @@ export async function runFollow(
     teleportedAt = Date.now();
     if (trailActive) trailAbort = true;
     wantTrail = false;
-    wantRoute = false;
+    wantRoute = "no";
     routeMiss = null;
     lastTrailAt = 0;
     budget = 0;
@@ -1265,6 +1266,13 @@ export async function runFollow(
           if (result.path) result.path.length = 0;
           budget++;
           setSearchBudget(bot, budget);
+          // As in goto: a way with jumps close by comes before the search of everything there is,
+          // which stands still for seconds in a big build.
+          const live = bot.players[playerName]?.entity;
+          if (budget === SEARCH_BUDGETS.length - 1 && live && mayJumpRoute(live)) {
+            wantRoute = "first";
+            return;
+          }
           setImmediate(() =>
             whenGrounded(bot, () => {
               const g = bot.pathfinder.goal;
@@ -1288,7 +1296,7 @@ export async function runFollow(
         const live = bot.players[playerName]?.entity;
         if (!live || !bot.entity) return;
         if (mayJumpRoute(live)) {
-          wantRoute = true; // the loop below looks for a way with jumps first
+          wantRoute = "last"; // the loop below looks for a way with jumps first
           return;
         }
         void noWay(live);
@@ -1411,16 +1419,19 @@ export async function runFollow(
             continue;
           }
 
-          if (wantRoute) {
-            wantRoute = false;
+          if (wantRoute !== "no") {
+            const last = wantRoute === "last";
+            wantRoute = "no";
             const there = await tryJumpRoute(cur);
             if (isTokenAborted(token) || !bot.entity) continue;
             if (there) {
               throttledReport(`follow: ${playerName} · parkour done`);
               consecutiveStucks = 0;
               applyFollowGoal(cur, true);
-            } else if (!trailAbort) {
+            } else if (last && !trailAbort) {
               await noWay(cur);
+            } else {
+              applyFollowGoal(cur, true); // on with the wider search
             }
             lastMoveAt = Date.now();
             lastPos = bot.entity.position.clone();
