@@ -130,7 +130,7 @@ export interface CompatInfo {
   attributeFix: Map<string, string> | null;
   /** speeds arrive in blocks per tick (1.21.9+) */
   plainVelocity: boolean;
-  /** movement by the game's own rules (1.16+), see gamePhysics */
+  /** movement by the game's own rules (1.13+), see gamePhysics */
   rules: GameRules | null;
 }
 
@@ -194,7 +194,7 @@ export function compatInfoFor(version: string): CompatInfo {
     sneakAction: fullInput && entityActionNames === null,
     attributeFix,
     plainVelocity: mcData.supportFeature("entityVelocityIsLpVec3"),
-    rules: mcData.version[">="]("1.16") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5") } : null
+    rules: mcData.version[">="]("1.13") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5"), before115: !mcData.version[">="]("1.15") } : null
   };
 }
 

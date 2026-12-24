@@ -1,7 +1,7 @@
 import { Vec3 } from "vec3";
 
 /**
- * One tick of player movement by the rules of Minecraft 1.16 and newer.
+ * One tick of player movement by the rules of Minecraft 1.13 and newer.
  *
  * The collision, step and sneak code follows prismarine-physics (MIT, PrismarineJS), which mineflayer
  * runs; its rules for water, soul sand, honey, slime, bushes, powder snow and climbing are those of
@@ -83,6 +83,8 @@ export interface GameRules {
   lateEffects: boolean;
   /** a tiny sideways speed is dropped as a whole (1.21.5+) */
   jointStop: boolean;
+  /** soul sand slows once for each block the feet are in, and no jump leaves shallow water (1.13, 1.14) */
+  before115: boolean;
 }
 
 const WATER = 8 / 9;
@@ -423,6 +425,16 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
       vel.z *= k;
     }
     if (!rules.lateEffects) insideEffects(s, world);
+    if (rules.before115) {
+      const b = boxOf(pos);
+      for (let z = Math.floor(b.minZ + 0.001); z <= Math.floor(b.maxZ - 0.001); z++)
+        for (let x = Math.floor(b.minX + 0.001); x <= Math.floor(b.maxX - 0.001); x++) {
+          if (blockAt(world, x, b.minY + 0.001, z)?.name !== "soul_sand") continue;
+          vel.x *= 0.4;
+          vel.z *= 0.4;
+        }
+      return;
+    }
     const slow = surface(s, world, slowdown, true);
     const k = slow + (1 - slow) * attr(s, "movement_efficiency", 0);
     vel.x *= k;
@@ -519,7 +531,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     if (s.control.jump || s.jumpQueued) {
       if (s.jumpTicks > 0) s.jumpTicks--;
       // with the feet on the ground in shallow water it is a normal jump
-      if ((s.isInWater && (!s.onGround || depth > 0.4)) || s.isInLava) vel.y += 0.04;
+      if ((s.isInWater && (!s.onGround || depth > (rules.before115 ? 0 : 0.4))) || s.isInLava) vel.y += 0.04;
       else if (s.onGround && s.jumpTicks === 0) {
         vel.y = attr(s, "jump_strength", Math.fround(0.42)) * surface(s, world, jumpiness, false) + 0.1 * s.jumpBoost;
         if (s.control.sprint) {
