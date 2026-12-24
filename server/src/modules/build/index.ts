@@ -55,6 +55,9 @@ interface BuildOpts {
   teamId?: string;
 }
 
+/** The five materials most is needed of: "stone×8, oak_planks×3" */
+const amounts = (need: Map<string, number>) => [...need].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, c]) => `${n}×${c}`).join(", ");
+
 /** Every bot's build service, so the bots of a team find each other. */
 const services = new Map<string, BuildService>();
 
@@ -669,7 +672,7 @@ export class BuildService {
       if (!this.instance.bot || this.instance.status !== "online") return;
       this.runtime.resumePending = false;
       const teamId = session.opts.teamId;
-      if (teamId && (findTeam(teamId)?.finished ?? true)) {
+      if (teamId && (findTeam(teamId)?.over ?? true)) {
         this.session = null;
         this.setPhase("done", "the other bots finished it");
         return;
@@ -749,6 +752,10 @@ export class BuildService {
     const team = createTeam(crew.length);
     const tasks = crew.map((s) => s.enqueueBuild({ ...order, teamId: team.id }));
     this.log().info("Building together", crew.map((s) => s.instance.config.username).join(", "));
+    crew.forEach((s, i) => {
+      const now = s.instance.tasks.currentSummary;
+      if (now && now.id !== tasks[i]!.id && now.type !== "build") this.log().warn(`${s.instance.config.username} joins later`, `busy with: ${now.label}`);
+    });
     return tasks[0]!;
   }
 
@@ -890,6 +897,7 @@ export class BuildService {
     this.runnerActive = true;
     const team = this.team;
     team?.setActive(this.instance.config.id, true);
+    let backSoon = false;
     let stopTracking = () => {};
 
     const version = opts.versionHint || "1.20.4";
@@ -1078,7 +1086,9 @@ export class BuildService {
       this.setPhase("cleanup", "removing temporary blocks…");
       this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
       if (team) {
-        for (const t of team.takeOrphans()) this.scaffolds.record(t.x, t.y, t.z, t.name);
+        // also those of a bot that is busy with something else for long
+        const away = team.memberIds.filter((id) => team.isAway(id)).flatMap((id) => services.get(id)?.scaffolds.drain() ?? []);
+        for (const t of [...team.takeOrphans(), ...away]) this.scaffolds.record(t.x, t.y, t.z, t.name);
         // what a teammate built is no temporary block
         for (const j of jobs) {
           const b = this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz));
@@ -1130,14 +1140,15 @@ export class BuildService {
       this.setActivity(null, null);
       this.session = null;
       this.runtime.team = team?.info() ?? null; // the result stays on screen
+      const lacking = team?.left ? this.leftInTeam(team) : "";
       this.leaveTeam();
       if (failed === 0) {
         this.setPhase("done", label);
         this.log().success(`Build complete: ${parsed.meta.name}`, label);
         report({ done: jobs.length, total: jobs.length, label });
       } else {
-        this.setPhase("failed", label, `${failed} block(s) could not be placed`);
-        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label);
+        this.setPhase("failed", label, `${failed} block(s) could not be placed${lacking}`);
+        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label + lacking);
         report({ done: jobs.length, total: jobs.length, label });
         throw new Error(label);
       }
@@ -1165,6 +1176,7 @@ export class BuildService {
         /higher-priority|paused/i.test(reasonStr) &&
         !/reset|stopped|panel|all cancelled|all work|starting new/i.test(reasonStr);
       if (preempted) {
+        backSoon = /higher-priority/i.test(reasonStr);
         this.runtime.label = "paused — a higher-priority task is running";
         this.emit(true);
         this.log().info("Build preempted", reasonStr);
@@ -1195,7 +1207,7 @@ export class BuildService {
     } finally {
       stopTracking();
       this.runnerActive = false;
-      if (myRun === this.runId) team?.setActive(this.instance.config.id, false);
+      if (myRun === this.runId) team?.setActive(this.instance.config.id, false, backSoon);
       // If user aborted, one last freeze so residual dig/path cannot leave the bot walking.
       if (this.cancelGate.cancelled || rawToken.cancelled) {
         this.freezeBot();
@@ -1207,6 +1219,14 @@ export class BuildService {
 
   private isTeammate(username: string): boolean {
     return (this.team?.memberIds ?? []).some((id) => services.get(id)?.instance.bot?.username === username);
+  }
+
+  /** " — no stone×8; Bot2 was busy with something else" */
+  private leftInTeam(team: BuildTeam): string {
+    const { cells, bots } = team.left!;
+    const need = new Map<string, number>();
+    for (const c of cells) for (const [n, k] of materialsOf(team.cells[c]!.name, team.cells[c]!.props)) need.set(n, (need.get(n) ?? 0) + k);
+    return ` — no ${amounts(need)}${bots.length ? `; ${bots.join(", ")} ${bots.length > 1 ? "were" : "was"} busy with something else` : ""}`;
   }
 
   /** Material nobody in the team has and no chest holds. One bot looks, the others wait for its answer. */
@@ -1241,6 +1261,7 @@ export class BuildService {
     const id = this.instance.config.id;
     team.materials ??= "ok"; // creative, or a partial build
     let waitingSince = 0;
+    let toldOf = "";
     for (;;) {
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
       const bot = this.instance.bot;
@@ -1249,7 +1270,13 @@ export class BuildService {
       if (step.kind === "finished") return;
       if (step.kind === "wait") {
         waitingSince ||= Date.now();
-        this.setActivity("Waiting for the other bots…");
+        const busy = step.for.map((b) => services.get(b)?.instance).filter((b) => b !== undefined);
+        const names = busy.map((b) => b.config.username).join(", ");
+        this.setActivity(names ? `Waiting for ${names}…` : "Waiting for the other bots…");
+        if (names && names !== toldOf && Date.now() - waitingSince > 8_000) {
+          toldOf = names;
+          this.log().info(`Waiting for ${names}`, busy.map((b) => (b.tasks.isHeld ? "paused" : `busy with: ${b.tasks.currentSummary?.label ?? "nothing"}`)).join(", "));
+        }
         if (Date.now() - waitingSince > 1_500) await this.stepOut(team.cells, this.runtime.origin?.y ?? bot.entity.position.y, token);
         await sleep(500);
         continue;
@@ -1828,8 +1855,7 @@ export class BuildService {
           }
           const lacking = new Map<string, number>();
           for (const j of open) for (const [n, c] of materialsOf(j.name, j.block.properties)) lacking.set(n, (lacking.get(n) ?? 0) + c);
-          const missing = [...lacking].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, c]) => `${n}×${c}`).join(", ");
-          throw new Error(`Materials exhausted: ${missing} (enable partial build or collect materials)`);
+          throw new Error(`Materials exhausted: ${amounts(lacking)} (enable partial build or collect materials)`);
         }
         next = move.kind === "place" ? bestOf(move.from) : null;
         if (!next) {
