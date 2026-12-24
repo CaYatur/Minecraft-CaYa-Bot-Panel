@@ -130,6 +130,17 @@ function reach(boxes: Box[], me: Box, axis: Axis, by: number): number {
 }
 
 const isWater = (b: PhysBlock | null): boolean => !!b && (b.name === "water" || WATER_PLANTS.has(b.name) || b.isWaterlogged === true);
+const HOLDS_WATER_BACK = /(sign|banner|pressure_plate|lantern|amethyst_cluster|amethyst_bud|pointed_dripstone)$/;
+const LETS_WATER_PAST = /^(ladder|snow|scaffolding|cobweb|bamboo_sapling)$/;
+/** Water runs into a block that is not solid; small ones (lever, flower pot, trapdoor) are not. */
+const solid = (b: PhysBlock | null): boolean => {
+  if (!b || b.name === "lava" || LETS_WATER_PAST.test(b.name)) return false;
+  if (HOLDS_WATER_BACK.test(b.name)) return true;
+  if (!b.shapes.length) return false;
+  const lo = [0, 1, 2].map((i) => Math.min(...b.shapes.map((s) => s[i]!)));
+  const size = [0, 1, 2].map((i) => Math.max(...b.shapes.map((s) => s[i + 3]!)) - lo[i]!);
+  return size[1]! >= 1 || (size[0]! + size[1]! + size[2]!) / 3 >= 0.7291666666666666;
+};
 /** Height of the water a block holds by itself. */
 const ownHeight = (b: PhysBlock | null): number => (!isWater(b) ? 0 : b!.name === "water" && b!.metadata < 8 ? (8 - b!.metadata) / 9 : WATER);
 
@@ -182,7 +193,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
       const side = blockAt(world, x + dx, y, z + dz);
       let by = 0;
       if (isWater(side)) by = own - ownHeight(side);
-      else if (side && side.boundingBox === "empty" && side.name !== "lava") {
+      else if (side && side.name !== "lava" && !solid(side)) {
         const under = ownHeight(blockAt(world, x + dx, y - 1, z + dz));
         if (under > 0) by = own - (under - WATER);
       }
@@ -190,8 +201,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
       flow.z += dz * by;
     }
     if (b.name === "water" && b.metadata >= 8) {
-      const solid = (q: PhysBlock | null) => !!q && q.boundingBox !== "empty" && !q.name.endsWith("ice");
-      if (SIDES.some(([dx, dz]) => solid(blockAt(world, x + dx, y, z + dz)) || solid(blockAt(world, x + dx, y + 1, z + dz)))) flow.normalize().translate(0, -6, 0);
+      const wall = (q: PhysBlock | null) => solid(q) && !q!.name.endsWith("ice");
+      if (SIDES.some(([dx, dz]) => wall(blockAt(world, x + dx, y, z + dz)) || wall(blockAt(world, x + dx, y + 1, z + dz)))) flow.normalize().translate(0, -6, 0);
     }
     return flow.normalize();
   };
