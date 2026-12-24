@@ -1,3 +1,4 @@
+import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import { isFood } from "../modules/survival/foods";
 import { installGamePhysics, type GamePhysics, type GameRules } from "./gamePhysics";
@@ -321,6 +322,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   /** what the server believes, and whether a hit made it drop the sprint */
   let sentSprint = false;
   let sentSneak = false;
+  let sneaked = false;
   let hitSince = false;
   let toggled = false;
 
@@ -372,7 +374,16 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   /** a player who eats, draws or blocks walks at a fifth of the speed */
   let usingUntil = 0;
   let lateTimer: ReturnType<typeof setTimeout> | null = null;
-  let digStart = { key: "", at: 0 };
+  let digStart: { key: string; at: number; was?: number } = { key: "", at: 0 };
+  let dugAt = 0;
+  const refused: number[] = [];
+  const stateAt = (c: Cell3): number | undefined => {
+    try {
+      return (bot.blockAt(new Vec3(c.x, c.y, c.z), false) as { stateId?: number } | null)?.stateId;
+    } catch {
+      return undefined;
+    }
+  };
   /** The look as the server gets it. Vanilla yaw is continuous: never jump a full turn against what it last saw. */
   const degrees = (yaw: number, pitch: number) => {
     let deg = toNotchianYaw(yaw);
@@ -413,18 +424,54 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }, 150);
   };
 
+  // Up to 1.16.5 a server confirms every click in a window, and mineflayer waits for it. A newer server
+  // behind a version bridge never does: no armour went on, nothing came out of a chest. The game does not wait.
+  const clicks = new Map<number, ReturnType<typeof setTimeout> | null>();
+  let confirms = false;
+  let silent = false;
+  let answering = false;
+  const awaitConfirm = ({ action, windowId }: Params) => {
+    if (confirms || typeof action !== "number") return;
+    const late = setTimeout(() => {
+      clicks.set(action, null); // the real answer may still come
+      if (clicks.size > 50) clicks.delete(clicks.keys().next().value!);
+      silent = true;
+      answering = true;
+      try {
+        (client as unknown as { emit: Function }).emit("transaction", { windowId, action, accepted: true });
+      } finally {
+        answering = false;
+      }
+    }, silent ? 120 : 1_500);
+    clicks.set(action, late);
+  };
+  client.prependListener("transaction", (p: Params) => {
+    const late = clicks.get(p.action as number);
+    if (answering || late === undefined) return;
+    if (late) clearTimeout(late);
+    clicks.delete(p.action as number);
+    confirms = true;
+  });
+  bot.once("end", () => {
+    for (const late of clicks.values()) if (late) clearTimeout(late);
+    clicks.clear();
+  });
+
   client.write = (name: string, params: Params) => {
+    if (name === "window_click" && params) awaitConfirm(params);
     if (own || !info) return rawWrite(name, params);
     if (name === "use_item") usingUntil = Date.now() + useTime(params.hand === 1 ? bot.inventory?.slots[45]?.name : bot.heldItem?.name);
     else if (name === "block_dig" && params.status === 5) usingUntil = 0;
     if (name === "block_dig" && params.status === 5) params = { ...params, face: 0 }; // letting go of an item has no side
-    else if (handle.stats.careful && name === "block_dig" && Number(params.status) < 3) {
-      // a block that breaks at once takes one packet, and only a side the player can see is hit
-      const key = JSON.stringify(params.location);
-      if (params.status === 0) digStart = { key, at: Date.now() };
-      else if (params.status === 2 && digStart.key === key && Date.now() - digStart.at < 40) return;
-      const face = visibleFace(bot, params.location as Cell3, params.face as number);
-      params = { ...params, face };
+    else if (name === "block_dig" && Number(params.status) < 3) {
+      const cell = params.location as Cell3;
+      const key = `${cell.x},${cell.y},${cell.z}`;
+      if (params.status === 0) digStart = { key, at: Date.now(), was: stateAt(cell) };
+      // a block that breaks at once takes one packet
+      else if (handle.stats.careful && params.status === 2 && digStart.key === key && Date.now() - digStart.at < 40) return;
+      if (params.status === 2) dugAt = Date.now();
+      // only a side the player can see is hit; servers that check it put the block back otherwise
+      params = { ...params, face: visibleFace(bot, cell, params.face as number) };
     }
     if (info.fullInput && name === "player_input") return; // the full key state goes out each tick instead
     if (info.tickEnd && name === "tick_end") return; // mineflayer 4.39.1+ sends its own; one per tick is enough
@@ -486,6 +533,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     onTick(state) {
       endTick(); // catch-up loop: the previous tick closes first
       slowed.delete(bot);
+      sneaked = !!state.control.sneak;
       if (!info || !playing()) return;
       let look: Waiting["look"] = null;
       if (waiting.length) {
@@ -553,6 +601,15 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       }
     }
     before = e ? { vx: e.velocity.x, vy: e.velocity.y, vz: e.velocity.z, yaw: e.yaw, onGround: Boolean(e.onGround) } : null;
+  });
+  // a dug block that comes back as it was: the server did not accept the dig, so the next ones are sent with care
+  client.on("block_change", (p: Params) => {
+    const c = p.location as Cell3 | undefined;
+    const now = Date.now();
+    if (!c || !digStart.was || p.type !== digStart.was || now - dugAt > 1_500 || digStart.key !== `${c.x},${c.y},${c.z}`) return;
+    dugAt = 0;
+    while (refused.length && now - refused[0]! > 60_000) refused.shift();
+    if (refused.push(now) >= 2) handle.stats.careful = true;
   });
   const afterTeleport = (p: Params) => {
     handle.stats.setbacks++;
@@ -638,7 +695,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     const physics = (bot as unknown as { physics?: GamePhysics }).physics;
     if (physics) physics.playerHalfWidth = HALF_WIDTH;
     if (info?.rules && physics) {
-      installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules, () => (handle.stats.careful || inFight.has(bot)) && Date.now() < usingUntil);
+      installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules, () => (handle.stats.careful || inFight.has(bot)) && Date.now() < usingUntil, () => sneaked);
       let held: string | undefined;
       bot.on("heldItemChanged" as never, (() => {
         // one loaf less in the hand is no other item

@@ -68,15 +68,36 @@ export const isCreeper = (e: Entity) => bare(e) === "creeper";
 
 const meta = (e: Entity, i: number): unknown => (e.metadata as unknown as Record<number, unknown> | undefined)?.[i];
 
-/** The mob holds a bow drawn or a crossbow (1.17 and later tell it at this place). */
-export function isDrawing(e: Entity): boolean {
-  const v = meta(e, 8);
+/**
+ * Where a version keeps the two signs in the data of an entity: "hand in use" of the living ones, and the
+ * fuse of a creeper (two places on is "lit by hand"). They moved with every field the game added before them.
+ */
+const PLACES: ReadonlyArray<{ since: number; hand: number; fuse: number }> = [
+  { since: 17, hand: 8, fuse: 16 },
+  { since: 15, hand: 7, fuse: 15 },
+  { since: 14, hand: 7, fuse: 14 },
+  { since: 10, hand: 6, fuse: 12 },
+  { since: 9, hand: 5, fuse: 11 },
+  { since: 0, hand: -1, fuse: 16 }
+];
+
+function places(version: string): { hand: number; fuse: number } {
+  const [major = 1, minor = 0] = version.split(".").map(Number);
+  return major > 1 ? PLACES[0]! : (PLACES.find((p) => minor >= p.since) ?? PLACES[0]!);
+}
+
+/** The mob holds a bow drawn or a crossbow (1.8 does not tell). */
+export function isDrawing(e: Entity, version: string): boolean {
+  const v = meta(e, places(version).hand);
   return typeof v === "number" && (v & 1) === 1;
 }
 
 /** The fuse of a creeper burns. */
-export function isSwelling(e: Entity): boolean {
-  return isCreeper(e) && (meta(e, 16) === 1 || meta(e, 18) === true);
+export function isSwelling(e: Entity, version: string): boolean {
+  if (!isCreeper(e)) return false;
+  const { fuse } = places(version);
+  const lit = meta(e, fuse + 2);
+  return meta(e, fuse) === 1 || lit === true || lit === 1;
 }
 
 type LookAt = (x: number, y: number, z: number) => { name: string; boundingBox: string } | null | undefined;

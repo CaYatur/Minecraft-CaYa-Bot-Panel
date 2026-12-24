@@ -1414,7 +1414,7 @@ getRuntime(): CombatRuntime {
       }
       await this.ensureCombatWeapon();
       const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token);
-      if (!res.ok && (res.reason === "los" || res.reason === "range") && !isSwelling(target)) {
+      if (!res.ok && (res.reason === "los" || res.reason === "range") && !isSwelling(target, bot.version)) {
         await this.approachEntity(target, 2, token);
       }
       await sleep(50);
@@ -1556,7 +1556,7 @@ getRuntime(): CombatRuntime {
   private mustBlock(e: Entity): boolean {
     const bot = this.bot;
     if (!bot?.entity || !isShooter(e)) return false;
-    if (!isDrawing(e)) {
+    if (!isDrawing(e, bot.version)) {
       this.drawnAt.delete(e.id);
       return false;
     }
@@ -1570,7 +1570,7 @@ getRuntime(): CombatRuntime {
   private async block(e: Entity, token: TaskToken): Promise<void> {
     const bot = this.requireBot();
     for (const key of ["forward", "back", "sprint", "jump", "left", "right"] as const) bot.setControlState(key, false);
-    const threat = () => (isCreeper(e) ? isSwelling(e) : isDrawing(e));
+    const threat = () => (isCreeper(e) ? isSwelling(e, bot.version) : isDrawing(e, bot.version));
     const started = Date.now();
     let overAt = 0;
     bot.activateItem(true);
@@ -1613,7 +1613,7 @@ getRuntime(): CombatRuntime {
     try {
       while (!token.cancelled && Date.now() - started < 2_000) {
         await sleep(50);
-        if (e.isValid === false || this.dying.has(e) || isSwelling(e)) break;
+        if (e.isValid === false || this.dying.has(e) || isSwelling(e, bot.version)) break;
         const now = Date.now();
         if (now - last.at >= 200) {
           const ticks = (now - last.at) / 50;
@@ -1635,7 +1635,7 @@ getRuntime(): CombatRuntime {
   /** The things that come before walking up and hitting. True when this turn is used up. */
   private async useShieldOrBow(e: Entity, token: TaskToken): Promise<boolean> {
     const bot = this.requireBot();
-    if (isSwelling(e) && bot.entity.position.distanceTo(e.position) < 7.5) {
+    if (isSwelling(e, bot.version) && bot.entity.position.distanceTo(e.position) < 7.5) {
       if (this.hasShield()) await this.block(e, token);
       else await this.runFromFuse(e, token);
       return true;
@@ -1655,7 +1655,7 @@ getRuntime(): CombatRuntime {
     const goal = new GoalAway([e.position.clone()], 9);
     bot.pathfinder.setGoal(goal as never);
     const started = Date.now();
-    while (!token.cancelled && e.isValid !== false && isSwelling(e) && Date.now() - started < 2_500) await sleep(50);
+    while (!token.cancelled && e.isValid !== false && isSwelling(e, bot.version) && Date.now() - started < 2_500) await sleep(50);
     if (bot.pathfinder.goal === (goal as never)) bot.pathfinder.setGoal(null);
   }
 
@@ -2311,7 +2311,7 @@ getRuntime(): CombatRuntime {
         }
 
         const reach = this.cfg().reach ?? 3;
-        if (isSwelling(live)) break; // the caller gets out of its way
+        if (isSwelling(live, bot.version)) break; // the caller gets out of its way
         if (this.mustBlock(live)) {
           bot.pathfinder.setGoal(null);
           await this.block(live, token);
