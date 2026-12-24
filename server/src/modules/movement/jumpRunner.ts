@@ -247,7 +247,7 @@ async function leap(
       const t0 = performance.now();
       if (hanging) {
         if (!(await hangAt(bot, terrain, from, { cancelled }))) return cancelled() ? "missed" : "stuck";
-      } else await onTicks(bot, { cancelled }, 20, () => bot.entity.onGround && slow(bot));
+      } else await onTicks(bot, { cancelled }, 45, () => bot.entity.onGround && slow(bot) && !bot.usingHeldItem); // eating slows it down
       if (cancelled()) return "missed";
       // straight from here when that works well enough, else from the best spot of the platform;
       // after standing on that spot went wrong once, any way from here will do

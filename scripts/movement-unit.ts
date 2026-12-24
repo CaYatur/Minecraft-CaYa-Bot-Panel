@@ -6,6 +6,7 @@ import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/mod
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos } from "../server/src/modules/movement";
+import { SurvivalService } from "../server/src/modules/survival";
 import { Vec3 } from "vec3";
 import {
   dropPath,
@@ -243,6 +244,27 @@ function main() {
     step();
     step();
     assert("but once after it", done === 1);
+  }
+  {
+    // eating slows a player down, in the air too
+    const steps: Array<() => void> = [];
+    const hungry = {
+      entity: { onGround: false, position: new Vec3(0.5, 65.4, 0.5) },
+      food: 10,
+      health: 20,
+      blockAt: () => null,
+      on: (_: string, fn: () => void) => steps.push(fn),
+      removeListener: () => (steps.length = 0)
+    };
+    const survival = new SurvivalService({ status: "online", config: { survival: { autoEat: true, eatAtFood: 14 } }, combat: { getRuntime: () => ({ fighting: false }) } } as never);
+    let meals = 0;
+    Object.assign(survival, { bot: hungry, eatBest: async () => ++meals > 0 });
+    void survival.maybeAutoEat();
+    void survival.maybeAutoEat();
+    assert("no meal in the middle of a jump", meals === 0 && steps.length === 1);
+    hungry.entity.onGround = true;
+    steps.slice().forEach((fn) => fn());
+    assert("it comes when the bot has landed", meals === 1 && steps.length === 0);
   }
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
