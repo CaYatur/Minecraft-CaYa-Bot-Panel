@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
+import { playPlan } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -345,7 +346,33 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
 
 }
 
-function main() {
+/** Take a jump with the runner, tick by tick as the game does it. `hit` may move the bot after a tick. */
+async function take(cells: Cell[], from: [number, number, number], to: [number, number, number], hit: (bot: ReturnType<typeof botIn>, tick: number, plan: JumpPlan) => void = () => {}) {
+  const { bot, plan } = solve(cells, from, to);
+  const keys: Record<string, boolean> = {};
+  const live = bot as unknown as EventEmitter & { entity: { yaw: number; onGround: boolean; velocity: Vec3 }; physics: { simulatePlayer(s: unknown, w: unknown): void } };
+  Object.assign(bot, { getControlState: (k: string) => keys[k] ?? false, setControlState: (k: string, v: boolean) => (keys[k] = v), look: async (yaw: number) => void (live.entity.yaw = yaw) });
+  Object.assign(bot.entity.position, plan!.start);
+  const tick = () => {
+    const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, ...keys });
+    live.physics.simulatePlayer(s, bot.world);
+    s.apply(bot);
+  };
+  tick(); // stand still first
+  tick();
+  let result: { landed: boolean } | null = null;
+  const run = playPlan(bot as never, plan!, new JumpSolver(bot as never, plan!.start), { cancelled: () => false }).then((r) => (result = r));
+  for (let t = 0; t < 200 && !result; t++) {
+    tick();
+    hit(bot, t, plan!);
+    live.emit("physicsTick");
+    await Promise.resolve();
+  }
+  await run;
+  return result!;
+}
+
+async function main() {
   plans("1.15.2", { slowsOnSoftGround: false, slowsPerBlock: false, jointStop: false, gripsAtEdge: false }, true);
   plans("1.14.4", { slowsOnSoftGround: true, slowsPerBlock: true, jointStop: false, gripsAtEdge: true });
   plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true });
@@ -393,6 +420,14 @@ function main() {
     assert("jumps between whole blocks stay", plain.length === 2);
   }
 
+  {
+    const lower = [...run, ...row(3, 9, -9)];
+    const stop = (bot: ReturnType<typeof botIn>) => (bot as unknown as { entity: { velocity: Vec3 } }).entity.velocity.set(0, -0.0784, 0);
+    assert("a planned jump lands", (await take(lower, [0, 0, 0], [3, -8, 0])).landed);
+    assert("and also when the fall hurts and the server stops the bot", (await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.landTick + 1 && stop(bot))).landed);
+    assert("but not when it is stopped in the air", !(await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.jumpTick + 4 && stop(bot))).landed);
+  }
+
   const step = (0.15 * Math.PI) / 180;
   assert("headings turn in mouse steps", Math.abs((snapYaw(1, 2) - 1) / step - Math.round((snapYaw(1, 2) - 1) / step)) < 1e-9 && Math.abs(snapYaw(3.1, -3.1) - 3.183) < 0.01);
 
@@ -400,4 +435,4 @@ function main() {
   process.exit(failures ? 1 : 0);
 }
 
-main();
+void main();

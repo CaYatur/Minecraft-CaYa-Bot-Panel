@@ -136,7 +136,8 @@ export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hoo
     const p = bot.entity.position;
     drift = Math.max(drift, Math.hypot(p.x - want.x, p.y - want.y, p.z - want.z));
     if (drift > 0.08) {
-      off = true;
+      // the server stops a bot that its fall hurt: it stands on the landing all the same
+      off = t < plan.landTick || !bot.entity.onGround || Math.abs(p.y - plan.end.y) > 0.01;
       return true;
     }
     const next = plan.inputs[t + 1];
