@@ -37,6 +37,8 @@ export interface WaterGuardState {
  * - yüzeydeyken yüzebilir, boğulmaz (nefes alıyorsa jump drop)
  */
 export class WaterGuardService {
+  /** A job is under water on purpose and minds its air itself. */
+  diving = false;
   private bot: Bot | null = null;
   private timer: NodeJS.Timeout | null = null;
   private busyLand = false;
@@ -126,6 +128,10 @@ export class WaterGuardService {
     this.state.active = true;
     // A task on its way through water, or digging there, holds its own course while there is air enough:
     // swimming up and looking elsewhere ten times a second kept it from ever arriving.
+    if (this.diving && oxygen >= 4) {
+      this.state.action = "diving";
+      return;
+    }
     const atWork = oxygen >= cfg.surfaceOxygenBelow && this.isWorking(bot);
     if (atWork) {
       this.releaseSwimControls();

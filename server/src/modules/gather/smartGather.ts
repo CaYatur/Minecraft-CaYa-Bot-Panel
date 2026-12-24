@@ -3,6 +3,7 @@ import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
+import { dive, findSunken } from "./dive";
 import { GatherJob } from "./job";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { makeRoomFor } from "../inventory/makeRoom";
@@ -637,6 +638,17 @@ async function runDirectWorldGather(
   const lastResort = () =>
     bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
     bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
+  let canDive = true;
+  const equipFor = async (block: unknown) => {
+    const toolBot = bot as unknown as { tool?: { equipForBlock(block: unknown): Promise<void> }; loadPlugin(plugin: unknown): void };
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      if (!toolBot.tool) toolBot.loadPlugin(require("mineflayer-tool").plugin);
+      await toolBot.tool?.equipForBlock(block);
+    } catch {
+      // optional plugin
+    }
+  };
   let searched = false;
   let noWay = 0;
   /** Blocks next to one that could not be reached are out of reach too. */
@@ -654,7 +666,30 @@ async function runDirectWorldGather(
       target = job.target(got, target);
       if (got >= target) break;
     }
-    let block = walkable(32) ?? (searched ? lastResort() : null);
+    let block = walkable(32);
+    if (!block && canDive) {
+      const spot = findSunken(bot, matchCandidate as never);
+      if (spot && canGetDrop(bot, spot.block)) {
+        const came = await dive(instance, spot, { item: requested, matching: matchCandidate as never, have: countHave, target, equip: equipFor }, token, (label) =>
+          report({ done: Math.min(got, target), total: target, label })
+        ).catch((e) => {
+          if (token.cancelled) throw e;
+          instance.getLogger().debug("Gather", `dive: ${e instanceof Error ? e.message : String(e)}`);
+          return 0;
+        });
+        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+        got = countHave();
+        report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
+        if (came > 0) {
+          noProgress = 0;
+          continue;
+        }
+        skipAround(spot.block.position);
+        if (++noProgress >= 4) canDive = false;
+        continue;
+      }
+    }
+    block ??= searched ? lastResort() : null;
     if (!block) {
       const again = searched;
       searched = true;
@@ -717,18 +752,7 @@ async function runDirectWorldGather(
     }
 
     try {
-      const toolBot = bot as unknown as {
-        tool?: { equipForBlock(block: unknown): Promise<void> };
-        loadPlugin(plugin: unknown): void;
-      };
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const toolPlugin = require("mineflayer-tool").plugin;
-        if (!toolBot.tool) toolBot.loadPlugin(toolPlugin);
-        await toolBot.tool?.equipForBlock(live);
-      } catch {
-        // optional plugin
-      }
+      await equipFor(live);
       const wait = typeof bot.digTime === "function" ? bot.digTime(live) : 1_000;
       const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
       await boundedOp(digCancelable(bot, live, token), token, ms, `dig ${live.name}`, () => {
