@@ -55,6 +55,8 @@ export interface PhysState {
   slowFalling: number;
   levitation: number;
   depthStrider: number;
+  /** the sneak key in the step before; the slow walk starts and ends one step after the key (1.15+) */
+  sneakedBefore?: boolean;
 }
 export interface GamePhysics {
   playerHalfWidth: number;
@@ -144,7 +146,7 @@ const solid = (b: PhysBlock | null): boolean => {
 /** Height of the water a block holds by itself. */
 const ownHeight = (b: PhysBlock | null): number => (!isWater(b) ? 0 : b!.name === "water" && b!.metadata < 8 ? (8 - b!.metadata) / 9 : WATER);
 
-export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules, usingItem: () => boolean = () => false): void {
+export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules, usingItem: () => boolean = () => false, sneaked: () => boolean | undefined = () => undefined): void {
   const original = physics.simulatePlayer;
   const at = new Vec3(0, 0, 0);
   const blockAt = (world: PhysWorld, x: number, y: number, z: number) => {
@@ -557,7 +559,9 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     } else s.jumpTicks = 0;
     s.jumpQueued = false;
 
-    const slow = (s.control.sneak ? attr(s, "sneaking_speed", physics.sneakSpeed) : 1) * (using ? 0.2 : 1);
+    const crouched = rules.before115 ? s.control.sneak : (s.sneakedBefore ?? sneaked() ?? s.control.sneak);
+    s.sneakedBefore = s.control.sneak;
+    const slow = (crouched ? attr(s, "sneaking_speed", physics.sneakSpeed) : 1) * (using ? 0.2 : 1);
     travel(s, world, (Number(s.control.right) - Number(s.control.left)) * 0.98 * slow, (Number(s.control.forward) - Number(s.control.back)) * 0.98 * slow);
     if (rules.lateEffects) insideEffects(s, world);
     return s;

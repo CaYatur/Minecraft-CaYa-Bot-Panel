@@ -2,6 +2,8 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
+import { liftToSurface } from "../server/src/modules/movement/water";
+import { underRoof, wayToAir } from "../server/src/modules/survival/air";
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
@@ -275,6 +277,27 @@ function main() {
     assert("a stop leaves a standing bot on the ground", speedAfterStop(0.08) === -0.0784);
     assert("and ends a flight in creative mode", speedAfterStop(0) === 0);
   }
+  // a river two to four deep, ice over it with one hole
+  const river = (x: number, y: number, z: number) => {
+    const block = (name: string) => ({ name, boundingBox: name === "water" || name === "air" ? "empty" : "block" });
+    if (y < 60 + (x > 5 ? 2 : 0)) return block("gravel");
+    if (Math.abs(z) > 3 || Math.abs(x) > 12) return block("stone");
+    if (y < 64) return block("water");
+    return y === 64 && !(x === 9 && z === 2) ? block("ice") : block("air");
+  };
+  const noIce = (x: number, y: number, z: number) => (y >= 64 && Math.abs(z) <= 3 && Math.abs(x) <= 12 ? { name: "air", boundingBox: "empty" } : river(x, y, z));
+  const steps = [{ x: 0.5, y: 60, z: 0.5 }, { x: 7.5, y: 62, z: 0.5 }, { x: 14.5, y: 65, z: 0.5 }];
+  const bottom = steps[0];
+  liftToSurface(steps, noIce);
+  assert("a way along the bottom of a river moves up to the surface", steps[0]!.y === 63 && steps[1]!.y === 63 && steps[2]!.y === 65);
+  assert("the planner's own nodes stay as they were", bottom!.y === 60);
+  const iced = [{ x: 0.5, y: 60, z: 0.5 }];
+  liftToSurface(iced, river);
+  assert("no step moves up under ice", iced[0]!.y === 60);
+  assert("ice is a roof, open water is none", underRoof(river, { x: 0, y: 61, z: 0 }) && !underRoof(noIce, { x: 0, y: 61, z: 0 }));
+  const out = wayToAir(river, { x: 0, y: 60, z: 0 });
+  assert("the way out ends below the hole", out?.at(-1)?.x === 9 && out?.at(-1)?.z === 2 && out?.at(-1)?.y === 63);
+  assert("no way out of a closed pool", wayToAir((x, y, z) => (y === 64 ? { name: "ice", boundingBox: "block" } : river(x, y, z)), { x: 0, y: 60, z: 0 }) === null);
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
 }
