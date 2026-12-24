@@ -5,7 +5,8 @@ import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { creativeEnsureItem } from "../build/creative";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
-import { ensureMovement, runGoto, type GotoOptions } from "../movement";
+import { runGoto, type GotoOptions } from "../movement";
+import { runMine } from "./mine";
 import { ringSearch } from "./ringSearch";
 import { isLogName, isPartOfHouse } from "./trees";
 // caya-build-resource-storage-v1: gather
@@ -25,13 +26,6 @@ const LOG_BLOCKS = new Set([
 ]);
 
 export type CountMode = "add" | "target";
-
-interface DigOptions {
-  pickup?: boolean;
-  canDigRoute?: boolean;
-  allowPlaceRoute?: boolean;
-  breakOnly?: (name: string) => boolean;
-}
 
 /**
  * Kaynak toplama (Faz 8): yüzey-ağaç planlayıcısı, ground items ve madencilik.
@@ -224,83 +218,8 @@ export class GatherService {
     this.log().success(`Smart gather finished: ${name} · ${countMode === "add" ? "+" : "target "}${amount}`);
   }
 
-  async runMine(
-    ore: string,
-    amount: number,
-    mode: "legit" | "utility",
-    token: TaskToken,
-    report: ProgressFn,
-    countMode: CountMode = "add"
-  ) {
-    const bot = this.requireBot();
-    const oreName = normalizeOreName(ore);
-    const blockNames = oreVariants(oreName);
-    const inventoryNames = oreInventoryNames(oreName);
-    const countNow = () => this.countItems(bot, (name) => inventoryNames.has(name));
-    const start = countNow();
-    const target = countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount);
-    const requestedDelta = Math.max(0, target - start);
-    let got = start;
-    report({ done: 0, total: requestedDelta, label: `${oreName}: inventory ${start}, target ${target}` });
-
-    if (got >= target) return;
-
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const toolPlugin = require("mineflayer-tool").plugin;
-      if (!(bot as unknown as { tool?: unknown }).tool) bot.loadPlugin(toolPlugin);
-    } catch {
-      /* optional */
-    }
-
-    let skippedLava = 0;
-    while (got < target && !token.cancelled) {
-      let block = bot.findBlock({
-        matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(bot, candidate),
-        maxDistance: mode === "utility" ? 64 : 32
-      });
-
-      if (!block && mode === "legit") {
-        const found = await ringSearch(this.instance, token, report, {
-          step: 20,
-          maxRadius: 96,
-          movement: { canDig: true, allowPlace: true, parkour: true, timeoutMs: 60_000 },
-          probe: (probeBot) =>
-            Boolean(
-              probeBot.findBlock({
-                matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(probeBot, candidate),
-                maxDistance: 18
-              })
-            )
-        });
-        if (!found) throw new Error(`${oreName} ore not found`);
-        block = bot.findBlock({
-          matching: (candidate) => blockNames.includes(candidate.name) && !partOfBuild(bot, candidate),
-          maxDistance: 36
-        });
-      }
-
-      if (!block) throw new Error(`${oreName} ore block missing`);
-
-      if (this.hasLavaNear(bot, block.position)) {
-        skippedLava += 1;
-        if (skippedLava >= 8) throw new Error(`${oreName}: unsafe lava-adjacent candidates exhausted`);
-        this.log().warn("Near lava — ore skipped");
-        await sleep(180);
-        continue;
-      }
-      skippedLava = 0;
-
-      await this.digBlock(bot, block, token, { canDigRoute: true, allowPlaceRoute: true });
-      got = countNow();
-      report({
-        done: Math.min(Math.max(0, got - start), requestedDelta),
-        total: requestedDelta,
-        label: `${oreName} +${Math.max(0, got - start)}/${requestedDelta} · inventory ${got}/${target}`
-      });
-    }
-    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    this.log().success(`Madencilik done: ${oreName} +${got - start} (inventory ${got})`);
+  runMine(ore: string, amount: number, mode: "legit" | "utility", token: TaskToken, report: ProgressFn, countMode: CountMode = "add") {
+    return runMine(this.instance, ore, amount, mode, token, report, countMode);
   }
 
   private findTreeBase(
@@ -663,53 +582,6 @@ export class GatherService {
     }
   }
 
-  private async digBlock(bot: Bot, block: Block | { position: { x: number; y: number; z: number }; name: string }, token: TaskToken, options: DigOptions = {}) {
-    const pos = new Vec3(Math.floor(block.position.x), Math.floor(block.position.y), Math.floor(block.position.z));
-    const beforeMove = bot.blockAt(pos);
-    const alreadyReachable = Boolean(
-      beforeMove &&
-      bot.entity.position.distanceTo(beforeMove.position.offset(0.5, 0.5, 0.5)) <= 4.6 &&
-      bot.canDigBlock(beforeMove)
-    );
-
-    // Aynı ağacın yan ymain gövdelerinde her blok for yeniden path hesaplamak çok
-    // yavaştı. El menzilindeyse doğrudan kaz; yalnızca gerektiğinde yaklaş.
-    if (!alreadyReachable) {
-      await runGoto(
-        this.instance,
-        block.position.x,
-        block.position.y,
-        block.position.z,
-        3,
-        token,
-        () => {},
-        {
-          canDig: options.canDigRoute ?? true,
-          allowPlace: options.allowPlaceRoute ?? true,
-          parkour: true,
-          timeoutMs: options.canDigRoute === false ? 45_000 : 90_000,
-          breakOnly: options.breakOnly
-        }
-      );
-    }
-    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    ensureMovement(this.instance, {
-      mode: "goto",
-      canDig: options.canDigRoute ?? true,
-      allowPlace: options.allowPlaceRoute ?? true,
-      breakOnly: options.breakOnly
-    });
-    const live = bot.blockAt(pos);
-    if (!live) return;
-    await this.equipFor(bot, live);
-    if (bot.heldItem && this.instance.config.inventory.bannedItems.includes(bot.heldItem.name)) {
-      throw new Error(`Held tool is banned: ${bot.heldItem.name}`);
-    }
-    if (!bot.canDigBlock(live)) throw new Error(`${live.name} cannot dig from this position`);
-    await this.timedDig(bot, live, token);
-    if (options.pickup !== false) await collectDropsAfterDig(this.instance, live.name, token);
-  }
-
   private async equipFor(bot: Bot, block: Block) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -738,14 +610,6 @@ export class GatherService {
     });
   }
 
-  private hasLavaNear(bot: Bot, pos: { x: number; y: number; z: number }) {
-    for (const [x, y, z] of NEIGHBORS) {
-      const block = bot.blockAt(new Vec3(pos.x + x, pos.y + y, pos.z + z));
-      if (block && (block.name === "lava" || block.name === "flowing_lava")) return true;
-    }
-    return false;
-  }
-
   private countItems(bot: Bot, pred: (name: string) => boolean) {
     return bot.inventory.items().reduce((sum, item) => sum + (pred(item.name) ? item.count : 0), 0);
   }
@@ -763,15 +627,6 @@ const HORIZONTAL: Array<[number, number]> = [
   [0, 1],
   [0, -1]
 ];
-const NEIGHBORS: Array<[number, number, number]> = [
-  [1, 0, 0],
-  [-1, 0, 0],
-  [0, 1, 0],
-  [0, -1, 0],
-  [0, 0, 1],
-  [0, 0, -1]
-];
-
 const TREE_MOVE: GotoOptions = {
   canDig: false,
   allowPlace: false,
@@ -904,41 +759,6 @@ function connectedTreePositions(bot: Bot, base: Vec3, positions: Vec3[], match: 
     }
   }
   return result;
-}
-
-function normalizeOreName(ore: string): string {
-  return ore
-    .replace(/^minecraft:/, "")
-    .replace(/^deepslate_/, "")
-    .replace(/_ore$/, "")
-    .replace(/^raw_/, "")
-    .replace(/_ingot$/, "");
-}
-
-function oreVariants(ore: string): string[] {
-  const o = normalizeOreName(ore);
-  if (o === "nether_gold") return ["nether_gold_ore"];
-  if (o === "quartz") return ["nether_quartz_ore"];
-  if (o === "ancient_debris") return ["ancient_debris"];
-  if (o === "lapis_lazuli") return ["lapis_ore", "deepslate_lapis_ore"];
-  return [`${o}_ore`, `deepslate_${o}_ore`];
-}
-
-function oreInventoryNames(ore: string): Set<string> {
-  const o = normalizeOreName(ore);
-  if (o === "ancient_debris") return new Set(["ancient_debris", "netherite_scrap", "netherite_ingot"]);
-  if (o === "quartz") return new Set(["quartz", "nether_quartz_ore"]);
-  if (o === "nether_gold") return new Set(["gold_nugget", "nether_gold_ore"]);
-  if (o === "lapis" || o === "lapis_lazuli") {
-    return new Set(["lapis_lazuli", "lapis_ore", "deepslate_lapis_ore", "lapis_block"]);
-  }
-  if (["iron", "gold", "copper"].includes(o)) {
-    return new Set([`raw_${o}`, `${o}_ingot`, `${o}_ore`, `deepslate_${o}_ore`, `raw_${o}_block`]);
-  }
-  if (["diamond", "emerald", "coal", "redstone"].includes(o)) {
-    return new Set([o, `${o}_ore`, `deepslate_${o}_ore`, `${o}_block`]);
-  }
-  return new Set([o, `${o}_ore`, `deepslate_${o}_ore`, `raw_${o}`, `${o}_ingot`]);
 }
 
 function posKey(pos: { x: number; y: number; z: number }) {

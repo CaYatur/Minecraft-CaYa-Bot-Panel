@@ -17,20 +17,25 @@ import {
   isOpenBlock,
   isWithinWalk,
   dropMatchesRequested,
-  makeDirectGatherMatcher
+  makeDirectGatherMatcher,
+  runSmartCollectBlock
 } from "../server/src/modules/gather/smartGather";
-import { recipeIngredients, runSmartCraftInline, selectRecipe, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
+import { recipeIngredients, runSmartCraftInline, selectRecipe, smartCanCraft, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
 import { portableSpots } from "../server/src/modules/craft/portable";
 import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
 import { countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
 import { isLogName, isPartOfHouse } from "../server/src/modules/gather/trees";
+import { canGetDrop, ensureToolFor, hasOpenSide, normalizeOreName, lavaBeside, oreInventoryNames, oreVariants, toolToMake } from "../server/src/modules/gather/mine";
+import { bake, burns, fuelsOf } from "../server/src/modules/craft/furnace";
 import { planStage } from "../server/src/modules/build/stage";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mcData = require("minecraft-data")("1.21.11");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Recipe = require("prismarine-recipe")(mcData).Recipe;
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const Block = require("prismarine-block")(require("prismarine-registry")("1.21.11"));
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ok ${name}`);
@@ -324,7 +329,57 @@ async function craftChains() {
   assert("preview: 3 logs make table and chest", !/gather/.test(steps({ oak_log: 3 }, "chest", false)), steps({ oak_log: 3 }, "chest", false));
 }
 
-craftChains().then(() => {
+/**
+ * Collecting crafts what it cannot find, and crafting collects what it has no recipe for. Both real
+ * here, for every item of the game: whatever comes out of it, it has to come to an end.
+ */
+async function everyItemEnds() {
+  console.log("crafting and collecting never go round in circles");
+  const LIMIT = 250;
+  const endless: string[] = [];
+  let made = 0;
+  const names = Object.keys(mcData.itemsByName as Record<string, unknown>).filter((n) => n !== "air");
+  const one = async (item: string, collect: boolean, banned: string[]) => {
+    const b = craftBot({});
+    const token = { cancelled: false } as { cancelled: boolean };
+    let calls = 0;
+    const count = () => {
+      if (++calls <= LIMIT) return;
+      token.cancelled = true;
+      throw new Error("endless");
+    };
+    const put = (name: string, n: number) => b.inv.set(name, Math.max(n, b.inv.get(name) ?? 0));
+    const inst = b.instance as unknown as Record<string, Record<string, unknown>>;
+    inst.config = { inventory: { bannedItems: banned }, movement: {} };
+    inst.craft = {
+      canCraft: (n: string) => smartCanCraft(b.instance, n),
+      runCraftInline: async (n: string, k: number) => (count(), runSmartCraftInline(b.instance, n, k, token as never, () => {}))
+    };
+    inst.gather = {
+      runCollectWood: async (n: number, log?: string) => (count(), put(log ?? "oak_log", n)),
+      runMine: async (ore: string, n: number) => {
+        count();
+        const block = Block.fromStateId(mcData.blocksByName[`${normalizeOreName(ore)}_ore`]?.minStateId ?? mcData.blocksByName.iron_ore.minStateId, 0);
+        await ensureToolFor(b.instance, inst.bot as never, block, token as never, () => {});
+        put(ore, (b.inv.get(ore) ?? 0) + n);
+      },
+      runCollectBlock: async (n: string, k: number, _t: unknown, _r: unknown, mode?: "add" | "target") => {
+        count();
+        if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(n)) await ensureToolFor(b.instance, inst.bot as never, Block.fromStateId(mcData.blocksByName.stone.minStateId, 0), token as never, () => {});
+        await runSmartCollectBlock(b.instance, n, k, token as never, () => {}, mode).catch(() => count());
+        put(n, k); // found lying around
+      }
+    };
+    const work = collect ? (inst.gather.runCollectBlock as (n: string, k: number) => Promise<void>)(item, 1) : runSmartCraftInline(b.instance, item, 1, token as never, () => {});
+    await work.then(() => made++, () => undefined);
+    if (calls > LIMIT) endless.push(`${collect ? "collect" : "craft"} ${item}`);
+  };
+  await Promise.all(names.flatMap((n) => [one(n, false, []), one(n, true, [])]));
+  await Promise.all(["cobblestone", "raw_iron", "iron_pickaxe", "furnace"].map((n) => one(n, true, ["wooden_pickaxe"])));
+  assert(`${names.length} items, made and collected`, endless.length === 0 && made > names.length / 2, `${made} made; endless: ${endless.slice(0, 12).join(", ")}`);
+}
+
+craftChains().then(everyItemEnds).then(async () => {
   console.log("a place for the crafting table");
 {
   type B = { name: string; boundingBox: string };
@@ -395,6 +450,87 @@ console.log("gather: a drop the bot can get");
   assert("behind a hole one block high: no", !dropWithinReach(of(7, 10), undercut));
   const cliff = (x: number, y: number) => (x < 3 && y < 10 ? solid : air);
   assert("over a cliff: no", !dropWithinReach(of(8, 9), cliff));
+}
+
+console.log("mining: safe ore, the right tool, fuel");
+for (const version of ["1.8.8", "1.12.2", "1.21.11"]) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const registry = require("prismarine-registry")(version);
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const BlockOf = require("prismarine-block")(registry);
+  const block = (name: string) => BlockOf.fromStateId(registry.blocksByName[name].minStateId ?? registry.blocksByName[name].id << 4, 0);
+  const carrying = (...items: Array<[string, number]>) => ({ registry, inventory: { items: () => items.map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id })) } }) as unknown as Bot;
+  assert(
+    `${version}: a drop only with the right tool`,
+    !canGetDrop(carrying(), block("stone")) && canGetDrop(carrying(), block("dirt")) && canGetDrop(carrying(["wooden_pickaxe", 1]), block("stone")) &&
+      !canGetDrop(carrying(["stone_pickaxe", 1], ["golden_pickaxe", 1]), block("diamond_ore")) && canGetDrop(carrying(["dirt", 3], ["iron_pickaxe", 1]), block("diamond_ore"))
+  );
+  assert(
+    `${version}: makes the cheapest tool that does it`,
+    toolToMake(carrying(), block("stone"), []) === "wooden_pickaxe" && toolToMake(carrying(), block("iron_ore"), []) === "stone_pickaxe" && toolToMake(carrying(), block("diamond_ore"), []) === null &&
+      toolToMake(carrying(["iron_ingot", 3]), block("diamond_ore"), []) === "iron_pickaxe" && toolToMake(carrying(), block("stone"), ["wooden_pickaxe"]) === "stone_pickaxe" && toolToMake(carrying(), block("obsidian"), []) === null
+  );
+}
+{
+  const world = (cells: Record<string, string>) => (x: number, y: number, z: number) => {
+    const name = cells[`${x},${y},${z}`] ?? "stone";
+    return { name, boundingBox: name === "stone" ? "block" : "empty" };
+  };
+  const p = { x: 0, y: 0, z: 0 };
+  assert("ore next to lava is seen on all six sides", ["1,0,0", "-1,0,0", "0,1,0", "0,-1,0", "0,0,1", "0,0,-1"].every((c) => lavaBeside(world({ [c]: "lava" }), p)) && !lavaBeside(world({ "1,1,0": "lava", "1,0,0": "water" }), p));
+  assert("a buried ore has no open side", !hasOpenSide(world({}), p) && hasOpenSide(world({ "0,-1,0": "air" }), p));
+  assert("ore names, old ones too", oreVariants("minecraft:deepslate_iron_ore").join() === "iron_ore,deepslate_iron_ore" && oreVariants("quartz").includes("quartz_ore") && oreVariants("redstone").includes("lit_redstone_ore") && oreInventoryNames("raw_iron").has("raw_iron"));
+  assert("fuel lasts as long as in the game", burns("coal") === 8 && burns("charcoal") === 8 && burns("oak_planks") === 1.5 && burns("stick") === 0.5 && burns("beef") === 0);
+}
+
+console.log("furnace: ends with the last piece, adds fuel, says what is wrong");
+{
+  /** a furnace whose clock runs with the waiting of the code that uses it */
+  const furnace = (msPerPiece: number) => {
+    const s = { input: 0, fuel: 0, heat: 0, out: 0, used: 0, at: Date.now() };
+    const run = () => {
+      while (Date.now() - s.at >= msPerPiece) {
+        s.at += msPerPiece;
+        if (!s.input) continue;
+        if (s.heat <= 0 && s.fuel > 0) {
+          s.fuel--;
+          s.used++;
+          s.heat += 2;
+        }
+        if (s.heat <= 0) continue;
+        s.heat--;
+        s.input--;
+        s.out++;
+      }
+    };
+    const slot = (count: number, name: string) => (run(), count ? { name, count } : null);
+    return {
+      state: s,
+      inputItem: () => (run(), slot(s.input, "raw_iron")),
+      fuelItem: () => (run(), slot(s.fuel, "oak_planks")),
+      outputItem: () => (run(), slot(s.out, "iron_ingot")),
+      putInput: async (_t: number, _m: number | null, n: number) => void (run(), (s.input += n)),
+      putFuel: async (_t: number, _m: number | null, n: number) => void (run(), (s.fuel += n)),
+      takeOutput: async () => void (s.out = 0),
+      close: () => undefined
+    };
+  };
+  const pile = (name: string, count: number) => ({ name, count, type: 1, metadata: null });
+  const token = { cancelled: false } as never;
+  const good = furnace(300);
+  let told = 0;
+  const from = Date.now();
+  const n = await bake(good, pile("raw_iron", 4), 300, [pile("oak_planks", 10)], token, (k) => (told += k));
+  assert("four pieces, and no waiting after them", n === 4 && told === 4 && Date.now() - from < 2600, `${n} pieces, ${Date.now() - from} ms`);
+  const dry = furnace(300);
+  dry.state.fuel = 1; // left there by somebody
+  assert("adds its own fuel when that of others is burnt", (await bake(dry, pile("raw_iron", 4), 300, [pile("oak_planks", 10)], token, () => undefined)) === 4);
+  const why = async (o: ReturnType<typeof furnace>, fuels: ReturnType<typeof pile>[]) => bake(o, pile("raw_iron", 4), 300, fuels, token, () => undefined).then(() => "", (e: Error) => e.message);
+  assert("no fuel at all is said at once", (await why(furnace(300), [])) === "No fuel for the furnace");
+  assert("too little fuel ends with a reason", (await why(furnace(300), [pile("oak_planks", 1)])) === "The fuel ran out");
+  const items = [pile("oak_planks", 5), pile("coal", 2), pile("oak_log", 3), pile("dirt", 9)];
+  const list = fuelsOf({ inventory: { items: () => items } } as never, (name) => (name === "oak_planks" ? 2 : name === "oak_log" ? 0 : 99));
+  assert("coal first, and not the wood a recipe needs", list.map((f) => `${f.name}${f.count}`).join() === "coal2,oak_planks2");
 }
 
 console.log("library fixes: recipes per bot, dropped items, old entity names");

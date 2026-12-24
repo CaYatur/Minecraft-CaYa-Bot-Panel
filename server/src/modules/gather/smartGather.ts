@@ -5,6 +5,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { runGoto } from "../movement";
+import { canGetDrop, ensureToolFor } from "./mine";
 import { ringSearch } from "./ringSearch";
 
 interface DropEntityLike {
@@ -48,6 +49,12 @@ export const DROP_SOURCE_BLOCKS: Record<string, string[]> = {
   string: ["cobweb"],
   amethyst_shard: ["amethyst_cluster"]
 };
+
+/** Comes out of an ore in the rock: raw iron, coal, diamond, or the ore block itself. */
+export function isFromOre(name: string): boolean {
+  if (name === "gold_nugget") return false; // out of an ingot, unless one is in the nether
+  return /_ore$/.test(name) || Boolean(DROP_SOURCE_BLOCKS[name]?.every((block) => /_ore$/.test(block))) || name === "ancient_debris";
+}
 
 const RAW_GATHERABLE = new Set([
   "dirt",
@@ -459,6 +466,13 @@ export async function runSmartCollectBlock(
     return;
   }
 
+  if (isFromOre(requested)) {
+    // veins lie in the rock: the miner digs its way to them and stays away from lava
+    const missing = target - have();
+    if (missing > 0) await instance.gather.runMine(requested, missing, "legit", token, report, "add");
+    return;
+  }
+
   if (instance.craft.canCraft(requested) || isLikelyCraftedItem(requested)) {
     try {
       await instance.craft.runCraftInline(requested, target, token, report);
@@ -646,6 +660,11 @@ async function runDirectWorldGather(
       }
     }
     if (!block) continue;
+    if (!canGetDrop(bot, block)) {
+      await ensureToolFor(instance, bot, block, token, report);
+      got = countHave(); // stone dug for the tool counts too
+      continue;
+    }
 
     const key = `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`;
     const before = got;

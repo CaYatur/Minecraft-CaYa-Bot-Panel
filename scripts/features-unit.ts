@@ -30,6 +30,31 @@ assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && 
   // two bots and one rule for all of them, ten seconds apart
   const engine = new RuleEngine({ bots: new Map() } as never) as unknown as { rateOk(rule: object, bot: string): boolean };
   const rule = (type: string) => ({ id: type, trigger: { type }, cooldownMs: 10_000, maxTriggersPerMinute: 2 });
+  {
+    let slots: Array<{ name: string; count: number }> = [];
+    let status = "online";
+    const gained: string[] = [];
+    const bots = new Map([["a", { status: "online", getSnapshot: () => ({ inventory: { slots } }) }]]);
+    Object.defineProperty(bots.get("a")!, "status", { get: () => status });
+    const items = new RuleEngine(bots as never) as unknown as { rules: object[]; tryFire: unknown; itemsSettledAt: Map<string, number>; onItemGainedTick(b: string): void };
+    items.rules = [{ ...rule("item_gained"), enabled: true, botIds: "all" }];
+    items.tryFire = (_r: object, _b: string, v: { item: string; delta: string }) => gained.push(`${v.item}${v.delta}`);
+    const tick = (now: typeof slots, settled = true) => {
+      slots = now;
+      if (settled) items.itemsSettledAt.set("a", 0);
+      items.onItemGainedTick("a");
+    };
+    tick([], false);
+    tick([{ name: "dirt", count: 5 }], false); // arrives with the login
+    tick([{ name: "dirt", count: 7 }]);
+    tick([]);
+    tick([{ name: "diamond", count: 1 }]); // the first thing in an empty inventory
+    status = "offline";
+    tick([]);
+    status = "online";
+    tick([{ name: "stone", count: 9 }], false);
+    assert("the first item in an empty inventory is gained, what comes with the login is not", gained.join() === "dirt2,diamond1", gained.join());
+  }
   assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
   assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
 }

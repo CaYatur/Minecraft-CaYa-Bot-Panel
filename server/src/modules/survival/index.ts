@@ -199,13 +199,6 @@ export class SurvivalService {
     return runCook(this.instance, token, report);
   }
 
-  private requireBot(): Bot {
-    const bot = this.bot ?? this.instance.bot;
-    if (!bot || this.instance.status !== "online") throw new Error("Bot offline");
-    this.bot = bot;
-    return bot;
-  }
-
   /** low food → queue acquire if idle-ish */
   /** when no food can be found nearby, ask again later and less often (15 s → 10 min) */
   private foodRetryAt = 0;
@@ -233,10 +226,6 @@ export class SurvivalService {
       /* queue busy */
     }
   }
-}
-
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 export { foodScore, isFood, HUNTABLE } from "./foods";
