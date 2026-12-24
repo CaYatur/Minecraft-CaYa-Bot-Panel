@@ -8,7 +8,8 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, nextMove, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isFullCube, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standFor, walkToward } from "./place";
+import { standStill } from "./click";
+import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
@@ -1575,39 +1576,40 @@ export class BuildService {
       const now = Date.now();
       const p = bot.entity.position;
       const cands = board
-        .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.4)
+        .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.9)
         .filter((job) => job.retryAt <= now && hasItemFor(job.name) && !waitsForNeighbor(job) && !needsProp(job));
       if (!cands.length) return 0;
-      // group by item so equips batch; lower first for support
-      cands.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.wy - b.wy));
-      if (stopFirst) {
-        try {
-          bot.pathfinder?.setGoal(null);
-          bot.clearControlStates();
-        } catch {
-          /* */
-        }
-        await sleep(50);
-      }
+      // From the bottom up, and in a layer the far ones first: a near one would hide the side the far one is
+      // clicked on. Items change as little as that allows.
+      const ring = (job: BuildJob) => Math.round(Math.hypot(job.wx + 0.5 - p.x, job.wz + 0.5 - p.z) / 1.5);
+      cands.sort((a, b) => a.wy - b.wy || ring(b) - ring(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const canPlace = (job: BuildJob) => canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
       let processed = 0;
-      for (const job of cands) {
-        if (processed >= maxCluster) break;
-        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-        if (job.done) continue;
-        if (distToBlock(instance, job.wx, job.wy, job.wz) > PLACE_REACH) continue;
-        if (creative && !this.hasItemForBlock(job.name)) {
-          await this.conjureFor(job, conjureFails, markDone, board);
-          if (!this.hasItemForBlock(job.name)) continue;
+      // every block that goes in gives the next ones something to click on
+      for (let more = true; more; ) {
+        more = false;
+        for (const job of cands) {
+          if (processed >= maxCluster) return processed;
+          if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+          if (job.done || job.retryAt > now || !canPlace(job)) continue;
+          if (stopFirst) await standStill(bot);
+          if (creative && !this.hasItemForBlock(job.name)) {
+            await this.conjureFor(job, conjureFails, markDone, board);
+            if (!this.hasItemForBlock(job.name)) continue;
+          }
+          const res = await placeBlockAt(instance, job.wx, job.wy, job.wz, job.name, token, this.scaffolds, {
+            retries: 1,
+            skipPath: true,
+            softSettle: !stopFirst,
+            props: job.block.properties,
+            onFixedWrongBlock
+          });
+          processPlacement(job, res);
+          if (res === "placed" || res === "skipped") {
+            processed++;
+            more = stopFirst;
+          }
         }
-        const res = await placeBlockAt(instance, job.wx, job.wy, job.wz, job.name, token, this.scaffolds, {
-          retries: 1,
-          skipPath: true,
-          softSettle: !stopFirst,
-          props: job.block.properties,
-          onFixedWrongBlock
-        });
-        processPlacement(job, res);
-        if (res === "placed" || res === "skipped") processed++;
       }
       return processed;
     };
@@ -1909,30 +1911,20 @@ export class BuildService {
       });
       this.emit();
 
-      // walk when far — placing softly whatever comes into reach en route
-      const cell = { x: next.wx, y: next.wy, z: next.wz };
-      const stand = dist > PLACE_REACH ? standFor(instance, cell, this.scaffolds) : "none";
-      if (stand !== "none") {
-        await walkToward(instance, cell, stand, 2.6, token, {
-          clearGoal: true,
-          timeoutMs: 14_000,
-          onTick: async () => {
-            const t = Date.now();
-            if (t - lastWalkTick < 280) return;
-            lastWalkTick = t;
-            await placeCluster({ stopFirst: false, maxCluster: 3 });
-          }
-        });
-      }
-
-      // the en-route cluster may have finished it already
+      const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
+        retries: 3,
+        skipPath: false,
+        props: next.block.properties,
+        onFixedWrongBlock,
+        // places softly whatever comes into reach on the way
+        onWalk: async () => {
+          const t = Date.now();
+          if (t - lastWalkTick < 200) return;
+          lastWalkTick = t;
+          await placeCluster({ stopFirst: false, maxCluster: 3 });
+        }
+      });
       if (!next.done && board.isOpen(next)) {
-        const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
-          retries: 3,
-          skipPath: false,
-          props: next.block.properties,
-          onFixedWrongBlock
-        });
         if (res === "outofreach") {
           next.unreachable++;
           if (next.unreachable >= 6) {

@@ -1,7 +1,8 @@
 /**
  * A small fake server with a bot, enough to run the real build service from the order to the last block.
  * Placing follows the rules of the game for what the tests build: axis of logs, hinge of doors, halves, facings.
- * Walking is a jump to the nearest place that fits. Import this before anything of the build module.
+ * The server answers every click, and with `strict` it takes only clicks a player can make. The bot falls and
+ * jumps; walking puts it on the nearest place that fits. Import this before anything of the build module.
  */
 import { EventEmitter } from "events";
 import * as fs from "fs";
@@ -25,6 +26,7 @@ export interface PlannedBlock {
 }
 
 const plans = new Map<string, PlannedBlock[]>();
+let worlds = 0;
 const stand_ins: Record<string, unknown> = {
   "../movement": { ensureMovement: (i: { bot: unknown }) => i.bot, resetSearchBudget() {}, setSearchBudget() {}, SEARCH_BUDGETS: [32, 96] },
   "../movement/trail": { cutPathAtDrop() {} },
@@ -52,8 +54,10 @@ export interface WorldOptions {
   items?: Record<string, number>;
   /** answer time of the server in ms */
   latency?: number;
-  /** the server refuses this placement; `look` = the bot looks where it clicks */
+  /** the server refuses this placement; `look` = the bot looks at the block it clicks */
   refuse?: (cell: Vec3, item: string, look: boolean) => boolean;
+  /** the server checks clicks: a side the eyes are in front of, the look on the block, within reach */
+  strict?: boolean;
 }
 
 export function fakeWorld(options: WorldOptions = {}) {
@@ -75,7 +79,7 @@ export function fakeWorld(options: WorldOptions = {}) {
   };
   const solid = (x: number, y: number, z: number) => at(x, y, z).boundingBox === "block";
   const full = (b: { shapes: number[][] }) => b.shapes.length === 1 && b.shapes[0]!.join() === "0,0,0,1,1,1";
-  const stats = { placed: 0, refused: 0, dug: 0 };
+  const stats = { placed: 0, refused: 0, dug: 0, /** clicks no player can make */ blind: 0 };
 
   const bag = new Map<string, number>(Object.entries(options.items ?? {}));
   const item = (name: string) => ({ name, count: bag.get(name)!, type: registry.itemsByName[name].id, slot: 9 });
@@ -86,6 +90,20 @@ export function fakeWorld(options: WorldOptions = {}) {
     registry = registry;
     username = "Bot";
     entity = { position: new Vec3(-2.5, 64, 0.5), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true, eyeHeight: 1.62 };
+    controlState = controls;
+    /** one step of the game, faster than in the real one: only up and down */
+    step() {
+      const { position: p, velocity: v } = this.entity;
+      if (this.entity.onGround && controls.jump) v.y = 0.42;
+      else if (!this.entity.onGround || !onTop(p)) v.y = (v.y - 0.08) * 0.98;
+      else v.y = 0;
+      let y = p.y + v.y;
+      if (v.y <= 0) for (let floor = Math.ceil(p.y - 1e-6); floor > y - 1e-6; floor--) if (onTop(new Vec3(p.x, floor, p.z))) y = floor;
+      this.entity.onGround = v.y <= 0 && onTop(new Vec3(p.x, y, p.z));
+      if (this.entity.onGround) v.y = 0;
+      this.entity.position = new Vec3(p.x, y, p.z);
+      this.emit("physicsTick");
+    }
     game = { gameMode: options.creative ? "creative" : "survival", dimension: "overworld", minY: -64, height: 384 };
     players = {};
     entities = {};
@@ -187,26 +205,40 @@ export function fakeWorld(options: WorldOptions = {}) {
     }
     async activateBlock() {}
     async placeBlock(ref: { position: Vec3 }, face: Vec3) {
-      await this.lookAt(ref.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5));
-      await this._genericPlace(ref, face, {});
+      const spot = new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+      await this.lookAt(ref.position.plus(spot));
+      await this._genericPlace(ref, face, { delta: spot });
     }
     // called without its bot
-    _genericPlace = async (ref: { position: Vec3 }, face: Vec3, o: { half?: string; delta?: Vec3; forceLook?: unknown }) => {
+    _genericPlace = async (ref: { position: Vec3 }, face: Vec3, o: { delta: Vec3 }) => {
       const name = held!;
-      const yaw = this.entity.yaw;
+      const { yaw, pitch, position } = this.entity;
+      const eye = position.offset(0, controls.sneak ? 1.27 : 1.62, 0);
+      const cell = ref.position.plus(face);
+      // the line of the look goes through the clicked block, and the eyes are in front of the clicked side
+      const looks = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].some((t) => {
+        const far = eye.distanceTo(ref.position.plus(o.delta)) + t;
+        const at = eye.offset(0 - Math.sin(yaw) * Math.cos(pitch) * far, Math.sin(pitch) * far, 0 - Math.cos(yaw) * Math.cos(pitch) * far);
+        return at.floored().equals(ref.position);
+      });
+      const side = eye.minus(ref.position.plus(o.delta));
+      const fair = side.x * face.x + side.y * face.y + side.z * face.z > 0 && side.norm() <= 4.5;
+      if (!fair) stats.blind++;
+      const body = Math.abs(position.x - cell.x - 0.5) < 0.8 && Math.abs(position.z - cell.z - 0.5) < 0.8 && position.y < cell.y + 1 && position.y + 1.8 > cell.y;
       setTimeout(() => {
-        const cell = ref.position.plus(face);
-        const cursor = o.delta ?? new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5 + (face.y === 0 ? (o.half === "top" ? 0.25 : o.half === "bottom" ? -0.25 : 0) : 0), 0.5 + face.z * 0.5);
-        if (!bag.get(name) || solid(cell.x, cell.y, cell.z) || options.refuse?.(cell, name, o.forceLook !== "ignore")) {
+        if (!bag.get(name) || solid(cell.x, cell.y, cell.z) || (body && registry.blocksByName[name]?.boundingBox !== "empty") || (options.strict && !(fair && looks)) || options.refuse?.(cell, name, looks)) {
           stats.refused++;
+          for (const p of [ref.position, cell]) this.put(p.x, p.y, p.z, at(p.x, p.y, p.z).stateId);
           return;
         }
         bag.set(name, bag.get(name)! - (options.creative ? 0 : 1));
         stats.placed++;
-        for (const [dy, state] of stateFor(name, cell, face, cursor, yaw)) this.put(cell.x, cell.y + dy, cell.z, state);
+        for (const [dy, state] of stateFor(name, cell, face, o.delta, yaw)) this.put(cell.x, cell.y + dy, cell.z, state);
       }, options.latency ?? 5);
     };
   }
+  /** something to stand on right under feet at that place */
+  const onTop = (p: Vec3) => Math.abs(p.y - Math.round(p.y)) < 1e-6 && [-0.3, 0.3].some((x) => [-0.3, 0.3].some((z) => solid(Math.floor(p.x + x), Math.round(p.y) - 1, Math.floor(p.z + z))));
 
   /** the state the game gives a block, with its height above the clicked cell (a door is two of them) */
   function stateFor(name: string, cell: Vec3, face: Vec3, cursor: Vec3, yaw: number): Array<[number, number]> {
@@ -234,6 +266,7 @@ export function fakeWorld(options: WorldOptions = {}) {
   }
 
   const bot = new Bot();
+  setInterval(() => bot.step(), 10).unref();
   const logs: string[] = [];
   const line = (level: string) => (a: string, b?: string) => void logs.push(`${level} ${a}${b ? ` | ${b}` : ""}`);
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -242,7 +275,7 @@ export function fakeWorld(options: WorldOptions = {}) {
     bot,
     status: "online",
     tasks: new TaskQueue(),
-    config: { id: `bot${plans.size}`, serverId: "s", username: "Bot", movement: { scaffoldBlocks: ["dirt"], canDig: true, allowPlace: true }, inventory: { keepItems: [] } },
+    config: { id: `bot${plans.size}`, serverId: `server${++worlds}`, username: "Bot", movement: { scaffoldBlocks: ["dirt"], canDig: true, allowPlace: true }, inventory: { keepItems: [] } },
     runtime: { dimension: "overworld" },
     getLogger: () => ({ info: line("info"), warn: line("warn"), error: line("error"), success: line("ok"), debug: line("debug") }),
     combat: { pauseCompanionPathing() {} },

@@ -18,7 +18,28 @@ import {
   namesMatch,
   oppositeFacing
 } from "../server/src/modules/build/maneuver";
-import { attachOffset, cardinalOfYaw, doorSides, goesAfterDoor, hingeBeside, hingeCursor, hingeNeighbors, hingeSpoiledBy, isTurned, lookFor, turnedProps, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
+import { pointOnSide } from "../server/src/modules/build/aim";
+import {
+  attachOffset,
+  cardinalOfYaw,
+  clickOffsets,
+  doorSides,
+  goesAfterDoor,
+  hingeBeside,
+  hingeCursor,
+  hingeNeighbors,
+  hingeSpoiledBy,
+  isTurned,
+  lookFits,
+  lookFor,
+  needsNeighbor,
+  preferredOffsets,
+  sidePart,
+  turnedProps,
+  wantedHalf,
+  yawOfCardinal,
+  type Offset
+} from "../server/src/modules/build/attach";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
@@ -45,36 +66,7 @@ function throws(fn: () => unknown): boolean {
   }
 }
 
-/** A world of named blocks and a bot that can only place; `strict` refuses clicks made while looking elsewhere. */
-function fakeBot(blocks: Record<string, string>, strict: boolean) {
-  const world = new Map(Object.entries(blocks));
-  const key = (p: { x: number; y: number; z: number }) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
-  const log: Array<{ against: string; kept: boolean }> = [];
-  let sneaking = false;
-  const item = { name: "oak_stairs", count: 64 };
-  const put = (ref: { position: Vec3; name: string }, face: Vec3, kept: boolean) => {
-    log.push({ against: ref.name, kept });
-    if (!(kept && strict) && (sneaking || ref.name !== "chest")) world.set(key(ref.position.plus(face)), item.name);
-  };
-  const bot = {
-    entity: { position: new Vec3(0.5, 0, 0.5), eyeHeight: 1.62, yaw: 0 },
-    heldItem: item,
-    inventory: { items: () => [item] },
-    blockAt: (p: Vec3) => {
-      const name = world.get(key(p)) ?? "air";
-      return { name, position: p.floored(), boundingBox: name === "air" ? "empty" : "block" };
-    },
-    look: async () => {},
-    lookAt: async () => {},
-    clearControlStates: () => {},
-    setControlState: (control: string, on: boolean) => {
-      if (control === "sneak") sneaking = on;
-    },
-    _genericPlace: async (ref: never, face: Vec3, o: { forceLook?: unknown }) => put(ref, face, o.forceLook === "ignore"),
-    placeBlock: async (ref: never, face: Vec3) => put(ref, face, false)
-  };
-  return { bot, log, sneaks: () => sneaking, instance: { bot, status: "online", config: { movement: { scaffoldBlocks: [] } } } };
-}
+
 
 function doors() {
   const gate = { name: "oak_fence_gate", props: { facing: "south", open: false } };
@@ -153,26 +145,80 @@ function towers() {
   assert("a tower starts on top of a roof, not under it", towerSpots(world(lid), target, me).every((s) => s.groundY === 5));
 }
 
+/** Which sides of the blocks around it a player can click, and what it has to look at for that. */
+function sight() {
+  const world = (cells: Record<string, number[][]>) => (x: number, y: number, z: number) => cells[`${x},${y},${z}`] ?? (y < 0 ? [[0, 0, 0, 1, 1, 1]] : []);
+  const cube = [[0, 0, 0, 1, 1, 1]];
+  const eye = { x: 0.5, y: 1.62, z: 0.5 };
+  const wall = world({ "3,0,0": cube, "3,1,0": cube });
+  const sees = (x: number, y: number, z: number, face: Offset, shapes = wall, from = eye) => pointOnSide(shapes, from, { x, y, z }, face);
+  assert("the front of a wall can be clicked, its back and its far side not", Boolean(sees(3, 0, 0, [-1, 0, 0])) && !sees(3, 0, 0, [1, 0, 0]) && !sees(3, 1, 0, [0, 0, 1]));
+  assert("the top of a wall only from above it", !sees(3, 1, 0, [0, 1, 0]) && Boolean(sees(3, 1, 0, [0, 1, 0], wall, { ...eye, y: 2.7 })));
+  assert("the ground behind the wall is hidden", !sees(4, -1, 0, [0, 1, 0]) && Boolean(sees(2, -1, 0, [0, 1, 0])));
+  assert("a corner that shows is enough", Boolean(sees(3, 0, 0, [-1, 0, 0], world({ "3,0,0": cube, "2,0,0": [[0, 0, 0, 1, 0.5, 1]] }))));
+  assert("nothing further than a player reaches", !sees(5, -1, 0, [0, 1, 0]) && Boolean(sees(4, -1, 0, [0, 1, 0], world({}))));
+  const slab = world({ "2,0,0": [[0, 0, 0, 1, 0.5, 1]] });
+  assert("the top of a slab is in the middle of its cell", sees(2, 0, 0, [0, 1, 0], slab)?.y === 0.5 && !pointOnSide(slab, eye, { x: 2, y: 0, z: 0 }, [-1, 0, 0], { 1: [0.5, 1] }));
+  const fence = world({ "2,0,0": [[0.375, 0, 0.375, 0.625, 1.5, 0.625]] });
+  assert("a fence ends at its cell for the eyes", sees(2, 0, 0, [0, 1, 0], fence)?.y === 1);
+
+  const looks = (dir: string, pitch: number, off: number, by: number) => lookFits({ yaw: yawOfCardinal(dir), tolerance: 0.7, pitch }, yawOfCardinal(dir) + off, by);
+  assert("a look a little beside the direction still counts", looks("east", 0, 0.5, 0.2) && !looks("east", 0, 0.8, 0) && !looks("east", 0, 0, 0.9));
+  assert("up and down need a steep look", looks("east", 1.45, 0, 0.9) && !looks("east", 1.45, 0, 0.5) && !looks("east", 1.45, 0, -0.9));
+  assert("the clicked wall decides, not the look", lookFor("wall_torch", { facing: "north" }, [0, 0, 1]) === null && lookFor("torch", {}, [0, -1, 0]) === null && lookFor("lever", { face: "floor", facing: "east" }, [0, -1, 0])?.pitch === null);
+  assert("torches, signs and doors go in from the floor", ["torch", "oak_sign", "oak_door"].every((n) => clickOffsets(n, { facing: "north", hinge: "left" })?.join() === "0,-1,0") && clickOffsets("stone") === null);
+  assert("a vine is clicked on what it holds on to", clickOffsets("vine", { east: "true", north: "false" })?.join() === "1,0,0");
+  const parts = (["left", "right"] as const).map((hinge) => JSON.stringify(sidePart("oak_door", { facing: "north", hinge, half: "lower" }, [0, -1, 0])));
+  assert("half and hinge need a part of the side", sidePart("oak_slab", { type: "top" }, [1, 0, 0])?.[1]?.join() === "0.5,1" && sidePart("oak_slab", { type: "top" }, [0, 1, 0]) === null && parts[0] !== parts[1]);
+}
+
 async function placing() {
   const token = { cancelled: false } as never;
-  const scaffolds = { protectStructure: () => {}, record: () => {} } as never;
-  const floor = Object.fromEntries([-1, 0, 1, 2, 3].flatMap((x) => [0, 1, 2, 3].map((z) => [`${x},-1,${z}`, "stone"])));
-  const stairs = (instance: unknown, x: number, z: number, half: string) =>
-    placeBlockAt(instance as never, x, 0, z, "oak_stairs", token, scaffolds, { props: { facing: "east", half } });
+  const server = (options: Parameters<typeof fakeWorld>[0], before?: (w: ReturnType<typeof fakeWorld>) => void) => {
+    const w = fakeWorld({ items: { oak_stairs: 32, dirt: 16 }, ...options });
+    before?.(w);
+    const scaffolds = new ScaffoldTracker();
+    const put = (x: number, z: number, props: Record<string, string>, name = "oak_stairs", y = 64) => placeBlockAt(w.instance as never, x, y, z, name, token, scaffolds, { props });
+    const is = (x: number, z: number, props: Record<string, string>, y = 64) => Object.entries(props).every(([k, v]) => w.get(x, y, z).getProperties()[k] === v);
+    return { w, put, is };
+  };
+  const ways = ["east", "west", "north", "south", "east", "west"].map((facing) => ({ facing, half: "bottom" }));
 
-  const strict = fakeBot(floor, true);
+  // looks past the block are refused, then the bot goes where the honest look gives the direction
+  const strict = server({ strict: true });
   const results = [];
-  for (const x of [-1, 1, 2, 3]) results.push(await stairs(strict.instance, x, 2, "bottom"));
-  assert("a server that refuses the kept look still gets its stairs", results.every((r) => r === "placed"), results.join());
-  assert("after two refusals the kept look is not tried again", strict.log.map((l) => (l.kept ? "k" : "p")).join("") === "kpkppp", JSON.stringify(strict.log));
+  for (const [i, props] of ways.entries()) results.push(`${await strict.put(i, 3, props)} ${strict.is(i, 3, props)}`);
+  assert("where clicks are checked stairs still come out as planned", results.every((r) => r === "placed true"), results.join());
+  assert("a look past the block is not tried again and again", strict.w.stats.refused <= 2 && strict.w.stats.blind === 0, JSON.stringify(strict.w.stats));
+  assert("nor is anything dug up for it", strict.w.stats.dug === 0);
 
-  const chest = fakeBot({ ...floor, "2,0,2": "chest" }, false);
-  assert("top stairs beside a chest are sneak-clicked against it", (await stairs(chest.instance, 1, 2, "top")) === "placed" && chest.log.length === 1 && chest.log[0]!.against === "chest", JSON.stringify(chest.log));
-  assert("the bot stands up again afterwards", !chest.sneaks());
-  const beside = fakeBot({ ...floor, "2,0,2": "chest" }, false);
-  assert("bottom stairs beside a chest use the floor", (await stairs(beside.instance, 1, 2, "bottom")) === "placed" && beside.log.every((l) => l.against === "stone"), JSON.stringify(beside.log));
-  const wall = fakeBot({ ...floor, "2,0,2": "bricks" }, false);
-  assert("top stairs beside a wall click the wall", (await stairs(wall.instance, 1, 2, "top")) === "placed" && wall.log[0]!.against === "bricks", JSON.stringify(wall.log));
+  const lazy = server({});
+  const where = lazy.w.bot.entity.position.toString();
+  for (const [i, props] of ways.entries()) if (i < 3) await lazy.put(0 - i, 2, props);
+  assert("elsewhere it places them from where it stands", lazy.w.bot.entity.position.toString() === where && ways.every((props, i) => i > 2 || lazy.is(0 - i, 2, props)));
+
+  let sneaked = 0;
+  const chest = server({}, (w) => {
+    w.set(1, 64, 2, "chest");
+    const key = w.bot.setControlState.bind(w.bot);
+    w.bot.setControlState = (name, on) => (name === "sneak" && on && sneaked++, key(name, on));
+  });
+  assert("top stairs beside a chest are sneak-clicked against it", (await chest.put(0, 2, { facing: "east", half: "top" })) === "placed" && sneaked === 1 && chest.is(0, 2, { half: "top" }));
+  assert("the bot stands up again afterwards", !chest.w.bot.controlState.sneak);
+  assert("bottom stairs beside a chest use the floor", (await chest.put(1, 1, { facing: "east", half: "bottom" })) === "placed" && sneaked === 1);
+
+  // three high the top of the wall is above the eyes: with a jump, higher up from a tower
+  const high = server({ strict: true, items: { oak_planks: 32, dirt: 16 } }, (w) => [0, 1, 2].forEach((y) => w.set(0, 64 + y, 0, "stone")));
+  const y3 = [await high.put(0, 0, {}, "oak_planks", 67), high.w.get(0, 67, 0).name];
+  const jump = server({ strict: true, items: { oak_planks: 32 } }, (w) => [0, 1].forEach((y) => w.set(0, 64 + y, 0, "stone")));
+  const y2 = [await jump.put(0, 0, {}, "oak_planks", 66), jump.w.get(0, 66, 0).name];
+  assert("the top of a wall is reached with a jump", y2.join() === "placed,oak_planks" && jump.w.stats.refused === 0 && jump.w.stats.placed === 1, `${y2} ${JSON.stringify(jump.w.stats)}`);
+  assert("a higher one from a tower beside it", y3.join() === "placed,oak_planks" && high.w.stats.refused === 0 && high.w.stats.placed > 1, `${y3} ${JSON.stringify(high.w.stats)}`);
+
+  // the answer is late, not missing
+  const slow = server({ latency: 900 });
+  const late = [await slow.put(0, 2, ways[0]!), await slow.put(1, 2, ways[1]!), await slow.put(2, 2, ways[2]!)];
+  assert("a slow server is not taken for one that refuses", late.every((r) => r === "placed") && [0, 1, 2].every((i) => slow.is(i, 2, ways[i]!)) && slow.w.stats.placed === 3, `${late} ${JSON.stringify(slow.w.stats)}`);
 }
 
 /** Which block comes next when none can be placed the normal way. */
@@ -442,6 +488,7 @@ async function main() {
   doors();
   moves();
   hinges();
+  sight();
   await placing();
   await wholeBuilds();
 
