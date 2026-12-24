@@ -32,6 +32,8 @@ export interface BuildJob {
   noTemp?: boolean;
   /** the server does not let the bot build there */
   denied?: boolean;
+  /** how often it was gone again */
+  repairs?: number;
   /** it failed, and has had its second try at the end */
   again?: boolean;
   /** re-opened by a repair sweep at least once */

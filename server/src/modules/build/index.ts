@@ -105,6 +105,9 @@ interface LoopCtx {
 }
 
 const ACTIVE_PHASES = new Set(["preparing", "acquiring", "building", "verifying", "cleanup"]);
+const BUILD_TASKS = new Set(["build", "build-acquire", "build-acquire-plan", "build-scan", "collect-build-materials"]);
+/** A block that is gone again so often does not stay: ice beside a torch, or somebody takes it. */
+const MAX_REPAIRS = 5;
 /**
  * Issue #6 — watchdog latency: the old fixed 25s window meant 75s+ before a
  * poison block was dropped. First stall waits STALL_MS; once in recovery mode
@@ -167,6 +170,7 @@ export class BuildService {
   constructor(private readonly instance: BotInstance) {
     services.set(instance.config.id, this);
     instance.tasks.on("held", (held: boolean) => this.onHeld(held));
+    instance.tasks.on("update", () => this.onTasks());
   }
 
   // ---------------------------------------------------------------- runtime & UI
@@ -211,6 +215,7 @@ export class BuildService {
     this.runtime.phase = phase;
     if (label != null) this.runtime.label = label;
     if (error != null) this.runtime.error = error;
+    if (phase === "verifying" || phase === "cleanup") this.runtime.activity = this.runtime.activityMaterial = null;
     // terminal phases must not keep a stall badge / activity strip
     if (phase === "failed" || phase === "cancelled" || phase === "done" || phase === "idle") {
       this.runtime.stuck = null;
@@ -339,18 +344,20 @@ export class BuildService {
 
   /** Cancel every build-related task currently queued or running. */
   private cancelBuildTasks(reason: string) {
-    const buildTypes = new Set([
-      "build",
-      "build-acquire",
-      "build-acquire-plan",
-      "build-scan",
-      "collect-build-materials"
-    ]);
     const cur = this.instance.tasks.currentSummary;
-    if (cur && buildTypes.has(cur.type)) this.instance.tasks.cancel(cur.id, reason);
+    if (cur && BUILD_TASKS.has(cur.type)) this.instance.tasks.cancel(cur.id, reason);
     for (const t of this.instance.tasks.queueSummaries) {
-      if (buildTypes.has(t.type)) this.instance.tasks.cancel(t.id, reason);
+      if (BUILD_TASKS.has(t.type)) this.instance.tasks.cancel(t.id, reason);
     }
+  }
+
+  /** Cancelled in the Tasks tab, also before it began: nobody works on it any more, so the panel must not wait for it. */
+  private onTasks() {
+    if (this.runnerActive || this.paused || this.runtime.resumePending || !ACTIVE_PHASES.has(this.runtime.phase)) return;
+    if ([this.instance.tasks.currentSummary, ...this.instance.tasks.queueSummaries].some((t) => t && BUILD_TASKS.has(t.type))) return;
+    this.leaveTeam();
+    this.session = null;
+    this.setPhase("cancelled", "cancelled");
   }
 
   /** Pause and Resume in the Tasks tab. */
@@ -571,7 +578,11 @@ export class BuildService {
         this.setActivity("Preparing material list…");
         this.setPhase("acquiring", "material list…");
         report({ done: 0, total: 1, label: "material list…" });
-        const parsed = await loadParsedSchematic(sid, this.gameVersion(opts.versionHint), opts.transform);
+        const parsed = await loadParsedSchematic(sid, this.gameVersion(opts.versionHint), opts.transform).catch((e) => {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.setPhase("failed", msg, msg);
+          throw e;
+        });
         const blocks = this.placeable(parsed.blocks);
         const refresh = () => {
           this.runtime.materials = this.materialsFor(blocks);
@@ -1240,6 +1251,14 @@ export class BuildService {
         throw new Error(token.reason ?? "cancelled");
       }
 
+      // put back twice and gone again: that is not built
+      if (!team && this.verifyAll(ctx)) {
+        const gone = board.openJobs();
+        for (const job of gone) board.complete(job, "failed");
+        this.runtime.failed += gone.length;
+        this.log().warn("Blocks that do not stay", `${gone.length} block(s) are missing at the end`);
+      }
+
       const placed = this.runtime.placed;
       const skipped = this.runtime.skipped;
       const failed = team ? (this.runtime.failed = team.failed) : this.runtime.failed;
@@ -1890,12 +1909,10 @@ export class BuildService {
         const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
         if (!ok) {
           team?.mark(myId, job.ord, false, job.status === "placed");
-          board.reopen(job);
-          owe(needLedger, job);
-          this.session?.done.delete(jobKey(job));
-          if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
-          else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
+          this.takeBack(board, needLedger, job);
           solidKeys.delete(keyOf(job.wx, job.wy, job.wz));
+          job.repairs = (job.repairs ?? 0) + 1;
+          if (job.repairs > MAX_REPAIRS) markDone(job, "failed");
           reopened++;
         }
       }
@@ -2177,6 +2194,15 @@ export class BuildService {
 
   private steppedAt = 0;
 
+  /** A finished block is gone: it is to do again and no longer counts as done. */
+  private takeBack(board: JobBoard, needLedger: Map<string, number>, job: BuildJob) {
+    const counter = job.status === "placed" || job.status === "skipped" ? job.status : null;
+    board.reopen(job);
+    owe(needLedger, job);
+    this.session?.done.delete(jobKey(job));
+    if (counter) this.runtime[counter] = Math.max(0, this.runtime[counter] - 1);
+  }
+
   /** Full-structure verification: re-queue every damaged/missing completed cell. */
   private verifyAll(ctx: LoopCtx): number {
     const bot = this.instance.bot;
@@ -2189,11 +2215,7 @@ export class BuildService {
       const itemNames = itemNameForBlock(job.name);
       const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
       if (!ok) {
-        ctx.board.reopen(job);
-        owe(ctx.needLedger, job);
-        this.session?.done.delete(jobKey(job));
-        if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
-        else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
+        this.takeBack(ctx.board, ctx.needLedger, job);
         reopened++;
       }
     }

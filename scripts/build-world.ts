@@ -33,7 +33,7 @@ const stand_ins: Record<string, unknown> = {
   "../gather/smartGather": { runSmartCollectDrops: async () => {} },
   "./library": {
     loadParsedSchematic: async (id: string) => ({ meta: { id, name: id }, blocks: plans.get(id)!.map((b) => ({ ...b })), width: 1, height: 1, length: 1 }),
-    materialCounts: () => ({})
+    materialCounts: (blocks: PlannedBlock[]) => blocks.reduce<Record<string, number>>((all, b) => ({ ...all, [b.name]: (all[b.name] ?? 0) + 1 }), {})
   }
 };
 const loader = Module as unknown as { _load(request: string, parent: { filename?: string } | undefined, main: boolean): unknown };

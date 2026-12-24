@@ -479,6 +479,65 @@ async function notAllowed() {
   ]);
 }
 
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** The numbers and the state the panel shows. */
+async function shown() {
+  const wall = [0, 1].flatMap((dy) => [0, 1, 2, 3, 4, 5, 6, 7].map((dx) => ({ dx, dy, dz: 0, name: "stone_bricks" }))) as PlannedBlock[];
+  const runtime = (w: ReturnType<typeof fakeWorld>) => w.service.getRuntime();
+  await Promise.all([
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 } });
+      w.order(wall);
+      await w.finish(20_000, () => runtime(w).placed >= wall.length - 1);
+      for (let x = 0; x < 6; x++) w.set(x, 64, 0, "air");
+      await w.finish(20_000);
+      const { placed, repaired, phase } = runtime(w);
+      assert("a block that was put back counts once", phase === "done" && placed === wall.length && repaired === 6 && !w.wrong(wall).length, runtime(w).label);
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 } });
+      let gone = 0;
+      const melts = setInterval(() => {
+        if (w.get(0, 64, 0).name === "stone_bricks") w.set(0, 64, 0, "air"), gone++;
+      }, 5);
+      w.order(wall.slice(0, 3));
+      const ended = await w.finish(40_000);
+      clearInterval(melts);
+      assert("a block that never stays does not keep the build going forever", ended && gone < 14 && runtime(w).failed === 1, `gone ${gone}, ${runtime(w).phase}: ${runtime(w).label}`);
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: {} });
+      w.order(wall);
+      const schematicId = runtime(w).schematicId!;
+      w.instance.tasks.cancelAll("test");
+      await w.finish();
+      Object.assign(w.instance.gather, {
+        runCollectDrops: async (_name: unknown, _range: number, token: { cancelled: boolean }) => {
+          while (!token.cancelled) await sleep(10);
+          throw new Error("cancelled");
+        }
+      });
+      w.service.enqueueCollectMissing({ schematicId });
+      await w.finish(5_000, () => runtime(w).label.startsWith("Picking up"));
+      const during = runtime(w).phase;
+      w.instance.tasks.cancelAll("test");
+      await w.finish();
+      assert("collecting that was cancelled does not look busy", during === "acquiring" && runtime(w).phase === "cancelled", `${during} -> ${runtime(w).phase}`);
+
+      let busy = true;
+      w.instance.tasks.enqueue({ type: "gather", label: "gather", priority: 50, params: {} }, () => async () => {
+        while (busy) await sleep(10);
+      });
+      const queued = w.order(wall);
+      const before = runtime(w).phase;
+      w.instance.tasks.cancel(queued.id, "test");
+      assert("nor does a build that was cancelled before it began", before === "preparing" && runtime(w).phase === "cancelled", `${before} -> ${runtime(w).phase}`);
+      busy = false;
+    })()
+  ]);
+}
+
 /** What lies in chests counts as material: every chest once, and only those the bot can go to. */
 async function stock() {
   const planks = (...counts: number[]) => counts.map((count) => ({ name: "oak_planks", count }));
@@ -892,6 +951,7 @@ async function main() {
   await stock();
   await temporaryBlocks();
   await notAllowed();
+  await shown();
   await meals();
   await pausedQueue();
   await interrupted();

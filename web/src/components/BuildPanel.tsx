@@ -155,9 +155,10 @@ export function BuildPanel({ botId }: { botId: string }) {
     }
   }, [schematicId, online, botId, bot?.config.serverId, servers, toast, rotateY, mirrorX, mirrorZ]);
 
+  // the bot has other things in its bag after a build
   useEffect(() => {
-    void loadPreview();
-  }, [loadPreview]);
+    if (!busy) void loadPreview();
+  }, [loadPreview, busy]);
 
   const start = async () => {
     if (!schematicId) {
@@ -227,7 +228,8 @@ export function BuildPanel({ botId }: { botId: string }) {
 
   if (!bot) return null;
 
-  const materials = busy || build.materials.length ? build.materials : preview?.materials ?? [];
+  // what a stopped build still lacks, but not once another schematic is chosen
+  const materials = busy || (build.materials.length && build.schematicId === schematicId) ? build.materials : preview?.materials ?? [];
   const missingCount = materials.filter((m) => m.missing > 0).length;
   const selectedMeta = schematics.find((s) => s.id === schematicId);
 
