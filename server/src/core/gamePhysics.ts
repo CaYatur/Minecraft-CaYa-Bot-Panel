@@ -146,7 +146,7 @@ const solid = (b: PhysBlock | null): boolean => {
 /** Height of the water a block holds by itself. */
 const ownHeight = (b: PhysBlock | null): number => (!isWater(b) ? 0 : b!.name === "water" && b!.metadata < 8 ? (8 - b!.metadata) / 9 : WATER);
 
-export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules, usingItem: () => boolean = () => false, sneaked: () => boolean | undefined = () => undefined): void {
+export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules, usingItem: () => boolean = () => false, sneaked: () => boolean | undefined = () => undefined, tooHungry: () => boolean = () => false): void {
   const original = physics.simulatePlayer;
   const at = new Vec3(0, 0, 0);
   const blockAt = (world: PhysWorld, x: number, y: number, z: number) => {
@@ -529,7 +529,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     if (s.elytraFlying || s.fireworkRocketDuration > 0) return original.call(physics, s, world);
     const { vel } = s;
     const using = usingItem();
-    if (using) s.control = { ...s.control, sprint: false };
+    if (using || (s.control.sprint && tooHungry())) s.control = { ...s.control, sprint: false };
     const depth = wade(s, world);
     s.isInWater = depth > 0;
     s.isInLava = inLava(world, s.pos);

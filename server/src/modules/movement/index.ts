@@ -1,3 +1,4 @@
+import { installPathToolChoice } from "../../core/toolChoice";
 import type { Bot } from "mineflayer";
 import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
 import type { Entity } from "prismarine-entity";
@@ -228,6 +229,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   const bot = requireBot(instance);
   const anyBot = bot as unknown as { pathfinder?: unknown };
   if (!anyBot.pathfinder) bot.loadPlugin(pathfinder);
+  installPathToolChoice(bot, () => instance.config.inventory.bannedItems);
   installLadderEndGuard(bot);
   installTeleportReset(bot);
   installSetbackCalm(bot);

@@ -1,6 +1,7 @@
 /** Fishing, animals, villagers, enchanting, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
+import { pickTool } from "../server/src/core/toolChoice";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
@@ -241,6 +242,24 @@ async function main() {
     const other = read({ radius: 16, since: 999, epoch: a.epoch });
     assert("map: a new world starts over, also in the same dimension", other.epoch !== a.epoch && other.tiles.length === 1);
     assert("map: another connection starts over", readMap({ ...bot } as never, { radius: 16, since: 999, epoch: other.epoch }).tiles.length === 1);
+  }
+
+  // ---- which tool for a block
+  {
+    const registry = require("prismarine-registry")("1.21.11");
+    const Block = require("prismarine-block")(registry);
+    const block = (name: string) => new Block(registry.blocksByName[name].id, 0, 0);
+    const item = (name: string, efficiency = 0) => ({ name, type: registry.itemsByName[name].id as number, enchants: efficiency ? [{ name: "efficiency", lvl: efficiency }] : [] });
+    const [iron, diamond, sword] = [item("iron_shovel"), item("diamond_shovel"), item("diamond_sword")];
+    const free = { banned: [] as string[], bareHand: true };
+    assert("tool: the fastest one", pickTool(block("dirt"), [sword, iron, diamond], free) === diamond);
+    assert("tool: never a banned one", pickTool(block("dirt"), [sword, iron, diamond], { ...free, banned: ["diamond_shovel"] }) === iron);
+    assert("tool: also not when it is in the hand", pickTool(block("dirt"), [iron, diamond], { ...free, banned: ["diamond_shovel"], held: diamond }) === iron);
+    const quick = item("iron_shovel", 5);
+    assert("tool: enchantments count", pickTool(block("dirt"), [diamond, quick], free) === quick);
+    assert("tool: the bare hand when nothing is faster", pickTool(block("dirt"), [sword], free) === undefined);
+    assert("tool: what is in the hand stays when it is as good", pickTool(block("dirt"), [sword], { ...free, held: sword }) === sword);
+    assert("tool: none that brings the block in", pickTool(block("iron_ore"), [item("diamond_pickaxe"), iron], { ...free, banned: ["diamond_pickaxe"], mustHarvest: true }) === null);
   }
 
   console.log(failures ? `features unit: ${failures} failed` : "features unit passed");

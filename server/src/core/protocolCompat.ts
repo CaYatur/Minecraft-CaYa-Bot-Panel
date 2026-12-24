@@ -375,7 +375,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   let usingUntil = 0;
   let lateTimer: ReturnType<typeof setTimeout> | null = null;
   let digStart: { key: string; at: number; was?: number } = { key: "", at: 0 };
-  let dugAt = 0;
+  /** blocks dug a moment ago, with what they were */
+  const dug = new Map<string, { was: number; at: number }>();
   const refused: number[] = [];
   const stateAt = (c: Cell3): number | undefined => {
     try {
@@ -469,7 +470,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       if (params.status === 0) digStart = { key, at: Date.now(), was: stateAt(cell) };
       // a block that breaks at once takes one packet
       else if (handle.stats.careful && params.status === 2 && digStart.key === key && Date.now() - digStart.at < 40) return;
-      if (params.status === 2) dugAt = Date.now();
+      if (params.status === 2 && digStart.key === key && digStart.was) dug.set(key, { was: digStart.was, at: Date.now() });
       // only a side the player can see is hit; servers that check it put the block back otherwise
       params = { ...params, face: visibleFace(bot, cell, params.face as number) };
     }
@@ -484,7 +485,20 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       toggled = true; // goes out with the next simulated tick
       return;
     }
-    if (name === "use_entity" || name === "attack") hitSince = true;
+    if (name === "attack" || (name === "use_entity" && params.mouse === 1)) hitSince = true;
+    if (name === "use_entity" && params.mouse === 0) {
+      // the game says where the entity was clicked first; servers that check the order drop a click without it
+      const e = bot.entities?.[params.target as number];
+      const p = bot.entity?.position;
+      if (e?.position && p) {
+        const half = (e.width || 0.6) / 2;
+        const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+        const x = within(p.x - e.position.x, -half, half);
+        const y = within(p.y + 1.62 - e.position.y, 0, e.height || 1.8);
+        const z = within(p.z - e.position.z, -half, half);
+        client.write(name, { ...params, mouse: 2, x, y, z, location: new Vec3(x, y, z) });
+      }
+    }
     // what comes after something that waits has to wait too, or the hand would change before the blow
     const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || (name === "block_dig" && params.status === 5);
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
@@ -606,8 +620,10 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   client.on("block_change", (p: Params) => {
     const c = p.location as Cell3 | undefined;
     const now = Date.now();
-    if (!c || !digStart.was || p.type !== digStart.was || now - dugAt > 1_500 || digStart.key !== `${c.x},${c.y},${c.z}`) return;
-    dugAt = 0;
+    for (const [k, d] of dug) if (now - d.at > 1_500) dug.delete(k);
+    const key = c && `${c.x},${c.y},${c.z}`;
+    if (!key || dug.get(key)?.was !== p.type) return;
+    dug.delete(key);
     while (refused.length && now - refused[0]! > 60_000) refused.shift();
     if (refused.push(now) >= 2) handle.stats.careful = true;
   });
@@ -695,7 +711,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     const physics = (bot as unknown as { physics?: GamePhysics }).physics;
     if (physics) physics.playerHalfWidth = HALF_WIDTH;
     if (info?.rules && physics) {
-      installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules, () => (handle.stats.careful || inFight.has(bot)) && Date.now() < usingUntil, () => sneaked);
+      installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules, () => (handle.stats.careful || inFight.has(bot)) && Date.now() < usingUntil, () => sneaked, () => handle.stats.careful && bot.food <= 6);
       let held: string | undefined;
       bot.on("heldItemChanged" as never, (() => {
         // one loaf less in the hand is no other item

@@ -90,7 +90,8 @@ async function swimTo(bot: Bot, to: () => Vec3 | null, near: number, token: Task
       if (air(bot) < airNeeded(surface - p.y)) return false;
       bot.setControlState("forward", flat > (hole ? 0.12 : near * 0.6));
       bot.setControlState("jump", goal.y > p.y + 0.4);
-      bot.setControlState("sneak", goal.y < p.y - 0.6 && (hole || !bot.entity.onGround));
+      // who crouches on the ground does not go over an edge, so not into the hole either
+      bot.setControlState("sneak", goal.y < p.y - 0.6 && !bot.entity.onGround);
       await sleep(50);
     }
   } finally {
