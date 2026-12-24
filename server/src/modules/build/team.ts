@@ -261,13 +261,15 @@ export class BuildTeam {
     return c?.state === "open" ? c : null;
   }
 
-  mark(id: string, cell: number, done: boolean, placed: boolean) {
+  /** False when it was marked like that before. */
+  mark(id: string, cell: number, done: boolean, placed: boolean): boolean {
     const c = this.cells[cell]!;
-    if ((c.state === "done") === done) return;
+    if ((c.state === "done") === done) return false;
     c.state = done ? "done" : "open";
     this.doneCount += done ? 1 : -1;
     const m = this.members.get(id);
     if (m && placed) m.placed += done ? 1 : -1;
+    return true;
   }
 
   /** `at` = where the bot stands, to give it something near. */

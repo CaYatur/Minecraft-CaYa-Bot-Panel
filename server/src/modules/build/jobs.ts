@@ -1,3 +1,4 @@
+import { materialsOf } from "./finish";
 import type { SchematicBlock } from "./types";
 
 /**
@@ -23,8 +24,24 @@ export interface BuildJob {
   unreachable: number;
   /** team: when it was first put off because material for it has to be searched for */
   putOff?: number;
+  /** what it still takes, as it was counted into the need of the build */
+  owed?: ReadonlyArray<readonly [string, number]>;
+  /** part of it stands, or it stands the wrong way round: work goes on there without the item */
+  begun?: boolean;
   /** re-opened by a repair sweep at least once */
   reopened: boolean;
+}
+
+/** What a block still takes is counted once, and comes off again when it stands. */
+export function owe(need: Map<string, number>, job: BuildJob, items: BuildJob["owed"] = materialsOf(job.name, job.block.properties)) {
+  settle(need, job);
+  job.owed = items;
+  for (const [n, c] of items!) need.set(n, (need.get(n) ?? 0) + c);
+}
+
+export function settle(need: Map<string, number>, job: BuildJob) {
+  for (const [n, c] of job.owed ?? []) need.set(n, Math.max(0, (need.get(n) ?? 0) - c));
+  job.owed = [];
 }
 
 const CELL = 8;
@@ -88,6 +105,7 @@ export class JobBoard {
     job.unreachable = 0;
     job.retryAt = 0;
     job.reopened = true;
+    job.begun = false;
     this.open.add(job);
     const ck = cellKey(job.wx, job.wy, job.wz);
     let cell = this.cells.get(ck);

@@ -87,6 +87,17 @@ export function materialsOf(name: string, props?: BlockProps): Array<[string, nu
   return [[name, unitsOf(name, props)], ...extraItems(name, props).filter((n) => !n.endsWith("_bucket")).map((n): [string, number] => [n, 1])];
 }
 
+/** What has to go into the block that stands there until it is the wanted one. */
+export function materialsLeft(name: string, props: BlockProps | undefined, now: { name: string; props: BlockProps }): Array<[string, number]> {
+  if (now.name === name) {
+    const more = unitsOf(name, props) - unitsOf(name, now.props);
+    return more > 0 ? [[name, more]] : [];
+  }
+  const all = materialsOf(name, props);
+  // dirt that becomes a field, a pot without its flower
+  return nextStep(name, props, now) ? all.filter(([n]) => n !== name) : all;
+}
+
 /** The next thing to do so `now` becomes the wanted block, or null when nothing (more) can be done. */
 export function nextStep(name: string, props: BlockProps | undefined, now: { name: string; props: BlockProps }): FinishStep | null {
   if (now.name !== name) {

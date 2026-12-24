@@ -21,7 +21,7 @@ import { bestClick, blindClick, CLICKABLE, clickBy, eyesAt, shapesOf, waysOn, wa
 import { attachOffset, clickOffsets, doorSides, hingeBeside, lookFor, needsNeighbor, preferredOffsets, turnedProps, wantedHalf, type BesideDoor, type BlockProps, type Look, type Offset } from "./attach";
 import { clickAndHear, clickPause, landed, nextTick, noteStop, standStill, turnTo, type Answer } from "./click";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
-import { ALL_SIDES, finishBlock, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
+import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
 import { cellKey, findStand, isShutIn, standsAround, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
@@ -1065,6 +1065,20 @@ function shouldUndo(bot: Bot, target: Vec3, name: string, props: BlockProps | un
   const wrong = props && now ? turnedProps(name, props, (now.getProperties?.() ?? {}) as BlockProps) : [];
   if (!now || !wrong.length || turnedOnce.get(scaffolds)?.has(cellKey(target))) return false;
   return (isCreativeMode(bot) || dropsItself(bot, now)) && comesOutBetter(bot, target, name, props!, wrong, last);
+}
+
+/**
+ * What stands in a cell of the plan. `right` = nothing to do there but what is added at the end, `items` = what
+ * still has to go in, `back` = the block is turned and gives its own item back. null = not loaded.
+ */
+export function standsThere(bot: Bot, cell: Cell, name: string, props: BlockProps | undefined, scaffolds: ScaffoldTracker): { right: boolean; back: boolean; items: Array<[string, number]> } | null {
+  const target = v3(cell.x, cell.y, cell.z);
+  const now = bot.blockAt(target, false);
+  if (!now) return null;
+  const items = materialsLeft(name, props, read(now)!);
+  if (now.name !== name && !namesMatch(now.name, name)) return { right: false, back: false, items };
+  if (!HOLDS_THINGS.test(name) && shouldUndo(bot, target, name, props, scaffolds, null)) return { right: false, back: true, items: materialsOf(name, props) };
+  return { right: true, back: false, items: now.name === name ? items : [] };
 }
 
 /** Takes a turned block out again; true when it is gone and should be placed anew. */

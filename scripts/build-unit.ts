@@ -349,6 +349,78 @@ async function wholeBuilds() {
   ]);
 }
 
+/** A fight, a lost connection or a second start in the middle of a build. */
+async function interrupted() {
+  const cells = (name: string, at: Array<[number, number, number]>): PlannedBlock[] => at.map(([dx, dy, dz]) => ({ dx, dy, dz, name }));
+  const box = cells("oak_planks", [0, 1, 2].flatMap((y) => [0, 1, 2, 3].flatMap((x) => [0, 1, 2, 3].filter((z) => x % 3 === 0 || z % 3 === 0).map((z): [number, number, number] => [x, y, z]))));
+  const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${JSON.stringify([...w.bag])} / ${w.logs.slice(-3).join("; ")}`;
+  const counted = (w: ReturnType<typeof fakeWorld>) => (({ placed, skipped, failed }) => [placed, skipped, failed].join())(w.service.getRuntime());
+  const fight = (w: ReturnType<typeof fakeWorld>) =>
+    w.instance.tasks.enqueue({ type: "defend", label: "self-defense: zombie", priority: 80, params: {}, requeueOnPreempt: false }, () => () => new Promise((r) => setTimeout(r, 60)));
+  const placed = (w: ReturnType<typeof fakeWorld>, n: number) => w.finish(20_000, () => w.stats.placed >= n);
+
+  await Promise.all([
+    // just enough material: what stands already must not be asked for again
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: box.length } });
+      w.order(box);
+      for (const n of [10, 22]) {
+        await placed(w, n);
+        fight(w);
+      }
+      await w.finish();
+      assert("after a fight the build goes on with the material that is left", w.service.getRuntime().phase === "done" && !w.wrong(box).length && counted(w) === `${box.length},0,0`, say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: 12, oak_log: 1 } });
+      box.slice(0, 24).forEach((b) => w.set(b.dx, 64 + b.dy, b.dz, b.name));
+      const more = [...box, { dx: 1, dy: 0, dz: 1, name: "oak_log", properties: { axis: "y" } }];
+      w.order(more);
+      await w.finish();
+      assert("a second start asks only for what is missing", w.service.getRuntime().phase === "done" && !w.wrong(more).length && counted(w) === "13,24,0", say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: 1 } });
+      const logs = [0, 2, 4].map((dx) => ({ dx, dy: 0, dz: 0, name: "oak_log", properties: { axis: "y" } }));
+      logs.forEach((b) => w.set(b.dx, 64, b.dz, "oak_log", { axis: b.dx ? "y" : "x" }));
+      w.set(6, 64, 0, "candle", { candles: 1 });
+      const more = [...logs, { dx: 6, dy: 0, dz: 0, name: "candle", properties: { candles: 3 } }];
+      w.order(more, { allowPartial: false });
+      await w.finish();
+      const r = w.service.getRuntime();
+      assert("a turned block gives its own material, two more candles are asked for", r.phase === "failed" && r.label === "Missing materials: candle×2", say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { iron_hoe: 1 } });
+      w.set(0, 64, 0, "dirt");
+      w.set(2, 64, 0, "oak_log", { axis: "x" });
+      const plan: PlannedBlock[] = [{ dx: 0, dy: 0, dz: 0, name: "farmland" }, { dx: 2, dy: 0, dz: 0, name: "oak_log", properties: { axis: "y" } }];
+      w.order(plan);
+      await w.finish();
+      assert("dirt is tilled and a lying log put up without another one in the bag", w.service.getRuntime().phase === "done" && !w.wrong(plan).length, `${w.wrong(plan)} ${say(w)}`);
+    })(),
+    // the bot stands on temporary blocks when the connection breaks off
+    (async () => {
+      const tower = cells("stone_bricks", [0, 1, 2, 3, 4, 5, 6, 7].flatMap((y): Array<[number, number, number]> => [[0, y, 0], [1, y, 0]]));
+      const w = fakeWorld({ items: { stone_bricks: tower.length, dirt: 16 } });
+      const dirt = () => [-3, -2, -1, 0, 1, 2, 3].flatMap((x) => [-3, -2, -1, 0, 1, 2, 3].flatMap((z) => [0, 1, 2, 3, 4, 5, 6, 7, 8].filter((y) => w.get(x, 64 + y, z).name === "dirt"))).length;
+      w.order(tower);
+      await w.finish(20_000, () => dirt() > 1);
+      const standing = dirt();
+      w.instance.tasks.cancelAll("connection lost");
+      Object.assign(w.instance, { status: "offline", bot: null });
+      w.service.onDisconnect();
+      await new Promise((r) => setTimeout(r, 300));
+      const waits = w.service.getRuntime().phase;
+      Object.assign(w.instance, { status: "online", bot: w.bot });
+      w.service.onSpawn();
+      await new Promise((r) => setTimeout(r, 2_700));
+      await w.finish();
+      assert("after a lost connection it goes on and takes its old temporary blocks away", standing > 1 && waits === "paused" && w.service.getRuntime().phase === "done" && !w.wrong(tower).length && !dirt() && counted(w) === `${tower.length},0,0`, `${standing} ${waits} ${dirt()} ${say(w)}`);
+    })()
+  ]);
+}
+
 async function schematicFiles() {
   const cells: files.Cell[] = [
     { x: 0, y: 0, z: 0, state: "minecraft:stone" },
@@ -541,6 +613,7 @@ async function main() {
   chests();
   await placing();
   await wholeBuilds();
+  await interrupted();
 
   console.log(failures ? `\nFAILED ${failures}` : "\nbuild rules passed");
   process.exit(failures ? 1 : 0);
