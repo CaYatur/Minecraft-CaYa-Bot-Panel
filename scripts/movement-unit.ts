@@ -218,7 +218,7 @@ function main() {
   const dropped = (onGround: boolean) => {
     let released = false;
     const path = [1, 2, 3];
-    dropPath({ entity: { onGround }, clearControlStates: () => (released = true) } as never, { path });
+    dropPath({ entity: { onGround, velocity: { x: 0, z: 0 } }, clearControlStates: () => (released = true) } as never, { path });
     return { released, left: path.length };
   };
   assert("a path that is dropped takes its keys with it", dropped(true).released && dropped(true).left === 0);

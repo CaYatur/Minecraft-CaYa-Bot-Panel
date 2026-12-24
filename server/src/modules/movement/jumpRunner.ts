@@ -4,7 +4,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { fallOf, Floors, FREE_FALL, JumpRouter, leapKey, safeFall, type Floor } from "./jumpRoute";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
-import { handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
+import { brake, handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
 /**
  * Takes the jumps planned by jumpSolver.ts with the real bot: walk to the exact start spot,
@@ -25,6 +25,8 @@ function press(bot: Bot, k: JumpInput | null): void {
     const want = key === "left" || key === "right" ? false : Boolean(k?.[key]);
     if (bot.getControlState(key) !== want) bot.setControlState(key, want);
   }
+  // a press that somebody else let go of again still counts in the next tick
+  if (!k?.jump) (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
 }
 
 /** Calls `each` after every physics tick until it says it is done. */
@@ -472,6 +474,7 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       // pathfinder goes on along its best guess after it said there is no way, and jumps
       clearPath(bot);
       if (hangs(bot, ground)) cling(bot);
+      else brake(bot);
       const walk = hooks.walkingMoves();
       const maxFall = safeFall(bot.health);
       walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);

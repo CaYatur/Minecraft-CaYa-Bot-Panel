@@ -9,7 +9,7 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { playPlan, think } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
+import { dropPath, installParkourKick, patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -356,21 +356,42 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
 
 }
 
+/** Gives the bot keys, and a step of the game with them. */
+function alive(bot: ReturnType<typeof botIn>) {
+  const keys: Record<string, boolean> = {};
+  const live = bot as unknown as EventEmitter & {
+    entity: { position: Vec3; yaw: number; onGround: boolean; velocity: Vec3 };
+    jumpQueued: boolean;
+    physics: { simulatePlayer(s: unknown, w: unknown): void };
+    setControlState(k: string, v: boolean): void;
+    getControlState(k: string): boolean;
+    clearControlStates(): void;
+  };
+  Object.assign(bot, {
+    getControlState: (k: string) => keys[k] ?? false,
+    setControlState: (k: string, v: boolean) => {
+      if (k === "jump" && v && !keys[k]) live.jumpQueued = true;
+      keys[k] = v;
+    },
+    clearControlStates: () => Object.keys(keys).forEach((k) => (keys[k] = false)),
+    look: async (yaw: number) => void (live.entity.yaw = yaw)
+  });
+  const tick = () => {
+    const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, ...keys });
+    live.physics.simulatePlayer(s, bot.world);
+    s.apply(bot);
+  };
+  return { live, tick };
+}
+
 /**
  * Take a jump with the runner, tick by tick as the game does it. `hit` may move the bot after a tick.
  * `burst`: ticks that come at once now and then, as on a busy computer; `idle`: ticks of standing there first.
  */
 async function take(cells: Cell[], from: [number, number, number], to: [number, number, number], hit: (bot: ReturnType<typeof botIn>, tick: number, plan: JumpPlan) => void = () => {}, burst = 1, idle = 2) {
   const { bot, plan } = solve(cells, from, to);
-  const keys: Record<string, boolean> = {};
-  const live = bot as unknown as EventEmitter & { entity: { yaw: number; onGround: boolean; velocity: Vec3 }; physics: { simulatePlayer(s: unknown, w: unknown): void } };
-  Object.assign(bot, { getControlState: (k: string) => keys[k] ?? false, setControlState: (k: string, v: boolean) => (keys[k] = v), look: async (yaw: number) => void (live.entity.yaw = yaw) });
+  const { live, tick } = alive(bot);
   Object.assign(bot.entity.position, plan!.start);
-  const tick = () => {
-    const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, ...keys });
-    live.physics.simulatePlayer(s, bot.world);
-    s.apply(bot);
-  };
   for (let i = 0; i < idle; i++) tick();
   let result: { landed: boolean } | null = null;
   const run = playPlan(bot as never, plan!, new JumpSolver(bot as never, plan!.start), { cancelled: () => false }).then((r) => (result = r));
@@ -441,6 +462,39 @@ async function main() {
     const offSlime = await Promise.all([1, 2, 3].flatMap((burst) => [2, 3].map((idle) => take(slime, [0, 0, 0], [4, 0, 0], undefined, burst, idle))));
     assert("off slime, whichever tick it begins in and however the ticks come", offSlime.every((r) => r.landed), offSlime.map((r) => r.landed).join());
     assert("but not when it is stopped in the air", !(await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.jumpTick + 4 && stop(bot))).landed);
+  }
+
+  {
+    /** a bot that comes down running on a single block and loses its path there */
+    const afterLanding = (stop: (bot: ReturnType<typeof botIn>) => void) => {
+      const bot = botIn([[0, -1, 0]], [0.8, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      live.entity.velocity.set(0.28, -0.0784, 0);
+      stop(bot);
+      for (let t = 0; t < 30; t++) {
+        tick();
+        live.emit("physicsTick");
+      }
+      return { y: live.entity.position.y - 64, crouched: live.getControlState("sneak"), listeners: live.listenerCount("physicsTick") };
+    };
+    const slid = afterLanding((bot) => (bot as never as { clearControlStates(): void }).clearControlStates());
+    const held = afterLanding((bot) => dropPath(bot as never, { path: [1] }));
+    assert("a dropped path does not let the bot slide off a single block", slid.y < -1 && held.y === 0 && !held.crouched && held.listeners === 0, JSON.stringify([slid, held]));
+  }
+
+  {
+    const bot = botIn(row(-2, 2), [0.5, 0, 0.5]);
+    const { live, tick } = alive(bot);
+    installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+    for (let i = 0; i < 3; i++) tick();
+    live.setControlState("jump", true);
+    live.clearControlStates();
+    tick();
+    const stopped = live.entity.position.y;
+    live.setControlState("jump", true);
+    live.setControlState("jump", false);
+    tick();
+    assert("a stop also forgets a jump that was only just pressed, a tap still jumps", stopped === 64 && live.entity.position.y > 64.3, `${stopped} ${live.entity.position.y}`);
   }
 
   {

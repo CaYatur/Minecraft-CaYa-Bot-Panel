@@ -142,6 +142,29 @@ export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
   bot.on("physicsTick", onTick);
 }
 
+const braking = new WeakSet<Bot>();
+/**
+ * Let go of the keys and come to a stand. A bot that has just landed on a small block would slide on
+ * over its far edge: crouched it stays on it, like any player.
+ */
+export function brake(bot: Bot): void {
+  bot.clearControlStates();
+  const speed = () => Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
+  if (!bot.entity?.onGround || speed() < 0.05) return;
+  bot.setControlState("sneak", true);
+  if (braking.has(bot)) return;
+  braking.add(bot);
+  let n = 0;
+  const onTick = () => {
+    const steered = parkourLocks.has(bot) || (["forward", "back", "jump"] as const).some((k) => bot.getControlState(k));
+    if (!steered && bot.entity?.onGround && speed() > 0.003 && ++n < 14) return;
+    bot.removeListener("physicsTick", onTick);
+    braking.delete(bot);
+    if (!parkourLocks.has(bot)) bot.setControlState("sneak", false);
+  };
+  bot.on("physicsTick", onTick);
+}
+
 /**
  * Drops the best-guess path of a search that found no way. Its keys stay down otherwise and the bot
  * walks on without a path, over an edge too, until something else takes over. In the air they are
@@ -149,7 +172,7 @@ export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
  */
 export function dropPath(bot: Bot, result: { path?: unknown[] }): void {
   if (result.path) result.path.length = 0;
-  if (bot.entity?.onGround) bot.clearControlStates();
+  if (bot.entity?.onGround) brake(bot);
 }
 
 /** Between take-off and landing, not in water or on a ladder. */
@@ -2665,13 +2688,14 @@ async function runPathOnce(
         if (done) return;
         cleanup();
         stop();
+        brake(bot);
         reject(new Error(r.status === "noPath" ? "noPath" : "path timeout"));
       };
-      if (isAirborne(bot)) {
-        // in the middle of a jump: letting go of the keys now made it fall short
-        dropPath(bot, r);
-        whenGrounded(bot, over);
-      } else over();
+      // pathfinder would go on along its best guess, and jump, while a way with jumps is looked for
+      dropPath(bot, r);
+      // in the middle of a jump: letting go of the keys now made it fall short
+      if (isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     };
     const watch = setInterval(() => {
       if (token.cancelled) {
@@ -2709,6 +2733,13 @@ export function installParkourKick(instance: BotInstance): void {
   const bot = instance.bot;
   if (!bot || parkourKicked.has(bot)) return;
   parkourKicked.add(bot);
+  // The engine remembers a press of jump until the next step, also when the key is up again by then:
+  // a bot that was stopped in the step it pressed jump hopped into the gap with no other key down.
+  const release = bot.clearControlStates.bind(bot);
+  bot.clearControlStates = () => {
+    release();
+    (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
+  };
   let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;
   let still = 0;
   let busy = false;

@@ -23,6 +23,7 @@ import {
   patchMovementsForTurningLadders,
   pruneObservedJumps,
   pushObservedJump,
+  brake,
   dropPath,
   isAirborne,
   runParkourGoto as parkourGoto,
@@ -626,16 +627,19 @@ function pathfinderGoal(
         return;
       }
       if (result.status !== "noPath" && result.status !== "timeout") return;
+      // Something else is tried next, or the path was cut down to nothing. After the search of
+      // everything pathfinder still goes as near as its best guess gets.
+      const ends = lastBudget < SEARCH_BUDGETS.length - 1 || !result.path?.length;
       const over = () =>
         finish(() => {
           stopGoal();
+          if (ends) brake(bot);
           reject(new Error(result.status === "noPath" ? "No safe path to target (noPath)." : "Pathfinding timed out — target may be too far or blocked."));
         });
-      if (isAirborne(bot)) {
-        // in the middle of a jump: letting go of the keys now made it fall short
-        dropPath(bot, result);
-        whenGrounded(bot, over);
-      } else over();
+      if (ends) dropPath(bot, result);
+      // in the middle of a jump: letting go of the keys now made it fall short
+      if (ends && isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     };
 
     const watch = setInterval(() => {
@@ -1101,7 +1105,10 @@ export async function runFollow(
     const from = bot.entity.position.clone();
     trailActive = true; // the follow goal keeps quiet meanwhile, a teleport ends it
     trailAbort = false;
+    // without its keys a jump that is under way falls short
+    if (isAirborne(bot)) await new Promise<void>((done) => whenGrounded(bot, done));
     clearGoal(bot);
+    if (bot.entity) brake(bot);
     const goal = new GoalFollowAtHeight(ent, holdDist);
     guardGoalAgainstLadderEnd(bot, goal);
     let there = false;
