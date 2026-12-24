@@ -477,7 +477,9 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);
       const router = new JumpRouter(bot, { walk, goal, budgetMs, maxGap: cfg.maxGap, maxDrop: walk.maxDropDown, maxFall, avoid, cancelled });
       const t0 = performance.now();
-      const gone = () => hooks.stillWanted?.() === false;
+      // Usually the search is over before that matters. The longer one of a busy computer is not worth
+      // it any more when the target has moved on meanwhile.
+      const gone = () => performance.now() - t0 > 3 * budgetMs && hooks.stillWanted?.() === false;
       const route = await think(router.search(), () => cancelled() || gone());
       log.debug("Jump route", `${route ? route.cells : "none"} (${Math.round(performance.now() - t0)} ms)`);
       if (cancelled()) return false;
