@@ -1133,6 +1133,7 @@ export async function runFollow(
     const goal = new GoalFollowAtHeight(ent, holdDist);
     guardGoalAgainstLadderEnd(bot, goal);
     let there = false;
+    const near = () => (bot.players[playerName]?.entity?.position.distanceTo(aim) ?? 99) < 5;
     try {
       there = await travelByJumps(
         instance,
@@ -1142,13 +1143,14 @@ export async function runFollow(
           instance,
           trailToken,
           (label) => throttledReport(`follow: ${playerName} · ${label}`),
-          () => (bot.players[playerName]?.entity?.position.distanceTo(aim) ?? 99) < 5
+          near
         )
       );
     } finally {
       trailActive = false;
     }
-    routeMiss = there ? null : { bot: from, player: aim, at: Date.now() };
+    // called off because the player went on: that says nothing about the way
+    routeMiss = there || !near() ? null : { bot: from, player: aim, at: Date.now() };
     // walking between the jumps changed the moves: back to the follow ones
     ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
     scaffoldOn = false;

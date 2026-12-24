@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
-import { playPlan } from "../server/src/modules/movement/jumpRunner";
+import { playPlan, think } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -20,6 +20,9 @@ let VERSION = "";
 let library = false;
 /** what the server says a jump is worth, 0 for the usual */
 let strength = 0;
+/** a computer that takes so many ms for each step of the physics, by its own clock */
+let stepMs = 0;
+let clock = 0;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let registry: any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,6 +70,13 @@ function botIn(cells: Cell[], at: [number, number, number]) {
   physics.playerHalfWidth = Math.fround(0.6) / 2;
   const { rules } = compatInfoFor(VERSION);
   if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules);
+  if (stepMs) {
+    const simulate = physics.simulatePlayer;
+    physics.simulatePlayer = (...a: unknown[]) => {
+      clock += stepMs;
+      return simulate.apply(physics, a);
+    };
+  }
   const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
   Object.assign(bot, {
     version: VERSION,
@@ -151,7 +161,7 @@ function climbs(name: string, cells: Cell[], from: [number, number, number], to:
   assert(name, Math.floor(r.x) === to[0] && Math.floor(r.z) === to[2] && r.y > -1 && !r.ground && r.fair && r.off < 1e-9, JSON.stringify(r));
 }
 
-function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3, health = 20, maxDrop = 10) {
+function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3, health = 20, maxDrop = 10, budgetMs = 8000) {
   const bot = botIn(cells, at) as ReturnType<typeof botIn> & { pathfinder: { setMovements(m: unknown): void } };
   pathfinder(bot as never);
   const walk = new Movements(bot as never);
@@ -162,7 +172,7 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   walk.climbables.add(registry.blocksByName.vine.id);
   patchMovementsForTurningLadders(walk);
   bot.pathfinder.setMovements(walk);
-  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs: 8000, maxGap, maxDrop, maxFall: safeFall(health), cancelled: () => false });
+  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs, maxGap, maxDrop, maxFall: safeFall(health), cancelled: () => false });
   const work = router.search();
   for (;;) {
     const r = work.next();
@@ -431,6 +441,38 @@ async function main() {
     const offSlime = await Promise.all([1, 2, 3].flatMap((burst) => [2, 3].map((idle) => take(slime, [0, 0, 0], [4, 0, 0], undefined, burst, idle))));
     assert("off slime, whichever tick it begins in and however the ticks come", offSlime.every((r) => r.landed), offSlime.map((r) => r.landed).join());
     assert("but not when it is stopped in the air", !(await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.jumpTick + 4 && stop(bot))).landed);
+  }
+
+  {
+    const real = performance.now;
+    performance.now = () => clock;
+    stepMs = 1;
+    const slow = route([...run, ...wall(1), ...wall(2), ...far(3)], [-2.5, 0, 0.5], [5, 0, 0], 3, 20, 10, 2000);
+    performance.now = real;
+    stepMs = 0;
+    assert("a slow computer takes longer to find a jump, but finds it", clock > 2000 && slow?.filter((l) => l !== "walk").length === 1, `${slow} after ${clock} ms`);
+  }
+
+  {
+    let round = 0;
+    let open = 4;
+    const count = () => {
+      round++;
+      if (open) setImmediate(count);
+    };
+    setImmediate(count);
+    const slices: number[] = [];
+    const work = function* (): Generator<void, true, void> {
+      for (let i = 0; i < 5; i++) {
+        slices.push(round);
+        for (const t = performance.now(); performance.now() - t < 9; );
+        yield;
+      }
+      return true;
+    };
+    const ends = await Promise.all([1, 2, 3, 4].map(() => think(work(), () => false).finally(() => open--)));
+    const later = slices.slice(4); // each begins at once
+    assert("bots that think at the same time take turns", ends.every(Boolean) && later.length === 16 && new Set(later).size === 16, slices.join());
   }
 
   const step = (0.15 * Math.PI) / 180;

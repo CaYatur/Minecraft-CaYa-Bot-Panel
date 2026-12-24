@@ -114,7 +114,7 @@ export interface RouteOptions {
   /** walking moves between the jumps (no digging, no placing, no jumps of its own) */
   walk: Movements;
   goal: Goal;
-  /** thinking time in all, ms; the waits between the slices do not count, up to three times as long */
+  /** thinking time in all, ms, of a quick computer: a slow or busy one gets longer for the same work. The waits between the slices do not count. */
   budgetMs: number;
   /** most blocks between two platforms at one height (the bot's parkour setting) */
   maxGap: number;
@@ -126,6 +126,12 @@ export interface RouteOptions {
   avoid?: ReadonlySet<string>;
   cancelled: () => boolean;
 }
+
+/** What planning one jump takes a quick computer that does nothing else: so many ms, and one more for so many ticks tried. */
+const PLAN_MS = 25;
+const TICKS_PER_MS = 500;
+/** The longest search, ms, the waits included: the bot stands still meanwhile. */
+const LONGEST = 15_000;
 
 /** Name of a jump between two floors. */
 export function leapKey(from: Floor, to: Floor): string {
@@ -248,6 +254,9 @@ export class JumpRouter extends Floors {
   /** jumps that turned out impossible, as "from>to" cells */
   private readonly struck = new Set<string>();
   private readonly plans = new Map<string, JumpPlan>();
+  /** ms the plans took so far, and what they would have taken a quick computer */
+  private planMs = 0;
+  private fairMs = 0;
 
   constructor(
     bot: Bot,
@@ -410,7 +419,21 @@ export class JumpRouter extends Floors {
   *plan(from: Floor, to: Floor, effort: number): Generator<void, JumpPlan | null, void> {
     const mid = { x: from.cx, y: from.h, z: from.cz };
     const solver = new JumpSolver(this.bot, mid, this.terrain);
-    return yield* solver.solve({ x: from.cx, y: from.h, z: from.cz }, { x: to.cx, y: to.h, z: to.cz }, { effort, yaw: this.bot.entity?.yaw, hanging: Boolean(from.rungs), grab: Boolean(to.rungs) });
+    const work = solver.solve({ x: from.cx, y: from.h, z: from.cz }, { x: to.cx, y: to.h, z: to.cz }, { effort, yaw: this.bot.entity?.yaw, hanging: Boolean(from.rungs), grab: Boolean(to.rungs) });
+    this.fairMs += PLAN_MS;
+    for (;;) {
+      const [t, tried] = [performance.now(), solver.work];
+      const r = work.next();
+      this.planMs += performance.now() - t;
+      this.fairMs += (solver.work - tried) / TICKS_PER_MS;
+      if (r.done) return r.value;
+      yield;
+    }
+  }
+
+  /** How many times longer than a quick computer this one takes right now. */
+  private slowness(): number {
+    return this.fairMs > 0 ? Math.max(1, this.planMs / this.fairMs) : 1;
   }
 
   /** The whole search. Yields between slices; ends with a route whose every jump is known to land, or null. */
@@ -427,8 +450,9 @@ export class JumpRouter extends Floors {
       waited += performance.now() - t;
       return true;
     }.bind(this);
-    // with several bots at work each gets only a part of the time
-    const left = () => Math.min(this.options.budgetMs + waited, this.options.budgetMs * 3) - (performance.now() - began);
+    // Several bots at work share the time, and a busy computer gets less done in it: neither may end
+    // the search before it has tried as much as it would alone.
+    const left = () => Math.min(this.options.budgetMs * this.slowness() + waited, LONGEST) - (performance.now() - began);
     const pf = this.bot.pathfinder as unknown as {
       getPathFromTo(m: Movements, start: Vec3, goal: Goal, o: object): Generator<{ result: { status: string; path: Node[] } }>;
     };
@@ -440,7 +464,7 @@ export class JumpRouter extends Floors {
         let path: Node[] | null = null;
         if (left() <= 0) return null;
         // its own time limit runs on during the waits: only ours counts
-        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: this.options.budgetMs * 4, tickTimeout: 10, searchRadius: 160 })) {
+        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: LONGEST, tickTimeout: 10, searchRadius: 160 })) {
           if (result.status === "success") path = result.path;
           if (result.status !== "partial") break;
           if (left() <= 0 || !(yield* pause())) return null;

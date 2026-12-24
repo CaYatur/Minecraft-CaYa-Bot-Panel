@@ -166,6 +166,22 @@ export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hoo
   return { landed, drift, tick: at };
 }
 
+/** Searches of all bots that wait for their next slice of time. */
+const waiting: Array<() => void> = [];
+
+function serve(): void {
+  waiting.shift()!(); // its slice runs right after this call
+  if (waiting.length) setImmediate(serve);
+}
+
+/** One slice in each round of the event loop: several bots that think at once must not hold up the steps of the game. */
+function nextSlice(): Promise<void> {
+  return new Promise((go) => {
+    waiting.push(go);
+    if (waiting.length === 1) setImmediate(serve);
+  });
+}
+
 /** Run a search to its end, letting other work in between slices. */
 export async function think<T>(work: Generator<void, T | null, void>, cancelled: () => boolean): Promise<T | null> {
   let since = performance.now();
@@ -174,7 +190,7 @@ export async function think<T>(work: Generator<void, T | null, void>, cancelled:
     if (r.done) return r.value;
     if (cancelled()) return null;
     if (performance.now() - since < 8) continue;
-    await new Promise((next) => setImmediate(next));
+    await nextSlice();
     since = performance.now();
   }
 }
@@ -460,9 +476,12 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);
       const router = new JumpRouter(bot, { walk, goal, budgetMs, maxGap: cfg.maxGap, maxDrop: walk.maxDropDown, maxFall, avoid, cancelled });
       const t0 = performance.now();
-      const route = await think(router.search(), cancelled);
+      const gone = () => hooks.stillWanted?.() === false;
+      const route = await think(router.search(), () => cancelled() || gone());
       log.debug("Jump route", `${route ? route.cells : "none"} (${Math.round(performance.now() - t0)} ms)`);
-      if (!route || cancelled()) return false;
+      if (cancelled()) return false;
+      if (gone()) return moved;
+      if (!route) return false;
       const leaps = route.legs.filter((l) => l.kind === "leap").length;
       if (!leaps && !moved) return false; // walking alone does it: not our work
       let done = 0;
