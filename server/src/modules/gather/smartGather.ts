@@ -2,9 +2,11 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
-import type { CountMode } from "./index";
+import type { CountMode, GatherJob } from "./index";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
+import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
+import { canGetDrop, ensureToolFor } from "./mine";
 import { ringSearch } from "./ringSearch";
 
 interface DropEntityLike {
@@ -48,6 +50,12 @@ export const DROP_SOURCE_BLOCKS: Record<string, string[]> = {
   string: ["cobweb"],
   amethyst_shard: ["amethyst_cluster"]
 };
+
+/** Comes out of an ore in the rock: raw iron, coal, diamond, or the ore block itself. */
+export function isFromOre(name: string): boolean {
+  if (name === "gold_nugget") return false; // out of an ingot, unless one is in the nether
+  return /_ore$/.test(name) || Boolean(DROP_SOURCE_BLOCKS[name]?.every((block) => /_ore$/.test(block))) || name === "ancient_debris";
+}
 
 const RAW_GATHERABLE = new Set([
   "dirt",
@@ -420,7 +428,8 @@ export async function runSmartCollectBlock(
   amount: number,
   token: TaskToken,
   report: ProgressFn,
-  countMode: CountMode = "add"
+  countMode: CountMode = "add",
+  job?: GatherJob
 ): Promise<void> {
   const bot = requireBot(instance);
   const requested = name.replace(/^minecraft:/, "");
@@ -428,9 +437,10 @@ export async function runSmartCollectBlock(
     ? bot.inventory.items().reduce((sum, item) => sum + ((item.name.endsWith("_log") || item.name.endsWith("_stem")) ? item.count : 0), 0)
     : countNamed(bot, [requested]);
   const start = have();
-  const target = countMode === "add"
+  const target = job?.target ?? (countMode === "add"
     ? start + Math.max(1, Math.floor(amount))
-    : Math.max(1, Math.floor(amount));
+    : Math.max(1, Math.floor(amount)));
+  if (job) job.target = target;
 
   if (requested.endsWith("_log") || requested.endsWith("_stem") || requested === "log") {
     await instance.gather.runCollectWood(
@@ -438,7 +448,8 @@ export async function runSmartCollectBlock(
       requested === "log" ? undefined : requested,
       token,
       report,
-      "target"
+      "target",
+      job
     );
     return;
   }
@@ -453,9 +464,16 @@ export async function runSmartCollectBlock(
     if (rawWood === "bamboo_block") {
       await runDirectWorldGather(instance, rawWood, rawTarget, token, report);
     } else {
-      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target");
+      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target", job && {});
     }
     await instance.craft.runCraftInline(requested, target, token, report);
+    return;
+  }
+
+  if (isFromOre(requested)) {
+    // veins lie in the rock: the miner digs its way to them and stays away from lava
+    const missing = target - have();
+    if (missing > 0) await instance.gather.runMine(requested, missing, "legit", token, report, "add", job && {});
     return;
   }
 
@@ -468,7 +486,7 @@ export async function runSmartCollectBlock(
     }
   }
 
-  await runDirectWorldGather(instance, requested, target, token, report);
+  await runDirectWorldGather(instance, requested, target, token, report, Boolean(job));
 }
 
 /**
@@ -581,7 +599,8 @@ async function runDirectWorldGather(
   requested: string,
   target: number,
   token: TaskToken,
-  report: ProgressFn
+  report: ProgressFn,
+  ownJob = false
 ): Promise<void> {
   const bot = requireBot(instance);
   const matcher = directBlockMatcher(requested);
@@ -628,6 +647,7 @@ async function runDirectWorldGather(
   };
 
   while (got < target && !token.cancelled) {
+    if (ownJob) await makeRoomFor(instance, (n) => n === requested, token, report);
     let block = walkable(32) ?? (searched ? lastResort() : null);
     if (!block) {
       const again = searched;
@@ -646,6 +666,11 @@ async function runDirectWorldGather(
       }
     }
     if (!block) continue;
+    if (!canGetDrop(bot, block)) {
+      await ensureToolFor(instance, bot, block, token, report);
+      got = countHave(); // stone dug for the tool counts too
+      continue;
+    }
 
     const key = `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`;
     const before = got;

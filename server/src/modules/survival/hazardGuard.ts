@@ -3,6 +3,7 @@ import { goals } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { ensureMovement } from "../movement";
 import { v3 } from "../build/vec3util";
+import { fillBucket, isBurning, pourWaterHere } from "./fluids";
 
 export interface HazardGuardConfig {
   enabled: boolean;
@@ -95,7 +96,7 @@ export class HazardGuardService {
       return;
     }
 
-    const onFire = isOnFire(bot);
+    const onFire = isBurning(bot.entity);
     const inLava = isInLava(bot);
     const feetHazard = isFeetOnHazard(bot);
     const danger = onFire || inLava || feetHazard;
@@ -112,161 +113,93 @@ export class HazardGuardService {
       return;
     }
 
-    // 1) Lav forde — hemen yukarı/yan kaç
-    if (inLava) {
-      this.state.action = "exit lava";
-      try {
-        bot.setControlState("jump", true);
-        bot.setControlState("forward", true);
-        bot.setControlState("sprint", true);
-      } catch {
-        /* */
-      }
-      if (Date.now() - this.lastLog > 3000) {
-        this.lastLog = Date.now();
-        this.log().warn("Lava guard", "in lava — exiting");
-      }
+    if (inLava && Date.now() - this.lastLog > 3000) {
+      this.lastLog = Date.now();
+      this.log().warn("Lava guard", "in lava — exiting");
     }
-
-    // 2) Water bucket ile sön (ateş + kova, lavda da dene)
-    if (cfg.useWaterBucket && (onFire || inLava) && Date.now() - this.lastBucket > 2500) {
-      const used = await this.tryWaterBucket(bot);
-      if (used) {
-        this.lastBucket = Date.now();
-        this.state.action = "extinguish with water bucket";
-        this.log().info("Hazard guard", "water_bucket used");
-      }
-    }
-
-    // 3) Path ile safe / su noktası
-    if (!this.busy && Date.now() - this.lastEscape > 1800) {
-      this.lastEscape = Date.now();
-      void this.escapeToSafety(bot, cfg, onFire, inLava);
-    }
-
-    // exit lavatıysa kontrolleri drop (pathfinder devralır)
-    if (!inLava) {
-      try {
-        // pathfinder forward kullanır; jump drop
-        if (!isInWaterBlock(bot)) bot.setControlState("jump", false);
-      } catch {
-        /* */
-      }
-    }
-  }
-
-  private async tryWaterBucket(bot: Bot): Promise<boolean> {
-    const banned = this.instance.config.inventory.bannedItems;
-    if (banned.includes("water_bucket")) return false;
-    const bucket = bot.inventory.items().find((i) => i.name === "water_bucket");
-    if (!bucket) return false;
-    try {
-      await bot.equip(bucket, "hand");
-      // ayak altına / önüne dök
-      const p = bot.entity.position;
-      await bot.look(bot.entity.yaw, 0.9, false); // slightly down
-      await sleep(40);
-      await bot.activateItem();
-      await sleep(60);
-      try {
-        bot.deactivateItem();
-      } catch {
-        /* */
-      }
-      // suyu geri al (sönme sonrası) — kısa bekle
-      await sleep(400);
-      const empty = bot.inventory.items().find((i) => i.name === "bucket");
-      if (empty) {
-        try {
-          await bot.equip(empty, "hand");
-          const water = bot.blockAt(v3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)));
-          if (water && water.name.includes("water")) {
-            await bot.lookAt(water.position.offset(0.5, 0.5, 0.5), false);
-            await bot.activateItem();
-            await sleep(50);
-            bot.deactivateItem();
-          }
-        } catch {
-          /* */
-        }
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async escapeToSafety(bot: Bot, cfg: HazardGuardConfig, onFire: boolean, inLava: boolean) {
     if (this.busy) return;
     this.busy = true;
     try {
-      let target: { x: number; y: number; z: number } | null = null;
-      if (cfg.seekWater && (onFire || inLava)) {
-        target = findNearbyWaterOrSafe(bot, cfg.escapeRadius, true);
-      }
-      if (!target) {
-        target = findNearbyWaterOrSafe(bot, cfg.escapeRadius, false);
-      }
-      if (!target) {
-        // rastgele geri kaç — hazard'dan uzak vektör
-        const away = fleeVector(bot);
-        target = {
-          x: Math.floor(bot.entity.position.x + away.x * 6),
-          y: Math.floor(bot.entity.position.y),
-          z: Math.floor(bot.entity.position.z + away.z * 6)
-        };
-        this.state.action = "rastgele fleeing";
-      } else {
-        this.state.action = onFire ? "run to water/safe" : "move away from lava";
-      }
-
-      ensureMovement(this.instance, { allowSprintNow: true });
-      bot.pathfinder.setGoal(new goals.GoalNear(target.x + 0.5, target.y, target.z + 0.5, 1));
-
-      const t0 = Date.now();
-      while (Date.now() - t0 < 12_000 && this.bot === bot && this.instance.status === "online") {
-        if (!isOnFire(bot) && !isInLava(bot) && !isFeetOnHazard(bot)) break;
-        if (isInLava(bot)) {
-          bot.setControlState("jump", true);
-          bot.setControlState("forward", true);
-        }
-        await sleep(120);
+      if (inLava || feetHazard) await this.stepOut(bot, inLava);
+      else if (Date.now() - this.lastEscape > 1800) {
+        this.lastEscape = Date.now();
+        await this.putOut(bot, cfg);
       }
     } catch (e) {
       this.log().debug("Hazard flee", e instanceof Error ? e.message : String(e));
     } finally {
-      try {
-        bot.pathfinder.setGoal(null);
-      } catch {
-        /* */
-      }
-      try {
-        bot.setControlState("jump", false);
-        bot.setControlState("forward", false);
-        bot.setControlState("sprint", false);
-      } catch {
-        /* */
-      }
       this.busy = false;
     }
+  }
+
+  /**
+   * Straight off the burning block, steered by hand: the route finder takes a neighbouring block as
+   * good as reached and stayed in the fire. After that a route is a matter of the task again.
+   */
+  private async stepOut(bot: Bot, inLava: boolean) {
+    this.state.action = inLava ? "exit lava" : "leave the fire";
+    const at = (x: number, y: number, z: number) => bot.blockAt(v3(x, y, z), false);
+    const goal = bot.pathfinder?.goal ?? null;
+    let paused = false;
+    try {
+      for (const until = Date.now() + 4_000; Date.now() < until; ) {
+        if (this.bot !== bot || this.instance.status !== "online") return;
+        if (!isInLava(bot) && !isFeetOnHazard(bot)) return;
+        const way = wayOut(at, bot.entity.position, 7);
+        const next = way?.[0];
+        if (!next) return; // walled in: nothing to steer to
+        if (!paused && goal) bot.pathfinder.setGoal(null);
+        paused = true;
+        const p = bot.entity.position;
+        await bot.look(Math.atan2(-(next.x + 0.5 - p.x), -(next.z + 0.5 - p.z)), 0, true);
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", !isInLava(bot));
+        bot.setControlState("jump", isInLava(bot) || next.y > Math.floor(p.y + 0.01));
+        await sleep(50);
+      }
+    } finally {
+      for (const key of ["forward", "sprint", "jump"] as const) bot.setControlState(key, false);
+      if (paused && goal && this.bot === bot && !bot.pathfinder.goal) bot.pathfinder.setGoal(goal, (goal as { dynamic?: boolean }).dynamic);
+    }
+  }
+
+  /** Off the fire but still in flames: water from the bucket, or a run to water that is near enough. */
+  private async putOut(bot: Bot, cfg: HazardGuardConfig) {
+    if (cfg.useWaterBucket && Date.now() - this.lastBucket > 2500 && (await this.tryWaterBucket(bot))) {
+      this.lastBucket = Date.now();
+      this.state.action = "extinguish with water bucket";
+      this.log().info("Hazard guard", "water_bucket used");
+      return;
+    }
+    // the flames last some eight seconds: farther away it is not worth the way
+    const water = cfg.seekWater ? nearestWater(bot, Math.min(cfg.escapeRadius, 12)) : null;
+    if (!water) return;
+    this.state.action = "run to water/safe";
+    ensureMovement(this.instance, { allowSprintNow: true });
+    const mine = new goals.GoalBlock(water.x, water.y, water.z);
+    const before = bot.pathfinder.goal ?? null;
+    bot.pathfinder.setGoal(mine);
+    for (const until = Date.now() + 5_000; Date.now() < until; ) {
+      await sleep(80);
+      if (this.bot !== bot || this.instance.status !== "online") return;
+      if (!isBurning(bot.entity) || isInLava(bot) || isFeetOnHazard(bot) || bot.pathfinder.goal !== mine) break;
+    }
+    if (bot.pathfinder.goal === mine) bot.pathfinder.setGoal(before);
+  }
+
+  private async tryWaterBucket(bot: Bot): Promise<boolean> {
+    if (this.instance.config.inventory.bannedItems.includes("water_bucket")) return false;
+    if (/nether/.test(String(bot.game?.dimension ?? ""))) return false; // it would be gone at once
+    const cell = await pourWaterHere(bot);
+    if (!cell) return false;
+    for (let i = 0; i < 20 && isBurning(bot.entity); i++) await sleep(50);
+    await fillBucket(bot, cell, "water");
+    return true;
   }
 }
 
 function idleState(): HazardGuardState {
   return { active: false, onFire: false, inLava: false, nearHazard: false, action: "" };
-}
-
-function isOnFire(bot: Bot): boolean {
-  try {
-    if ((bot.entity as { onFire?: boolean }).onFire) return true;
-    // prismarine-entity: fireTicks or burning
-    const anyE = bot.entity as unknown as { fireTicks?: number; burning?: boolean };
-    if (anyE.burning) return true;
-    if (typeof anyE.fireTicks === "number" && anyE.fireTicks > 0) return true;
-  } catch {
-    /* */
-  }
-  return false;
 }
 
 function isInLava(bot: Bot): boolean {
@@ -301,17 +234,6 @@ function isFeetOnHazard(bot: Bot): boolean {
   return false;
 }
 
-function isInWaterBlock(bot: Bot): boolean {
-  try {
-    if ((bot.entity as { isInWater?: boolean }).isInWater) return true;
-    const p = bot.entity.position;
-    const b = bot.blockAt(v3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)));
-    return Boolean(b && (b.name === "water" || b.name.includes("water")));
-  } catch {
-    return false;
-  }
-}
-
 function isHazardBlock(name: string): boolean {
   return (
     name === "lava" ||
@@ -324,90 +246,54 @@ function isHazardBlock(name: string): boolean {
   );
 }
 
-function isSafeStand(bot: Bot, x: number, y: number, z: number): boolean {
-  const ground = bot.blockAt(v3(x, y - 1, z));
-  const feet = bot.blockAt(v3(x, y, z));
-  const head = bot.blockAt(v3(x, y + 1, z));
-  if (!ground || ground.boundingBox !== "block") return false;
-  if (isHazardBlock(ground.name)) return false;
-  if (feet && (feet.boundingBox === "block" || isHazardBlock(feet.name))) return false;
-  if (head && head.boundingBox === "block") return false;
-  return true;
-}
+type Cell = { x: number; y: number; z: number };
+type LookAt = (x: number, y: number, z: number) => { name: string; boundingBox: string } | null | undefined;
 
-function isWaterStand(bot: Bot, x: number, y: number, z: number): boolean {
-  const b = bot.blockAt(v3(x, y, z));
-  const above = bot.blockAt(v3(x, y + 1, z));
-  if (!b) return false;
-  if (!(b.name === "water" || b.name.includes("water"))) return false;
-  // yüzey suyu tercih
-  if (above && (above.name === "water" || above.name.includes("water"))) return false;
-  return true;
-}
-
-function findNearbyWaterOrSafe(
-  bot: Bot,
-  radius: number,
-  preferWater: boolean
-): { x: number; y: number; z: number } | null {
-  const p = bot.entity.position;
-  const bx = Math.floor(p.x);
-  const by = Math.floor(p.y);
-  const bz = Math.floor(p.z);
-  let bestWater: { x: number; y: number; z: number; d: number } | null = null;
-  let bestSafe: { x: number; y: number; z: number; d: number } | null = null;
-
-  for (let dx = -radius; dx <= radius; dx++) {
-    for (let dz = -radius; dz <= radius; dz++) {
-      if (dx * dx + dz * dz > radius * radius) continue;
-      for (let dy = -3; dy <= 4; dy++) {
-        const x = bx + dx;
-        const y = by + dy;
-        const z = bz + dz;
-        const d = dx * dx + dy * dy * 2 + dz * dz;
-        if (preferWater && isWaterStand(bot, x, y, z)) {
-          if (!bestWater || d < bestWater.d) bestWater = { x, y, z, d };
-        }
-        if (isSafeStand(bot, x, y, z)) {
-          // hazard kaynağından uzaklaş — mevcut lav bloğuna gitme
-          if (!bestSafe || d < bestSafe.d) bestSafe = { x, y, z, d };
-        }
+/**
+ * The shortest way to ground that does not burn, step by step; also through more fire when there is
+ * no other. Null when the bot is walled in.
+ */
+export function wayOut(at: LookAt, from: Cell, radius: number): Cell[] | null {
+  const solid = (x: number, y: number, z: number) => at(x, y, z)?.boundingBox !== "empty";
+  const burns = (x: number, y: number, z: number) => isHazardBlock(at(x, y, z)?.name ?? "") || (solid(x, y - 1, z) && isHazardBlock(at(x, y - 1, z)?.name ?? ""));
+  const start = { x: Math.floor(from.x), y: Math.floor(from.y + 0.01), z: Math.floor(from.z) };
+  const open = [{ ...start, cost: 0, way: [] as Cell[] }];
+  const seen = new Set<string>();
+  while (open.length) {
+    open.sort((a, b) => a.cost - b.cost);
+    const c = open.shift()!;
+    const key = `${c.x},${c.y},${c.z}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (c.way.length && !burns(c.x, c.y, c.z) && solid(c.x, c.y - 1, c.z)) return c.way;
+    const swims = /lava|water/.test(at(c.x, c.y, c.z)?.name ?? "");
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const [x, z] = [c.x + dx, c.z + dz];
+      if (Math.abs(x - start.x) > radius || Math.abs(z - start.z) > radius) continue;
+      for (const dy of [0, 1, -1, -2, -3]) {
+        const y = c.y + dy;
+        if (solid(x, y, z) || solid(x, y + 1, z)) continue;
+        if (dy > 0 && solid(c.x, c.y + 2, c.z)) continue; // no room to jump
+        if (dy < 0 && solid(x, c.y, z)) continue;
+        // a step needs ground, or a fluid to swim in
+        const wet = /lava|water/.test(at(x, y, z)?.name ?? "");
+        if (!solid(x, y - 1, z) && !wet) continue;
+        open.push({ x, y, z, cost: c.cost + 1 + (burns(x, y, z) ? 3 : 0) + (dy ? 0.5 : 0), way: [...c.way, { x, y, z }] });
+        break;
       }
     }
+    if (swims && !solid(c.x, c.y + 1, c.z)) open.push({ x: c.x, y: c.y + 1, z: c.z, cost: c.cost + 1, way: [...c.way, { x: c.x, y: c.y + 1, z: c.z }] });
   }
-  if (preferWater && bestWater) return { x: bestWater.x, y: bestWater.y, z: bestWater.z };
-  if (bestSafe) return { x: bestSafe.x, y: bestSafe.y, z: bestSafe.z };
-  if (bestWater) return { x: bestWater.x, y: bestWater.y, z: bestWater.z };
   return null;
 }
 
-/** Tehlike bloğundan uzaklaşma yönü */
-function fleeVector(bot: Bot): { x: number; z: number } {
-  const p = bot.entity.position;
-  let hx = 0;
-  let hz = 0;
-  let n = 0;
-  for (let dx = -3; dx <= 3; dx++) {
-    for (let dz = -3; dz <= 3; dz++) {
-      for (let dy = -1; dy <= 2; dy++) {
-        const b = bot.blockAt(v3(Math.floor(p.x) + dx, Math.floor(p.y) + dy, Math.floor(p.z) + dz));
-        if (b && isHazardBlock(b.name)) {
-          hx += dx;
-          hz += dz;
-          n++;
-        }
-      }
-    }
-  }
-  if (n === 0) {
-    // bakış yönünün tersi
-    return { x: Math.sin(bot.entity.yaw), z: -Math.cos(bot.entity.yaw) };
-  }
-  // tehlikeden uzak = -ortalama
-  let x = -hx / n;
-  let z = -hz / n;
-  const len = Math.sqrt(x * x + z * z) || 1;
-  return { x: x / len, z: z / len };
+function nearestWater(bot: Bot, radius: number): Cell | null {
+  return bot.findBlock({
+    matching: (b) => b.name === "water" || b.name === "flowing_water" || b.name === "bubble_column",
+    maxDistance: radius,
+    // one block of it does; deep water is for the water guard
+    useExtraInfo: (b) => Math.abs(b.position.y - bot.entity.position.y) <= 4 && bot.blockAt(b.position.offset(0, 1, 0), false)?.boundingBox === "empty"
+  })?.position ?? null;
 }
 
 function sleep(ms: number) {

@@ -83,6 +83,12 @@ function aStr(args: Record<string, unknown>, key: string, fallback?: string): st
   }
   return s;
 }
+/** Coordinates or a player without a mode mean just that, and not the place the bot stands on. */
+function givenOrigin(args: Record<string, unknown>): string {
+  if ([args.x, args.y, args.z].every((v) => v != null && Number.isFinite(Number(v)))) return "coords";
+  return args.player ? "player" : "here";
+}
+
 function aNum(args: Record<string, unknown>, key: string, fallback: number, min?: number, max?: number): number {
   const v = args[key];
   let n = v == null || v === "" ? fallback : Number(v);
@@ -1147,7 +1153,7 @@ const buildStructure: AgentToolDef = {
     {
       name: S.str("short name for the structure"),
       shapes: shapesSchema,
-      origin_mode: S.str("where to anchor the build (default here = bot position)", ["here", "coords", "player"]),
+      origin_mode: S.str("where to anchor the build (default: coords when x/y/z are given, otherwise here = bot position)", ["here", "coords", "player"]),
       x: S.num("origin x (origin_mode=coords)"),
       y: S.num("origin y (origin_mode=coords)"),
       z: S.num("origin z (origin_mode=coords)"),
@@ -1167,7 +1173,7 @@ const buildStructure: AgentToolDef = {
     const task = ctx.inst.enqueueAction({
       type: "build-schematic",
       schematicId: meta.id,
-      originMode: aStr(args, "origin_mode", "here"),
+      originMode: aStr(args, "origin_mode", givenOrigin(args)),
       x: args.x,
       y: args.y,
       z: args.z,
@@ -1191,7 +1197,7 @@ const buildSchematic: AgentToolDef = {
   inputSchema: S.obj(
     {
       schematic: S.str("schematic name or id (from list_schematics)"),
-      origin_mode: S.str("anchor (default here = bot position)", ["here", "coords", "player"]),
+      origin_mode: S.str("anchor (default: coords when x/y/z are given, otherwise here = bot position)", ["here", "coords", "player"]),
       x: S.num("origin x (coords)"),
       y: S.num("origin y (coords)"),
       z: S.num("origin z (coords)"),
@@ -1221,7 +1227,7 @@ const buildSchematic: AgentToolDef = {
     const task = ctx.inst.enqueueAction({
       type: "build-schematic",
       schematicId: meta.id,
-      originMode: aStr(args, "origin_mode", "here"),
+      originMode: aStr(args, "origin_mode", givenOrigin(args)),
       x: args.x,
       y: args.y,
       z: args.z,

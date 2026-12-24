@@ -1,30 +1,11 @@
 import type { Block } from "prismarine-block";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
+import { bake, fuelsOf, openOven, type Pile } from "../craft/furnace";
 import { borrowFurnace } from "../craft/smartCraft";
 import { runGoto } from "../movement";
-import { bounded, online, sleep, stopIfCancelled } from "../village/common";
+import { online, sleep, stopIfCancelled } from "../village/common";
 import { isRawMeat, RAW_TO_COOKED } from "./foods";
-
-/** How many things one piece of this fuel cooks; 0 = no fuel. */
-export function burns(name: string): number {
-  if (name === "coal" || name === "charcoal") return 8;
-  if (name === "coal_block") return 80;
-  if (name === "dried_kelp_block") return 20;
-  if (name === "blaze_rod") return 12;
-  if (/_(log|wood|planks)$/.test(name)) return 1.5;
-  return name === "stick" ? 0.5 : 0;
-}
-
-interface Oven {
-  inputItem(): { name: string; count: number } | null;
-  fuelItem(): { name: string; count: number } | null;
-  outputItem(): { name: string; count: number } | null;
-  putInput(type: number, metadata: number | null, count: number): Promise<void>;
-  putFuel(type: number, metadata: number | null, count: number): Promise<void>;
-  takeOutput(): Promise<unknown>;
-  close(): void;
-}
 
 /** Cook all raw food the bot carries: in a smoker or furnace nearby, else in its own. */
 export async function runCook(instance: BotInstance, token: TaskToken, report: ProgressFn): Promise<void> {
@@ -38,8 +19,8 @@ export async function runCook(instance: BotInstance, token: TaskToken, report: P
   say("looking for furnace");
   /** The library's inventory stands still while a window is open: note what there is before. */
   const list = () => {
-    const kinds = new Map<number, { type: number; metadata: number | null; count: number }>();
-    for (const i of raw()) kinds.set(i.type, { type: i.type, metadata: i.metadata ?? null, count: (kinds.get(i.type)?.count ?? 0) + i.count });
+    const kinds = new Map<number, Pile>();
+    for (const i of raw()) kinds.set(i.type, { name: i.name, type: i.type, metadata: i.metadata ?? null, count: (kinds.get(i.type)?.count ?? 0) + i.count });
     return [...kinds.values()].flatMap((k) => Array.from({ length: Math.ceil(k.count / 64) }, (_, n) => ({ ...k, count: Math.min(64, k.count - n * 64) })));
   };
   const near = bot
@@ -65,41 +46,19 @@ export async function runCook(instance: BotInstance, token: TaskToken, report: P
       const block = bot.blockAt(at.position);
       if (!block) continue;
       const todo = list();
-      const fuel = bot.inventory
-        .items()
-        .filter((i) => burns(i.name))
-        .sort((a, b) => Number(burns(b.name) === 8) - Number(burns(a.name) === 8) || burns(b.name) - burns(a.name))[0];
-      const oven = (await bounded(bot.openFurnace(block), token, 8_000, "Furnace")) as unknown as Oven;
+      const fuels = fuelsOf(bot);
+      const oven = await openOven(bot, block, token);
       try {
         const inside = oven.inputItem();
         if (inside && !(isRawMeat(inside.name) && RAW_TO_COOKED[inside.name])) {
           why = "The furnace is in use";
           continue;
         }
-        let hasFuel = Boolean(oven.fuelItem());
-        const step = block.name === "smoker" ? 5_000 : 10_000;
-        for (const { type, metadata, count } of todo) {
-          if (!hasFuel) {
-            if (!fuel) throw new Error("No fuel for the furnace");
-            await bounded(oven.putFuel(fuel.type, fuel.metadata ?? null, Math.min(64, fuel.count, Math.ceil(total / burns(fuel.name)))), token, 8_000, "Furnace");
-            hasFuel = true; // enough for all of it
-          }
-          await bounded(oven.putInput(type, metadata, count), token, 8_000, "Furnace");
-          const before = cooked;
-          let changedAt = Date.now();
-          while (cooked - before < count) {
-            stopIfCancelled(token);
-            online(instance);
-            const out = oven.outputItem();
-            if (out?.count) {
-              await bounded(oven.takeOutput(), token, 8_000, "Furnace");
-              cooked += out.count;
-              changedAt = Date.now();
-              say(`cooking ${cooked}/${total}`);
-            } else if (Date.now() - changedAt > step * 2.5) throw new Error(oven.fuelItem() ? "The furnace does not cook" : "The fuel ran out");
-            else if (!oven.inputItem() && Date.now() - changedAt > step) break; // somebody took it
-            await sleep(300);
-          }
+        for (const pile of todo) {
+          await bake(oven, pile, block.name === "smoker" ? 5_000 : 10_000, fuels, token, (n) => {
+            cooked += n;
+            say(`cooking ${cooked}/${total}`);
+          });
         }
       } finally {
         oven.close();

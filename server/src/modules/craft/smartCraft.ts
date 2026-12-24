@@ -6,7 +6,8 @@ import { runGoto } from "../movement";
 import { withdrawBuildMaterials } from "../build/storage";
 import { equipBestToolForBlock } from "../build/tools";
 import { digCancelable, partOfBuild } from "../build/place";
-import { isNaturalGround } from "../gather/smartGather";
+import { directBlockMatcher, isFromOre, isNaturalGround } from "../gather/smartGather";
+import { bake, burns, fuelsOf, openOven } from "./furnace";
 import { portableSpots } from "./portable";
 import type { CraftPlanStep } from "./index";
 
@@ -251,6 +252,10 @@ export function selectRecipe(
   };
 
   let nearby: string | null | undefined;
+  const isNearby = (name: string) => {
+    const source = directBlockMatcher(name);
+    return Boolean(bot.findBlock?.({ matching: (b) => source(b.name), maxDistance: 32 }));
+  };
   const scored = recipes.map((recipe) => {
     let value = 0;
     const ingredients = recipeIngredients(recipe);
@@ -274,6 +279,11 @@ export function selectRecipe(
           else if (!nearby && wood === "oak") value += 1;
         }
         if (/_(log|stem)$/.test(name) && !name.startsWith("stripped_")) value += 0.5;
+        // a stone tool can be made of three kinds of stone: take the one that is here
+        if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(name)) {
+          if (name === "cobblestone") value += 1;
+          if (isNearby(name)) value += 2;
+        }
       }
     }
     value -= ingredients.size;
@@ -373,6 +383,9 @@ export function smartPreviewPlan(instance: BotInstance, item: string, count = 1)
   return plan;
 }
 
+/** What each bot is making right now, also across nested calls. */
+const making = new WeakMap<object, Set<string>>();
+
 export async function runSmartCraftInline(
   instance: BotInstance,
   item: string,
@@ -393,6 +406,11 @@ export async function runSmartCraftInline(
     reserved: new Map()
   };
 
+  // Collecting asks for crafting and crafting for collecting: the same item inside itself would never end.
+  const open = making.get(instance) ?? new Set<string>();
+  making.set(instance, open);
+  if (open.has(name)) throw new Error(`${name}: needs itself to be made`);
+  open.add(name);
   try {
     await ensureItem(ctx, name, target, 0);
     const finalCount = countItem(bot, name);
@@ -401,6 +419,7 @@ export async function runSmartCraftInline(
     }
     report({ done: target, total: target, label: `Craft tamam: ${name} ×${finalCount}` });
   } finally {
+    open.delete(name);
     await cleanupPortableBlock(ctx, "crafting_table", ctx.portableTable);
     await cleanupPortableBlock(ctx, "furnace", ctx.portableFurnace);
   }
@@ -417,6 +436,8 @@ export async function borrowFurnace(instance: BotInstance, token: TaskToken, rep
   const placed = await placePortableBlock(ctx, "furnace");
   return { block: placed.block as Block, takeBack: () => cleanupPortableBlock(ctx, "furnace", placed.position) };
 }
+
+const ORE_BLOCKS = (name: string) => [`${name}_block`, `${name.replace(/_lazuli$/, "")}_block`];
 
 async function ensureItem(
   ctx: SmartCraftContext,
@@ -454,6 +475,13 @@ async function ensureItem(
       return;
     }
 
+    // An ore is dug. The recipe that takes a whole block of it apart helps only with a block at hand.
+    if (isFromOre(itemName) && !ORE_BLOCKS(itemName).some((name) => countItem(bot, name) > 0)) {
+      report({ done: countItem(bot, itemName), total: targetCount, label: `Mining: ${itemName}` });
+      await instance.gather.runCollectBlock(itemName, targetCount, token, report, "target");
+      return;
+    }
+
     const itemId = bot.registry.itemsByName[itemName]?.id;
     const recipe =
       itemId == null
@@ -461,7 +489,7 @@ async function ensureItem(
         : selectRecipe(bot, itemName, itemId, (n) => Math.max(0, countItem(bot, n) - (ctx.reserved.get(n) ?? 0)));
     if (!recipe || itemId == null) {
       report({ done: countItem(bot, itemName), total: targetCount, label: `Collecting: ${itemName}` });
-      await instance.gather.runCollectBlock(itemName, targetCount, token, report);
+      await instance.gather.runCollectBlock(itemName, targetCount, token, report, "target");
       return;
     }
 
@@ -770,78 +798,93 @@ async function smeltToTarget(
   candidates: string[],
   depth: number
 ): Promise<void> {
-  const { bot, token, report } = ctx;
-  let missing = targetCount - countItem(bot, outputName);
+  const { bot } = ctx;
+  const missing = targetCount - countItem(bot, outputName);
   if (missing <= 0) return;
 
-  let inputName = pickSmeltInput(candidates, missing, (n) => countItem(bot, n));
+  const known = candidates.filter((name) => bot.registry.itemsByName[name]); // no raw iron before 1.17
+  const inputName = pickSmeltInput(known.length ? known : candidates, missing, (n) => countItem(bot, n));
   await ensureItem(ctx, inputName, missing, depth + 1);
+  ctx.reserved.set(inputName, (ctx.reserved.get(inputName) ?? 0) + missing);
+  try {
+    await smeltHeld(ctx, outputName, targetCount, candidates, inputName, depth);
+  } finally {
+    ctx.reserved.set(inputName, (ctx.reserved.get(inputName) ?? 0) - missing);
+  }
+}
+
+async function smeltHeld(ctx: SmartCraftContext, outputName: string, targetCount: number, candidates: string[], input: string, depth: number): Promise<void> {
+  const { bot, token, report } = ctx;
+  let inputName = input;
+  let missing = targetCount - countItem(bot, outputName);
   if (countItem(bot, inputName) < missing) {
     inputName = candidates.find((candidate) => countItem(bot, candidate) >= missing) ?? inputName;
   }
 
-  let furnaceBlock = bot.findBlock({ matching: (block) => block.name === "furnace", maxDistance: 20 });
-  if (!furnaceBlock) {
-    await ensureItem(ctx, "furnace", 1, depth + 1);
-    const placed = await placePortableBlock(ctx, "furnace");
-    ctx.portableFurnace = placed.position;
-    furnaceBlock = placed.block as never;
-  } else if (bot.entity.position.distanceTo(furnaceBlock.position) > 4.5) {
-    await runGoto(ctx.instance, furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 3, token, () => {});
-    furnaceBlock = bot.blockAt(furnaceBlock.position) ?? furnaceBlock;
-  }
+  await ensureFuel(ctx, inputName, missing, depth);
 
-  let fuel = bot.inventory.items().find((item) => item.name === "coal" || item.name === "charcoal");
-  if (!fuel) {
-    fuel = bot.inventory.items().find((item) => item.name.endsWith("_planks") || item.name.endsWith("_log"));
-  }
-  if (!fuel) {
-    await ensureItem(ctx, "oak_planks", countItem(bot, "oak_planks") + Math.ceil(missing / 1.5), depth + 1);
-    fuel = bot.inventory.items().find((item) => item.name === "oak_planks");
-  }
-  if (!fuel) throw new Error(`${outputName}: no furnace fuel`);
-
-  const input = bot.inventory.items().find((item) => item.name === inputName);
-  if (!input) throw new Error(`${outputName}: no furnace input (${inputName})`);
-
-  const openFurnace = (bot as unknown as { openFurnace(block: unknown): Promise<unknown> }).openFurnace;
-  if (typeof openFurnace !== "function") throw new Error("Mineflayer openFurnace not supported");
-  const furnace = (await openFurnace.call(bot, furnaceBlock)) as {
-    putInput(type: number, metadata: number | null, count: number): Promise<void>;
-    putFuel(type: number, metadata: number | null, count: number): Promise<void>;
-    outputItem(): { count: number } | null;
-    takeOutput(): Promise<unknown>;
-    close(): void;
-  };
-
-  try {
-    await furnace.putInput(input.type, input.metadata ?? null, Math.min(missing, input.count));
-    const fuelNeeded = fuel.name === "coal" || fuel.name === "charcoal" ? Math.ceil(missing / 8) : Math.ceil(missing / 1.5);
-    await furnace.putFuel(fuel.type, fuel.metadata ?? null, Math.min(fuel.count, Math.max(1, fuelNeeded)));
-
-    const deadline = Date.now() + Math.min(300_000, missing * 11_000 + 15_000);
-    let last = countItem(bot, outputName);
-    while (!token.cancelled && Date.now() < deadline && countItem(bot, outputName) < targetCount) {
-      const out = furnace.outputItem();
-      if (out?.count) {
-        await furnace.takeOutput();
-        await sleep(80);
+  const near = bot
+    .findBlocks({ matching: (block) => block.name === "furnace", maxDistance: 20, count: 4 })
+    .map((p) => bot.blockAt(p))
+    .filter((b): b is Block => b !== null);
+  let why = "";
+  for (let i = 0; i <= near.length && missing > 0; i++) {
+    let block = near[i];
+    try {
+      if (!block) {
+        // none here, or all of them in use
+        await ensureItem(ctx, "furnace", 1, depth + 1);
+        const placed = await placePortableBlock(ctx, "furnace");
+        ctx.portableFurnace = placed.position;
+        block = placed.block as Block;
+      } else if (bot.entity.position.distanceTo(block.position) > 4.5) {
+        await runGoto(ctx.instance, block.position.x, block.position.y, block.position.z, 3, token, () => {});
       }
-      const current = countItem(bot, outputName);
-      if (current !== last) {
-        last = current;
-        report({ done: current, total: targetCount, label: `Eritiliyor: ${outputName} ${current}/${targetCount}` });
+      const item = bot.inventory.items().find((entry) => entry.name === inputName);
+      if (!item) throw new Error(`${outputName}: no furnace input (${inputName})`);
+      const fuels = fuelsOf(bot, (name) => (name === inputName ? 0 : countItem(bot, name) - (ctx.reserved.get(name) ?? 0)));
+      const oven = await openOven(bot, bot.blockAt(block.position) ?? block, token);
+      try {
+        const [inside, out] = [oven.inputItem(), oven.outputItem()];
+        if ((inside && inside.name !== inputName) || (out && out.name !== outputName)) {
+          why = "the furnace is in use";
+          continue;
+        }
+        while (missing > 0) {
+          const count = Math.min(64, missing);
+          const done = await bake(oven, { name: inputName, type: item.type, metadata: item.metadata ?? null, count }, 10_000, fuels, token, (n) => {
+            missing -= n;
+            report({ done: targetCount - missing, total: targetCount, label: `Eritiliyor: ${outputName} ${targetCount - missing}/${targetCount}` });
+          });
+          if (!done) break;
+        }
+      } finally {
+        oven.close();
+        await sleep(300); // the inventory comes up to date
       }
-      await sleep(350);
+    } catch (error) {
+      if (token.cancelled || !near[i]) throw error;
+      why = error instanceof Error ? error.message : String(error); // the next furnace
     }
-  } finally {
-    furnace.close();
+    missing = targetCount - countItem(bot, outputName);
   }
 
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
   if (countItem(bot, outputName) < targetCount) {
-    throw new Error(`${outputName}: furnace target not completed`);
+    throw new Error(`${outputName}: furnace target not completed${why ? ` (${why})` : ""}`);
   }
+}
+
+/** Fuel for that many pieces, and not the wood the parent recipes need. Planks of the trees here when there is too little. */
+async function ensureFuel(ctx: SmartCraftContext, inputName: string, pieces: number, depth: number): Promise<void> {
+  const { bot } = ctx;
+  const heat = () =>
+    fuelsOf(bot, (name) => (name === inputName ? 0 : countItem(bot, name) - (ctx.reserved.get(name) ?? 0))).reduce((n, f) => n + f.count * burns(f.name), 0);
+  const short = pieces - heat();
+  if (short <= 0) return;
+  const planks = [`${nearbyWoodFamily(bot) ?? "oak"}_planks`, "oak_planks", "planks"].find((name) => bot.registry.itemsByName[name]);
+  if (!planks) return;
+  await ensureItem(ctx, planks, countItem(bot, planks) + Math.ceil(short / 1.5), depth + 1);
 }
 
 async function cleanupPortableBlock(

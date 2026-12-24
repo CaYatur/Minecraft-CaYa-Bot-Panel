@@ -71,6 +71,7 @@ import { AUTH_ERRORS, classifyAuthError, classifyKick } from "../modules/auth/me
 import { chatComponentToText, friendlyError } from "../utils/chatText";
 import { createLogger, type BotLogger } from "../utils/logger";
 import { ChatRateLimiter } from "./ChatRateLimiter";
+import { ResumeJobs } from "./resumeJobs";
 import { PRIORITY, TaskQueue } from "./TaskQueue";
 
 const RECONNECT_DELAYS_MS = [5_000, 10_000, 30_000, 60_000];
@@ -87,6 +88,7 @@ export class BotInstance extends EventEmitter {
   runtime: BotRuntimeState = defaultRuntime();
   readonly chatHistory: ChatEntry[] = [];
   readonly tasks = new TaskQueue();
+  private readonly resumeJobs = new ResumeJobs();
 
   bot: Bot | null = null;
   readonly combat: CombatService;
@@ -174,6 +176,7 @@ export class BotInstance extends EventEmitter {
       this.invalidateControl(String(reason ?? "task abort"));
     });
     this.tasks.on("queueCleared", (reason) => {
+      if (reason !== "connection lost") this.resumeJobs.drop(); // stopped by hand
       this.invalidateControl(String(reason ?? "queue cleared"));
     });
     this.limiter = new ChatRateLimiter(
@@ -322,6 +325,7 @@ export class BotInstance extends EventEmitter {
 
   stop() {
     this.wantsRunning = false;
+    this.resumeJobs.drop();
     this.connectSeq++;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -1371,9 +1375,12 @@ export class BotInstance extends EventEmitter {
       const closed = chatComponentToText(reason) || (typeof reason === "string" ? reason : "") || this.runtime.kickReason || "closed";
       this.log.info(`Connection closed (${closed})`);
       if (this.tasks.currentSummary) {
-        this.log.warn("Active tasks cancelled due to lost connection (task persistence: Phase 10)");
+        this.log.warn("Active tasks stopped by the lost connection");
       }
+      const unfinished = this.wantsRunning ? this.tasks.unfinishedJobs() : [];
       this.tasks.cancelAll("connection lost");
+      const kept = this.wantsRunning ? this.resumeJobs.save(unfinished, { ...this.runtime.position, dimension: this.runtime.dimension }) : 0;
+      if (kept) this.log.info(`${kept} job(s) will go on once the bot is back in its place`);
       const kind = classifyDisconnect(closed).kind;
       markSessionEnd(this.config.id, { kind, text: redactGameCommand(closed) });
       this.spawnedAt = null;
@@ -1758,6 +1765,24 @@ export class BotInstance extends EventEmitter {
     this.runtime.dimension = String(dim).replace(/^minecraft:/, "");
   }
 
+  /** Jobs the lost connection cut short, once the bot stands where it was. */
+  private goOnWithJobs() {
+    const jobs = this.resumeJobs.poll({ ...this.runtime.position, dimension: this.runtime.dimension });
+    if (!jobs) return;
+    if (jobs === "gone") {
+      this.log.warn("Interrupted job dropped", "the bot came back somewhere else");
+      return;
+    }
+    for (const { def, makeRunner } of jobs) {
+      try {
+        this.tasks.enqueue(def, makeRunner);
+        this.log.info(`Going on after the reconnect: ${def.label}`);
+      } catch (e) {
+        this.log.warn("Interrupted job dropped", e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
   private startPositionLoop() {
     if (this.posTimer) clearInterval(this.posTimer);
     this.posTimer = setInterval(() => {
@@ -1765,6 +1790,8 @@ export class BotInstance extends EventEmitter {
       if (!bot?.entity?.position) return;
       const p = bot.entity.position;
       this.runtime.position = { x: round2(p.x), y: round2(p.y), z: round2(p.z) };
+
+      if (this.resumeJobs.waiting && this.status === "online") this.goOnWithJobs();
 
       // ping'i ~2 sn'de bir güncelle (ayrı timer açmamak for aynı döngüde)
       if (++this.pingCounter % 8 === 0) {
