@@ -1008,7 +1008,7 @@ export const tr: MessageTree = {
       building: "İnşa ediliyor",
       verifying: "Kontrol & onarım",
       cleanup: "Scaffold temizlik",
-      paused: "Duraklatıldı (bağlantı)",
+      paused: "Duraklatıldı",
       done: "Tamam",
       failed: "Hata",
       cancelled: "İptal"

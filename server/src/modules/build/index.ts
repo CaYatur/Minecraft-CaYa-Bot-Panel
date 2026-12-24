@@ -156,9 +156,12 @@ export class BuildService {
 
   /** The team this bot is building with right now. */
   private team: BuildTeam | null = null;
+  /** the user paused the tasks of this bot */
+  private paused = false;
 
   constructor(private readonly instance: BotInstance) {
     services.set(instance.config.id, this);
+    instance.tasks.on("held", (held: boolean) => this.onHeld(held));
   }
 
   // ---------------------------------------------------------------- runtime & UI
@@ -343,6 +346,24 @@ export class BuildService {
     for (const t of this.instance.tasks.queueSummaries) {
       if (buildTypes.has(t.type)) this.instance.tasks.cancel(t.id, reason);
     }
+  }
+
+  /** Pause and Resume in the Tasks tab. */
+  private onHeld(held: boolean) {
+    const mine = [this.instance.tasks.currentSummary, ...this.instance.tasks.queueSummaries].some((t) => t?.type === "build");
+    if (!mine || held === this.paused) return;
+    if (held) this.showPaused();
+    else {
+      this.paused = false;
+      this.setPhase("preparing", "goes on when it is its turn");
+    }
+  }
+
+  /** The user paused the bot's tasks: the build keeps its place and goes on after Resume. */
+  private showPaused() {
+    this.paused = true;
+    Object.assign(this.runtime, { stuck: null, activity: null, activityMaterial: null });
+    this.setPhase("paused", "paused — goes on after Resume");
   }
 
   private pushBlockEvent(ev: BuildPlacedBlock) {
@@ -598,6 +619,7 @@ export class BuildService {
     this.tripCancelGate(reason);
     this.cancelBuildTasks(reason);
     this.session = null;
+    this.paused = false;
     this.runtime.resumePending = false;
     if (this.resumeTimer) {
       clearTimeout(this.resumeTimer);
@@ -646,6 +668,7 @@ export class BuildService {
     this.tripCancelGate(reason);
     this.cancelBuildTasks(reason);
     this.session = null;
+    this.paused = false;
     this.runtime.resumePending = false;
     if (this.resumeTimer) {
       clearTimeout(this.resumeTimer);
@@ -666,11 +689,11 @@ export class BuildService {
       clearTimeout(this.resumeTimer);
       this.resumeTimer = null;
     }
-    if (!this.session?.resumeOnReconnect) return;
-    if (!ACTIVE_PHASES.has(this.runtime.phase)) return;
+    if (!this.session?.resumeOnReconnect || this.runtime.resumePending) return;
+    if (!ACTIVE_PHASES.has(this.runtime.phase) && !this.paused) return;
     this.leaveTeam(); // the others take its part; it finds back through the team id
     this.runtime.resumePending = true;
-    this.setPhase("paused", "connection lost — will resume after respawn");
+    this.setPhase("paused", this.paused ? "connection lost — still paused after it" : "connection lost — will resume after respawn");
     this.log().warn("Build paused", "disconnected mid-build; auto-resume is armed");
   }
 
@@ -691,6 +714,7 @@ export class BuildService {
         return;
       }
       this.log().info("Resuming build after reconnect", session.schematicId.slice(0, 8));
+      const paused = this.paused;
       try {
         this.enqueueBuild(
           {
@@ -700,6 +724,7 @@ export class BuildService {
           },
           session
         );
+        if (paused) this.instance.tasks.pause("paused before the connection was lost");
       } catch (e) {
         this.log().error("Build resume failed", e instanceof Error ? e.message : String(e));
       }
@@ -740,7 +765,7 @@ export class BuildService {
     };
     this.emit();
 
-    return this.instance.tasks.enqueue(
+    const task = this.instance.tasks.enqueue(
       {
         type: "build",
         label: `build: ${sid.slice(0, 8)}…`,
@@ -750,6 +775,8 @@ export class BuildService {
       },
       () => (token, report) => this.runBuild({ ...opts, schematicId: sid }, token, report)
     );
+    if (this.instance.tasks.isHeld) this.showPaused(); // other jobs of this bot were paused before
+    return task;
   }
 
   /** One build for several bots: the place is settled once, then each gets the same order. */
@@ -776,7 +803,8 @@ export class BuildService {
     this.log().info("Building together", crew.map((s) => s.instance.config.username).join(", "));
     crew.forEach((s, i) => {
       const now = s.instance.tasks.currentSummary;
-      if (now && now.id !== tasks[i]!.id && now.type !== "build") this.log().warn(`${s.instance.config.username} joins later`, `busy with: ${now.label}`);
+      const busy = s.instance.tasks.isHeld ? "its tasks are paused" : now && now.id !== tasks[i]!.id && now.type !== "build" ? `busy with: ${now.label}` : null;
+      if (busy) this.log().warn(`${s.instance.config.username} joins later`, busy);
     });
     return tasks[0]!;
   }
@@ -917,6 +945,7 @@ export class BuildService {
     // Linked token: TaskQueue cancel OR panel stop/hardReset (cancelGate) both abort.
     const token = this.linkToken(rawToken);
     this.runnerActive = true;
+    this.paused = false;
     const team = this.team;
     team?.setActive(this.instance.config.id, true);
     let backSoon = false;
@@ -1201,16 +1230,16 @@ export class BuildService {
       }
       // preempted by a higher-priority task (eat/defense) or paused: the queue
       // reruns this build — keep scaffolds & session so it continues in place
-      const reasonStr = String(token.reason ?? rawToken.reason ?? "");
-      const preempted =
-        (token.cancelled || rawToken.cancelled) &&
-        /higher-priority|paused/i.test(reasonStr) &&
-        !/reset|stopped|panel|all cancelled|all work|starting new/i.test(reasonStr);
-      if (preempted) {
-        backSoon = /higher-priority/i.test(reasonStr);
-        this.runtime.label = "paused — a higher-priority task is running";
-        this.emit(true);
-        this.log().info("Build preempted", reasonStr);
+      const reasonStr = String(rawToken.reason ?? "");
+      const byUser = /^paused/i.test(reasonStr);
+      if (rawToken.cancelled && !this.cancelGate.cancelled && (byUser || /^higher-priority task/i.test(reasonStr))) {
+        backSoon = !byUser;
+        if (byUser) this.showPaused();
+        else {
+          this.runtime.label = "paused — a higher-priority task is running";
+          this.emit(true);
+        }
+        this.log().info(byUser ? "Build paused" : "Build preempted", reasonStr);
         throw e;
       }
 

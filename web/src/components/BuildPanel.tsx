@@ -483,6 +483,16 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.start")}
         </button>
+        {build.phase === "paused" && !build.resumePending && (
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => void api.post(`/api/bots/${botId}/tasks/resume`).catch(() => {})}
+            className="rounded-lg bg-emerald-900/50 px-4 py-1.5 text-sm font-medium text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-40"
+          >
+            {t("tasks.resumeButton")}
+          </button>
+        )}
         <button
           type="button"
           disabled={!online || busy || !schematicId || missingCount === 0}

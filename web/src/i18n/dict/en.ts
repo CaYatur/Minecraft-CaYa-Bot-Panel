@@ -1008,7 +1008,7 @@ export const en: MessageTree = {
       building: "Building",
       verifying: "Verify & repair",
       cleanup: "Scaffold cleanup",
-      paused: "Paused (connection)",
+      paused: "Paused",
       done: "Done",
       failed: "Error",
       cancelled: "Cancelled"

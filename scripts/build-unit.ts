@@ -41,6 +41,7 @@ import {
   yawOfCardinal,
   type Offset
 } from "../server/src/modules/build/attach";
+import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
@@ -352,6 +353,32 @@ async function wholeBuilds() {
   ]);
 }
 
+/** Pause holds the user's jobs back, not the bot's defence. */
+async function pausedQueue() {
+  const q = new TaskQueue();
+  const ran: string[] = [];
+  const job = (label: string, priority: number, ms = 0, requeueOnPreempt = true) =>
+    q.enqueue({ type: "job", label, priority, params: {}, requeueOnPreempt }, () => async (token) => {
+      ran.push(label);
+      for (const end = Date.now() + ms; Date.now() < end && !token.cancelled; ) await new Promise((r) => setTimeout(r, 5));
+    });
+  const rest = () => new Promise((r) => setTimeout(r, 60));
+  const mining = job("mine", PRIORITY.USER, 10_000);
+  await rest();
+  q.pause();
+  await rest();
+  job("fight", PRIORITY.DEFENSE, 0, false);
+  job("eat", PRIORITY.SURVIVAL, 0, false);
+  job("dig", PRIORITY.USER);
+  await rest();
+  assert("a paused bot fights and eats, nothing else goes on", ran.join() === "mine,fight,eat" && q.isHeld && q.queueSummaries.length === 2, `${ran} ${q.isHeld}`);
+  for (const t of q.queueSummaries) q.cancel(t.id);
+  assert("with the last paused job gone the pause is over", !q.isHeld && !q.cancel(mining.id));
+  job("dig", PRIORITY.USER);
+  await rest();
+  assert("the next job starts", ran.at(-1) === "dig", ran.join());
+}
+
 /** A fight, a lost connection or a second start in the middle of a build. */
 async function interrupted() {
   const cells = (name: string, at: Array<[number, number, number]>): PlannedBlock[] => at.map(([dx, dy, dz]) => ({ dx, dy, dz, name }));
@@ -392,6 +419,54 @@ async function interrupted() {
       await w.finish();
       const r = w.service.getRuntime();
       assert("a turned block gives its own material, two more candles are asked for", r.phase === "failed" && r.label === "Missing materials: candle×2", say(w));
+    })(),
+    // Pause in the Tasks tab: a zombie does not start the build again, only Resume does, and in the same place
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: box.length } });
+      w.order(box, { origin: { mode: "here" } });
+      await placed(w, 8);
+      const at = JSON.stringify(w.service.getRuntime().origin);
+      w.instance.tasks.pause("paused from panel");
+      await new Promise((r) => setTimeout(r, 400));
+      const n = w.stats.placed;
+      const { phase, label } = w.service.getRuntime();
+      let fought = false;
+      w.instance.tasks.enqueue({ type: "defend", label: "self-defense: zombie", priority: 80, params: {}, requeueOnPreempt: false }, () => async () => void (fought = true));
+      await new Promise((r) => setTimeout(r, 600));
+      assert("a paused build stays paused, also after a fight", fought && phase === "paused" && /Resume/.test(label) && w.service.getRuntime().phase === "paused" && w.stats.placed === n, `${phase} ${n} ${w.stats.placed} ${say(w)}`);
+      w.bot.entity.position = new Vec3(-4.5, 64, 3.5);
+      w.instance.tasks.resume();
+      await w.finish();
+      assert("after Resume it goes on in the same place", w.service.getRuntime().phase === "done" && JSON.stringify(w.service.getRuntime().origin) === at && counted(w) === `${box.length},0,0`, `${at} ${say(w)}`);
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: box.length } });
+      w.order(box);
+      await placed(w, 5);
+      w.instance.tasks.pause("paused from panel");
+      await new Promise((r) => setTimeout(r, 300));
+      w.service.stopBuild("panel");
+      w.order(box);
+      await w.finish();
+      assert("Stop and Start work after a pause", w.service.getRuntime().phase === "done" && !w.instance.tasks.isHeld, say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { oak_planks: box.length } });
+      w.order(box);
+      await placed(w, 5);
+      w.instance.tasks.pause("paused from panel");
+      await new Promise((r) => setTimeout(r, 300));
+      w.instance.tasks.cancelAll("connection lost");
+      Object.assign(w.instance, { status: "offline", bot: null });
+      w.service.onDisconnect();
+      w.service.onDisconnect();
+      Object.assign(w.instance, { status: "online", bot: w.bot });
+      w.service.onSpawn();
+      await new Promise((r) => setTimeout(r, 3_000));
+      const { phase, placed: n } = w.service.getRuntime();
+      w.instance.tasks.resume();
+      await w.finish();
+      assert("a lost connection does not start a paused build either", phase === "paused" && n < box.length && w.service.getRuntime().phase === "done" && !w.wrong(box).length, `${phase} ${n} ${say(w)}`);
     })(),
     (async () => {
       const w = fakeWorld({ items: { iron_hoe: 1 } });
@@ -616,6 +691,7 @@ async function main() {
   chests();
   await placing();
   await wholeBuilds();
+  await pausedQueue();
   await interrupted();
 
   console.log(failures ? `\nFAILED ${failures}` : "\nbuild rules passed");
