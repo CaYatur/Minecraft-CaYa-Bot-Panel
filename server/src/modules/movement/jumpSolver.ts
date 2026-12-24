@@ -44,7 +44,8 @@ export interface JumpPlan {
   margin: number;
 }
 
-const HALF = 0.3;
+/** The game's body width is 0.6 as a float, a hair more than 0.6 (protocolCompat.ts sets the physics to it). */
+const HALF = Math.fround(0.6) / 2;
 const BODY = 1.8;
 const GRAVITY = 0.08;
 const DRAG = Math.fround(1 - 0.02);
@@ -597,6 +598,8 @@ export class JumpSolver {
   private readonly st: EngineState;
   private readonly physics: { simulatePlayer(s: unknown, w: unknown): unknown };
   private readonly softGround: boolean;
+  /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+, see protocolCompat.ts) */
+  private readonly jointStop: boolean;
   private readonly strideCache = new Map<string, Stride[]>();
   private readonly gravity: number;
   private readonly jumpSpeed: number;
@@ -612,6 +615,7 @@ export class JumpSolver {
     this.st = newState(bot);
     this.physics = (bot as unknown as { physics: { simulatePlayer(s: unknown, w: unknown): unknown } }).physics;
     this.softGround = !engineSlowsOnSoulSand(bot.version ?? "1.21");
+    this.jointStop = (this.physics as { negligeableVelocity?: number }).negligeableVelocity === 0;
     this.gravity = GRAVITY;
     this.jumpSpeed = JUMP_SPEED + 0.1 * (this.st.jumpBoost || 0);
   }
@@ -623,6 +627,11 @@ export class JumpSolver {
     this.physics.simulatePlayer(s, this.terrain);
     if (this.softGround) slowOnSoftGround(this.terrain.getBlock, { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: s.control.sneak }, vy);
     this.work += 10;
+  }
+
+  /** Is this so slow that the next tick starts from standing still? */
+  private halts(vx: number, vz: number): boolean {
+    return this.jointStop ? vx * vx + vz * vz < TINY * TINY : Math.abs(vx) < TINY && Math.abs(vz) < TINY;
   }
 
   private rest(p: Point, hanging = false): void {
@@ -755,7 +764,7 @@ export class JumpSolver {
       this.keys(t === 0 && first ? first : idle);
       this.tick();
       if (s.pos.y < from.pos.y - 0.7) return null;
-      if (Math.abs(s.vel.x) < TINY && Math.abs(s.vel.z) < TINY) break;
+      if (this.halts(s.vel.x, s.vel.z)) break;
     }
     if (!s.onGround && !this.bouncing()) return null;
     return { x: s.pos.x, y: s.pos.y, z: s.pos.z };
@@ -827,9 +836,13 @@ export class JumpSolver {
     let vx = N[i + 3]!;
     let vy = N[i + 4]!;
     let vz = N[i + 5]!;
-    if (Math.abs(vx) < TINY) vx = 0;
     if (Math.abs(vy) < TINY) vy = 0;
-    if (Math.abs(vz) < TINY) vz = 0;
+    if (this.jointStop) {
+      if (vx * vx + vz * vz < TINY * TINY) vx = vz = 0;
+    } else {
+      if (Math.abs(vx) < TINY) vx = 0;
+      if (Math.abs(vz) < TINY) vz = 0;
+    }
     if (jump) vy = this.jumpSpeed;
     vx += ax;
     vz += az;
@@ -1599,7 +1612,7 @@ export class JumpSolver {
       this.tick();
       path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
       if (!catches(rungs, s.pos.x, s.pos.y, s.pos.z)) return null;
-      quiet = steer || Math.abs(s.vel.x) > TINY || Math.abs(s.vel.z) > TINY ? 0 : quiet + 1;
+      quiet = steer || !this.halts(s.vel.x, s.vel.z) ? 0 : quiet + 1;
       if (quiet >= 2) return { inputs, path };
     }
     return null;
@@ -1633,7 +1646,7 @@ export class JumpSolver {
         this.tick();
         path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
         if (s.pos.y < h - 0.6) break;
-        if (Math.abs(s.vel.x) < TINY && Math.abs(s.vel.z) < TINY && s.onGround && t > 1) {
+        if (this.halts(s.vel.x, s.vel.z) && s.onGround && t > 1) {
           ok = Math.abs(s.pos.y - h) < 0.6 && this.terrain.carries(s.pos.x, s.pos.y, s.pos.z, 0.004);
           break;
         }

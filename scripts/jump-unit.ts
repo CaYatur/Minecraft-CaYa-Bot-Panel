@@ -9,12 +9,14 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
 import { JumpSolver, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
+import { patchTinySpeeds } from "../server/src/core/protocolCompat";
 
 const require = createRequire(import.meta.url);
 const fromMineflayer = createRequire(require.resolve("mineflayer"));
-const VERSION = "1.21.4";
-const registry = require("prismarine-registry")(VERSION);
-const Block = require("prismarine-block")(registry);
+/** 1.21.5 changed how tiny speeds are dropped: the planner has to follow the physics of either side. */
+let VERSION = "1.21.4";
+let registry = require("prismarine-registry")(VERSION);
+let Block = require("prismarine-block")(registry);
 const { Physics, PlayerState } = fromMineflayer("prismarine-physics");
 
 let failures = 0;
@@ -54,6 +56,9 @@ class Blocks {
 
 function botIn(cells: Cell[], at: [number, number, number]) {
   const world = new Blocks(cells);
+  const physics = Physics(registry, { getBlock: (p: Vec3) => world.at(p) });
+  physics.playerHalfWidth = Math.fround(0.6) / 2;
+  if (VERSION !== "1.21.4") patchTinySpeeds(physics);
   const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
   Object.assign(bot, {
     version: VERSION,
@@ -67,7 +72,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
     inventory: { slots: [], items: () => [] },
     world: { getBlock: (p: Vec3) => world.at(p) },
     blockAt: (p: Vec3) => world.at(p),
-    physics: Physics(registry, { getBlock: (p: Vec3) => world.at(p) }),
+    physics,
     clearControlStates() {}, setControlState() {}
   });
   return bot;
@@ -92,12 +97,12 @@ function solve(cells: Cell[], from: [number, number, number], to: [number, numbe
 }
 
 /** Play the keys through the engine from scratch, with nothing of the planner in between. */
-function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan) {
+function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false) {
   const keys = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
   const s = new PlayerState(bot, keys);
   s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
-  s.vel = new Vec3(0, -0.0784, 0);
-  s.onGround = true;
+  s.vel = new Vec3(0, -0.08 * Math.fround(0.98), 0);
+  s.onGround = !hanging;
   let bumps = 0;
   let fair = true;
   let off = 0;
@@ -118,7 +123,7 @@ function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan) {
 function lands(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], over: { x: [number, number]; y: number; z?: [number, number] }, options?: SolveOptions) {
   const { bot, plan } = solve(cells, from, to, options);
   if (!plan) return assert(name, false, "no plan");
-  const r = replay(bot, plan);
+  const r = replay(bot, plan, options?.hanging);
   const z = over.z ?? [0, 1];
   const there = r.ground && r.x > over.x[0] - 0.3 && r.x < over.x[1] + 0.3 && r.z > z[0] - 0.3 && r.z < z[1] + 0.3 && Math.abs(r.y - over.y) < 0.01;
   assert(name, there && r.fair && r.bumps === 0 && r.off < 1e-9, JSON.stringify(r));
@@ -128,6 +133,14 @@ const refuses = (name: string, cells: Cell[], from: [number, number, number], to
   assert(name, plan === null, plan ? `start ${JSON.stringify(plan.start)} end ${JSON.stringify(plan.end)}` : "");
 };
 
+/** A plan that ends hanging on the ladder it was meant for, and stays there. */
+function climbs(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], options: SolveOptions) {
+  const { bot, plan } = solve(cells, from, to, options);
+  if (!plan) return assert(name, false, "no plan");
+  const r = replay(bot, plan, options.hanging);
+  assert(name, Math.floor(r.x) === to[0] && Math.floor(r.z) === to[2] && r.y > -1 && !r.ground && r.fair && r.off < 1e-9, JSON.stringify(r));
+}
+
 function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3) {
   const bot = botIn(cells, at) as ReturnType<typeof botIn> & { pathfinder: { setMovements(m: unknown): void } };
   pathfinder(bot as never);
@@ -136,6 +149,7 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   walk.allow1by1towers = false;
   walk.scafoldingBlocks = [];
   walk.allowParkour = false;
+  walk.climbables.add(registry.blocksByName.vine.id);
   patchMovementsForTurningLadders(walk);
   bot.pathfinder.setMovements(walk);
   const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs: 8000, maxGap, maxDrop: 8, cancelled: () => false });
@@ -146,7 +160,8 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   }
 }
 
-function main() {
+function plans() {
+  console.log(`— jumps on ${VERSION} —`);
   // the planner's own quick step against the engine, over random spots between random blocks
   {
     let seed = 7;
@@ -221,6 +236,14 @@ function main() {
   lands("from slime", [...row(-4, 0, -1, 0, "slime_block"), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
   lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
 
+  // ladders and vines
+  const ladder = (x: number, z: number, y0: number, y1: number, facing: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, facing === "vine" ? "vine[east=true]" : `ladder[facing=${facing}]`]);
+  climbs("onto a ladder over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "west")], [0, 0, 0], [3, 1, 0], { grab: true });
+  climbs("onto vines over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "vine")], [0, 0, 0], [3, 1, 0], { grab: true });
+  climbs("from one ladder to the next on the same wall", [...wall(1, 9, 0, 2), ...ladder(0, 0, -1, 4, "west"), ...ladder(0, 2, 0, 8, "west")], [0, 4, 0], [0, 3, 2], { hanging: true, grab: true });
+  climbs("from a ladder to the one facing it", [...wall(1, 9), ...wall(-3, 9), ...ladder(0, 0, -1, 4, "west"), ...ladder(-2, 0, 0, 8, "east")], [0, 4, 0], [-2, 3, 0], { hanging: true, grab: true });
+  lands("off a ladder onto a block beside it", [...wall(1, 9), ...ladder(0, 0, -1, 6, "west"), [-2, 3, 0], [-3, 3, 0]], [0, 5, 0], [-2, 4, 0], { x: [-3, -1], y: 4 }, { hanging: true });
+
   // what no player can jump is not offered
   refuses("no gap of 5 on the level", [...row(-9, 0), ...far(6)], [0, 0, 0], [6, 0, 0]);
   refuses("no gap of 4 and up 1", [...row(-9, 0), ...far(5, 0)], [0, 0, 0], [5, 1, 0]);
@@ -229,13 +252,26 @@ function main() {
   refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
   refuses("a ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...row(-9, 10, 2)], [0, 0, 0], [4, 0, 0]);
 
+}
+
+function main() {
+  plans();
+  VERSION = "1.21.11";
+  registry = require("prismarine-registry")(VERSION);
+  Block = require("prismarine-block")(registry);
+  plans();
+
   // whole ways
+  const run = row(-4, 0);
+  const far = (x: number, y = -1) => row(x, x + 5, y);
   {
     // two of the walls may be passed in one jump, the last block has no run-up for that
     const chain = route([...run, ...wall(1), [2, -1, 0], ...wall(3), [4, -1, 0], ...wall(5), ...far(6)], [-2.5, 0, 0.5], [8, 0, 0])?.filter((l) => l !== "walk");
     assert("a route round three walls in a row", chain !== undefined && chain.length >= 2 && chain.at(-1)!.endsWith(">6,0"), String(chain));
     const pads = route([...run, [3, -1, 1], [6, 0, 0], ...far(9)], [-2.5, 0, 0.5], [11, 0, 0]);
     assert("a route over single blocks", pads?.filter((l) => l !== "walk").length === 3, String(pads));
+    const climb = route([...run, ...wall(4, 4), ...Array.from({ length: 5 }, (_, i): Cell => [3, i, 0, "vine[east=true]"]), ...row(5, 8, 4)], [-2.5, 0, 0.5], [6, 5, 0]);
+    assert("a route up vines behind a gap", climb?.filter((l) => l !== "walk").length === 1 && climb.at(-1) === "walk", String(climb));
     assert("walking alone needs no jump", route(row(-4, 8), [-2.5, 0, 0.5], [6, 0, 0])?.every((l) => l === "walk") === true);
     assert("a goal nothing leads to has no route", route([...run, ...far(12)], [-2.5, 0, 0.5], [14, 0, 0]) === null);
     assert("the longest gap is the bot's own setting", route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 3) === null && route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 4) !== null);

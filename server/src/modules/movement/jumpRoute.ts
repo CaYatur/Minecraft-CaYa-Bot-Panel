@@ -301,8 +301,8 @@ export class JumpRouter extends Floors {
     let ways: Float32Array | null = null;
     const deepest = Math.min(DEEPEST, this.options.maxDrop);
     const highest = from.h + (hanging ? FROM_LADDER[0]![0] : jumpHeight());
-    // the centre may be this far out over an edge; on a ladder it is the cell that counts
-    const over = (f: Floor) => (f.rungs ? 0.2 : 0.29);
+    // the centre may be this far out over an edge; on a ladder it is the border of the cell that counts
+    const over = (f: Floor) => (f.rungs ? 0.3 : 0.29);
     const icy = !hanging && this.terrain.icy(from.cx, from.h, from.cz);
     // the setting ends at 4, which is all a run on stone can do; ice reaches one more
     const gap = this.options.maxGap + (icy && this.options.maxGap >= 4 ? 1 : 0);
