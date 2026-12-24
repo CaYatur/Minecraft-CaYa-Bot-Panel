@@ -67,7 +67,9 @@ const enum Kind {
   Slime = 64,
   Ice = 128,
   Hurt = 256,
-  Unknown = 512
+  Unknown = 512,
+  /** what the engine lets a body hang in */
+  Rung = 1024
 }
 /** Cells the fast step does not know about: hand that tick to the real engine. */
 const SPECIAL = Kind.Climb | Kind.Water | Kind.Lava | Kind.Web | Kind.Honey | Kind.Unknown;
@@ -96,6 +98,7 @@ function kindOf(b: Block | null): number {
   const n = b.name;
   let k = 0;
   if (n === "ladder" || n === "scaffolding" || n === "vine" || n.endsWith("_vines") || n.endsWith("_vines_plant")) k |= Kind.Climb;
+  if (n === "ladder" || n === "vine") k |= Kind.Rung;
   if (n === "water" || n === "bubble_column" || n === "kelp" || n === "kelp_plant" || n === "seagrass" || n === "tall_seagrass" || b.isWaterlogged) k |= Kind.Water;
   if (n === "lava") k |= Kind.Lava;
   if (n === "cobweb") k |= Kind.Web;
@@ -215,6 +218,28 @@ export class Terrain {
     return false;
   }
 
+  /** Is this a cell to hang in: a ladder or vines? */
+  hangs(x: number, y: number, z: number): boolean {
+    return (this.cell(Math.floor(x), Math.floor(y), Math.floor(z)).kind & Kind.Rung) !== 0;
+  }
+
+  /** Is the ground under feet at this height ice? */
+  icy(x: number, y: number, z: number): boolean {
+    return (this.cell(Math.floor(x), Math.floor(y - 0.001), Math.floor(z)).kind & Kind.Ice) !== 0;
+  }
+
+  /** The ladder or the vines around a cell, all the way up and down (at most 24 each way). */
+  rungs(cell: Point): Rungs | null {
+    const cx = Math.floor(cell.x);
+    const cz = Math.floor(cell.z);
+    let low = Math.floor(cell.y);
+    if (!this.hangs(cx, low, cz)) return null;
+    let high = low;
+    while (low > cell.y - 24 && this.hangs(cx, low - 1, cz)) low--;
+    while (high < cell.y + 24 && this.hangs(cx, high + 1, cz)) high++;
+    return { cx, cz, low, high };
+  }
+
   /** Surfaces one can walk between without a jump, starting at a cell (feet position). */
   platform(cell: Point, radius: number, limit = 60): Surface[] {
     const cx0 = Math.floor(cell.x);
@@ -252,6 +277,14 @@ export interface Surface {
   h: number;
   cx: number;
   cz: number;
+}
+
+/** A ladder or vines, one block wide: the lowest and the highest cell to hang in. */
+export interface Rungs {
+  cx: number;
+  cz: number;
+  low: number;
+  high: number;
 }
 
 interface EngineState {
@@ -502,6 +535,19 @@ interface RunUp {
   /** spot the run is aimed at, still carried by the ground */
   lip: { x: number; z: number };
   score: number;
+  /** it starts hanging on a ladder: climb away from it instead of running */
+  hanging?: boolean;
+}
+
+/** What a jump is aimed at. */
+interface Aim {
+  land: Surface[];
+  /** height the feet have to reach the landing at; the lowest one still good for a ladder */
+  h: number;
+  box: Box;
+  way: WayField;
+  /** a ladder or vines to catch instead of ground to stand on */
+  rungs: Rungs | null;
 }
 
 /** A straight approach on level ground: sprint, then maybe jump on the spot again and again to carry more speed. */
@@ -536,6 +582,10 @@ export interface SolveOptions {
   near?: Point;
   /** heading the bot has now (its mouse steps are counted from there) */
   yaw?: number;
+  /** the bot hangs on a ladder or vines in the `from` cell */
+  hanging?: boolean;
+  /** catch the ladder or vines in the `to` cell */
+  grab?: boolean;
 }
 
 /**
@@ -575,11 +625,11 @@ export class JumpSolver {
     this.work += 10;
   }
 
-  private rest(p: Point): void {
+  private rest(p: Point, hanging = false): void {
     const s = this.st;
     s.pos.set(p.x, p.y, p.z);
     s.vel.set(0, -GRAVITY * DRAG, 0);
-    s.onGround = true;
+    s.onGround = !hanging;
     s.isInWeb = false;
     s.jumpTicks = 0;
     s.jumpQueued = false;
@@ -657,7 +707,7 @@ export class JumpSolver {
   // ---------------------------------------------------------------- used while a plan is played
 
   /** What the last plan was made for, so it can be fitted to the real start spot. */
-  private target: { land: Surface[]; h: number; strict: boolean; way: WayField; box: Box; run: RunUp } | null = null;
+  private target: { aim: Aim; strict: boolean; run: RunUp } | null = null;
 
   /**
    * The plan from where the bot really stands, a few hundredths off: the same run-up, and
@@ -666,11 +716,11 @@ export class JumpSolver {
   refit(plan: JumpPlan, at: Point, yaw: number): JumpPlan | null {
     const t = this.target;
     if (!t) return null;
-    const same = this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t.land, t.h, t.strict);
+    const same = this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t);
     if (same && same.margin > plan.margin - 0.01) return same;
     let best = same;
     for (const effort of [1.5, 4]) {
-      const again = this.tryRun({ ...t.run, start: { ...at } }, yaw, t.way, t.land, t.box, t.h, t.strict, effort);
+      const again = this.tryRun({ ...t.run, start: { ...at } }, yaw, t.aim, t.strict, effort);
       if (again && (!best || again.margin > best.margin)) best = again;
       if (best) return best;
     }
@@ -682,8 +732,11 @@ export class JumpSolver {
     let held = 0;
     for (const [dx, dz] of [[0.004, 0], [-0.004, 0], [0, 0.004], [0, -0.004]] as const) {
       const at = { x: plan.start.x + dx, y: plan.start.y, z: plan.start.z + dz };
-      if (!this.terrain.carries(at.x, at.y, at.z, 0.004)) continue;
-      if (this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t.land, t.h, t.strict) || this.tryRun({ ...t.run, start: at }, yaw, t.way, t.land, t.box, t.h, t.strict, effort)) held++;
+      if (t.run.hanging ? !this.terrain.hangs(at.x, at.y, at.z) || !this.terrain.bodyFree(at.x, at.y, at.z) : !this.terrain.carries(at.x, at.y, at.z, 0.004)) {
+        if (t.run.hanging) held++; // pressed against the ladder there is no such spot
+        continue;
+      }
+      if (this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t) || this.tryRun({ ...t.run, start: at }, yaw, t.aim, t.strict, effort)) held++;
     }
     return held;
   }
@@ -884,22 +937,28 @@ export class JumpSolver {
   /** Plan a jump; the generator returns the plan or null and yields in between. */
   *solve(from: Point, to: Point, options: SolveOptions = {}): Generator<void, JumpPlan | null, void> {
     const effort = options.effort ?? 1;
-    const land = this.landing(to);
+    const rungs = options.grab ? this.terrain.rungs(to) : null;
+    if (options.grab && !rungs) return null;
+    const land = rungs ? [catchArea(rungs)] : this.landing(to);
     if (!land.length) return null;
-    const near = this.terrain.platform(from, 2).filter((s) => !(this.floorKind(s) & (Kind.Honey | Kind.Climb)));
-    if (!near.length) return null;
-    const h = land[0]!.h;
-    const hTake = Math.max(...near.map((s) => s.h));
-    const x0 = Math.min(...near.map((s) => s.x0), ...land.map((s) => s.x0)) - 2.5;
-    const x1 = Math.max(...near.map((s) => s.x1), ...land.map((s) => s.x1)) + 2.5;
-    const z0 = Math.min(...near.map((s) => s.z0), ...land.map((s) => s.z0)) - 2.5;
-    const z1 = Math.max(...near.map((s) => s.z1), ...land.map((s) => s.z1)) + 2.5;
-    const peak = hTake + jumpHeight(this.jumpSpeed, this.gravity);
+    const hang = options.hanging ? (options.from ?? this.hangingAt(from)) : null;
+    if (options.hanging && !hang) return null;
+    const near = hang ? [] : this.terrain.platform(from, 2).filter((s) => !(this.floorKind(s) & (Kind.Honey | Kind.Climb)));
+    if (!near.length && !hang) return null;
+    const hTake = hang ? hang.y + CLIMB_OUT : Math.max(...near.map((s) => s.h));
+    // a ladder is caught at any height, though not so far down that the fall hurts
+    const h = rungs ? Math.max(rungs.low + 0.15, hTake - 9) : land[0]!.h;
+    const edges = hang ? [{ x0: hang.x - 1, x1: hang.x + 1, z0: hang.z - 1, z1: hang.z + 1 }] : near;
+    const x0 = Math.min(...edges.map((s) => s.x0), ...land.map((s) => s.x0)) - 2.5;
+    const x1 = Math.max(...edges.map((s) => s.x1), ...land.map((s) => s.x1)) + 2.5;
+    const z0 = Math.min(...edges.map((s) => s.z0), ...land.map((s) => s.z0)) - 2.5;
+    const z1 = Math.max(...edges.map((s) => s.z1), ...land.map((s) => s.z1)) + 2.5;
+    const peak = hTake + (hang ? 0.2 : jumpHeight(this.jumpSpeed, this.gravity));
     if (h > peak - 1e-6) return null;
     const way = new WayField(this.terrain, x0, z0, x1, z1, Math.min(h, hTake), peak, land);
     yield;
-    const box = landBounds(land);
-    const runs = this.runs(options.near ?? { x: from.x + 0.5, y: from.y, z: from.z + 0.5 }, near, way, h, options.runUp ?? 9, effort, options.from);
+    const aim: Aim = { land, h, box: landBounds(land), way, rungs };
+    const runs = hang ? this.climbs(hang, aim) : this.runs(options.near ?? { x: from.x + 0.5, y: from.y, z: from.z + 0.5 }, near, way, h, options.runUp ?? 9, effort, options.from);
     yield;
     let best: JumpPlan | null = null;
     let tried = 0;
@@ -909,15 +968,15 @@ export class JumpSolver {
     for (const strict of [true, false]) {
       for (const run of runs) {
         if (tried++ >= tries) break;
-        const plan = this.tryRun(run, yaw0, way, land, box, h, strict, effort);
+        const plan = this.tryRun(run, yaw0, aim, strict, effort);
         if (plan) {
           solved++;
           // the bot stands a few millimetres off in the end: a plan that only works from one exact spot is a last resort
-          const held = this.holdsAround(plan, yaw0, { land, h, strict, way, box, run }, effort);
+          const held = this.holdsAround(plan, yaw0, { aim, strict, run }, effort);
           if (held < 4) plan.margin = Math.min(plan.margin, 0.004 + held * 0.002);
           if (!best || plan.margin > best.margin + 0.02) {
             best = plan;
-            this.target = { land, h, strict, way, box, run };
+            this.target = { aim, strict, run };
           }
           if (best.margin > 0.12 || solved >= 6) return best;
         }
@@ -927,6 +986,27 @@ export class JumpSolver {
       tried = 0;
     }
     return best;
+  }
+
+  /** Where a bot that climbed into this cell hangs: pressed against the ladder, or in the middle of the vines. */
+  private hangingAt(cell: Point): Point | null {
+    const cx = Math.floor(cell.x) + 0.5;
+    const cz = Math.floor(cell.z) + 0.5;
+    const y = Math.floor(cell.y) + 0.2;
+    if (!this.terrain.hangs(cx, y, cz)) return null;
+    const free = [[0, 0], [0.0125, 0], [-0.0125, 0], [0, 0.0125], [0, -0.0125]].map(([x, z]) => ({ x: cx + x!, y, z: cz + z! })).filter((p) => this.terrain.bodyFree(p.x, p.y, p.z));
+    return free[0] ?? null;
+  }
+
+  /** Ways off a ladder: climb a little and push away from it, straight along the way or up to a right angle off. */
+  private climbs(from: Point, aim: Aim): RunUp[] {
+    const head = aim.way.heading(from.x, from.z, 0.9) ?? { x: aim.land[0]!.cx + 0.5 - from.x, z: aim.land[0]!.cz + 0.5 - from.z };
+    const base = Math.atan2(head.x, head.z);
+    const still: Stride = { ticks: 0, hops: 0, dist: 0, last: 0, speed: 0 };
+    return [0, 15, -15, 30, -30, 45, -45, 65, -65, 90, -90].map((off) => {
+      const a = base + (off * Math.PI) / 180;
+      return { start: { ...from }, yaw: Math.atan2(-Math.sin(a), -Math.cos(a)), stride: still, lip: { x: from.x, z: from.z }, score: Math.abs(off) * 0.01, hanging: true };
+    });
   }
 
   /** The tops around the landing cell at its own height. */
@@ -1121,11 +1201,11 @@ export class JumpSolver {
   }
 
   /** Run, fly and stop for one run-up. Returns a plan the real engine has confirmed. */
-  private tryRun(run: RunUp, yaw0: number, way: WayField, land: Surface[], box: Box, h: number, strict: boolean, effort: number): JumpPlan | null {
+  private tryRun(run: RunUp, yaw0: number, aim: Aim, strict: boolean, effort: number): JumpPlan | null {
     const s = this.st;
     const inputs: JumpInput[] = [];
     const yaw = snapYaw(yaw0, run.yaw);
-    this.rest(run.start);
+    this.rest(run.start, run.hanging);
     const press = (jump: boolean): boolean => {
       const k: JumpInput = { yaw, forward: true, back: false, sprint: true, jump, sneak: false };
       inputs.push(k);
@@ -1133,16 +1213,24 @@ export class JumpSolver {
       this.tick();
       return !s.isCollidedHorizontally && s.pos.y > run.start.y - 0.61;
     };
+    if (run.hanging) {
+      for (let t = 0; this.terrain.hangs(s.pos.x, s.pos.y, s.pos.z); t++) if (t > 24 || !press(true) || s.onGround) return null;
+      return this.bestOf(this.flight(aim, strict, effort, true), run, yaw0, inputs, yaw, aim, strict);
+    }
     for (let i = 0; i < run.stride.ticks; i++) if (!press(false) || (!s.onGround && !this.bouncing())) return null;
     for (let k = 0; k < run.stride.hops; k++) {
       if (!s.onGround || !press(true)) return null;
       for (let t = 0; !s.onGround; t++) if (t > 30 || !press(false)) return null;
     }
     if (!s.onGround || this.onIceEdge()) return null;
-    const landings = this.flight(way, land, box, h, strict, effort);
+    return this.bestOf(this.flight(aim, strict, effort), run, yaw0, inputs, yaw, aim, strict);
+  }
+
+  /** The first good one of these flights that the engine confirms. */
+  private bestOf(landings: number[], run: RunUp, yaw0: number, inputs: JumpInput[], yaw: number, aim: Aim, strict: boolean): JumpPlan | null {
     let best: JumpPlan | null = null;
     for (const node of landings.slice(0, 6)) {
-      const plan = this.confirm(run.start, yaw0, [...inputs, ...this.inputsTo(node, yaw)], land, h, strict);
+      const plan = this.confirm(run.start, yaw0, [...inputs, ...this.inputsTo(node, yaw)], { aim, strict, run });
       if (plan && (!best || plan.margin > best.margin)) best = plan;
       if (best && best.margin > 0.12) break;
     }
@@ -1204,7 +1292,8 @@ export class JumpSolver {
   }
 
   /** Best ways through the air from the shared state (on the ground at the lip). */
-  private flight(way: WayField, land: Surface[], box: Box, h: number, strict: boolean, effort: number): number[] {
+  private flight(aim: Aim, strict: boolean, effort: number, airborne = false): number[] {
+    const { way, box, h } = aim;
     const s = this.st;
     this.count = 0;
     const root = this.node();
@@ -1213,9 +1302,9 @@ export class JumpSolver {
     N[root + 1] = s.pos.y;
     N[root + 2] = s.pos.z;
     N[root + 3] = s.vel.x;
-    N[root + 4] = -GRAVITY * DRAG;
+    N[root + 4] = airborne ? s.vel.y : -GRAVITY * DRAG;
     N[root + 5] = s.vel.z;
-    N[root + 6] = 0;
+    N[root + 6] = airborne ? s.yaw : 0;
     N[root + 7] = 0;
     N[root + 8] = -1;
     const width = Math.round(14 * effort);
@@ -1233,11 +1322,12 @@ export class JumpSolver {
         if (o >= 0) level.push(o);
       }
     };
-    leave(root, [0, 8, -8, 16, -16, 26, -26, 38, -38, 55, -55, 75, -75]);
+    if (airborne) level.push(root);
+    else leave(root, [0, 8, -8, 16, -16, 26, -26, 38, -38, 55, -55, 75, -75]);
     // One more step first: the feet still count as on the ground for one tick past the edge.
     // On ice that step would grip like stone here, on slime they are off the ground every other tick.
     const under = this.terrain.cell(Math.floor(s.pos.x), Math.floor(s.pos.y - 0.2), Math.floor(s.pos.z)).kind;
-    if (!(under & Kind.Slime)) {
+    if (!airborne && !(under & Kind.Slime)) {
       const b = heading(root);
       const steps: number[] = [];
       for (const off of [0, 12, -12, 30, -30, 55, -55, 90, -90]) {
@@ -1275,13 +1365,13 @@ export class JumpSolver {
             const a = b + (off * Math.PI) / 180;
             if (tried.some((q) => Math.abs(wrap(q - a)) < 0.12)) continue;
             tried.push(a);
-            this.expand(i, next, landed, Math.sin(a), Math.cos(a), push, walk, strict, land, box, h);
+            this.expand(i, next, landed, Math.sin(a), Math.cos(a), push, walk, strict, aim);
           }
         // hands off the keys, and pulling back
-        this.expand(i, next, landed, 0, 0, 0, walk, strict, land, box, h);
+        this.expand(i, next, landed, 0, 0, 0, walk, strict, aim);
         N = this.nodes;
         const y = N[i + 6]!;
-        this.expand(i, next, landed, Math.sin(y), Math.cos(y), -WALK_AIR, walk, strict, land, box, h);
+        this.expand(i, next, landed, Math.sin(y), Math.cos(y), -WALK_AIR, walk, strict, aim);
       }
       level = this.select(next, width, way, box, h);
     }
@@ -1290,7 +1380,8 @@ export class JumpSolver {
   }
 
   /** push < 0 pulls back along the current heading (ux,uz is then sin/cos of the yaw) */
-  private expand(i: number, next: number[], landed: Array<{ n: number; score: number }>, ux: number, uz: number, push: number, walk: number, strict: boolean, land: Surface[], box: Box, h: number): void {
+  private expand(i: number, next: number[], landed: Array<{ n: number; score: number }>, ux: number, uz: number, push: number, walk: number, strict: boolean, aim: Aim): void {
+    const { land, box, h } = aim;
     const o = this.node();
     let N = this.nodes;
     const ax = push < 0 ? ux * WALK_AIR : ux * push;
@@ -1306,6 +1397,14 @@ export class JumpSolver {
     N[o + 6] = yaw;
     N[o + 7] = (walk | (r === 2 ? FLAG_WALK : 0)) + (push === 0 ? FLAG_IDLE : push < 0 ? FLAG_BACK : 0);
     N[o + 8] = i;
+    if (aim.rungs) {
+      if (catches(aim.rungs, N[o]!, N[o + 1]!, N[o + 2]!)) {
+        // the higher the better, that much less to climb
+        landed.push({ n: o, score: Math.max(0, aim.rungs.high - N[o + 1]!) * 0.1 + this.effortOf(o) });
+        return;
+      }
+      if (r === 1) return;
+    }
     if (r === 1 || (r === 2 && N[o + 4]! > -0.0785 && N[o + 4]! < -0.0783 && this.terrain.carries(N[o]!, N[o + 1]!, N[o + 2]!))) {
       if (Math.abs(N[o + 1]! - h) > 0.01) return; // stands somewhere else
       const on = onSurface(land, N[o]!, N[o + 2]!, 0.02);
@@ -1396,11 +1495,14 @@ export class JumpSolver {
   }
 
   /** Replay the whole thing in the engine, stop on the landing, and measure how tight it was. */
-  private confirm(start: Point, yaw0: number, inputs: JumpInput[], land: Surface[], h: number, strict: boolean): JumpPlan | null {
+  private confirm(start: Point, yaw0: number, inputs: JumpInput[], target: { aim: Aim; strict: boolean; run: RunUp }): JumpPlan | null {
+    const { land, h, rungs } = target.aim;
+    const { strict } = target;
+    const hanging = target.run.hanging ?? false;
     const s = this.st;
     let jumpTick = inputs.length - 1;
     while (jumpTick > 0 && !inputs[jumpTick]!.jump) jumpTick--;
-    this.rest(start);
+    this.rest(start, hanging);
     const path: Point[] = [];
     let margin = 0.3;
     let yaw = yaw0;
@@ -1415,7 +1517,9 @@ export class JumpSolver {
       const py = s.pos.y;
       const pz = s.pos.z;
       // the last tick that still touches ground decides: how close to the edge was it?
-      if (t === jumpTick && jumpTick > 0 && !this.terrain.carries(px, py, pz)) {
+      if (hanging) {
+        // no edge to miss: it climbs until it is clear of the ladder
+      } else if (t === jumpTick && jumpTick > 0 && !this.terrain.carries(px, py, pz)) {
         const b = jumpTick > 1 ? path[jumpTick - 2]! : start;
         margin = Math.min(margin, edgeRoom(this.terrain, b.x, b.y, b.z));
       } else if (t === jumpTick) margin = Math.min(margin, edgeRoom(this.terrain, px, py, pz));
@@ -1424,6 +1528,11 @@ export class JumpSolver {
       all.push(key);
       path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
       if (t < jumpTick) continue;
+      if (rungs && t > jumpTick && catches(rungs, s.pos.x, s.pos.y, s.pos.z)) {
+        landTick = t;
+        margin = Math.min(margin, 0.3, s.pos.y - rungs.low);
+        break;
+      }
       if (s.isCollidedHorizontally && strict) return null;
       if (strict && !s.onGround) {
         const room = this.sideRoom(px, py, pz, s.pos.x, s.pos.y, s.pos.z);
@@ -1434,6 +1543,14 @@ export class JumpSolver {
         landTick = t;
         break;
       }
+    }
+    if (rungs) {
+      if (landTick < 0 || margin < 0.004) return null;
+      const hold = this.hold(rungs, yaw);
+      if (!hold) return null;
+      all.push(...hold.inputs);
+      path.push(...hold.path);
+      return { start: { ...start }, inputs: all, path, jumpTick, landTick, end: path[path.length - 1]!, margin };
     }
     if (landTick < 0 || Math.abs(s.pos.y - h) > 0.01) return null;
     if (!onSurface(land, s.pos.x, s.pos.z, 0.005)) return null;
@@ -1458,6 +1575,34 @@ export class JumpSolver {
       else if (!this.terrain.bodyFree(x, by, z, 0.06)) room = Math.min(room, 0.04);
     }
     return room;
+  }
+
+  /**
+   * Caught a ladder or vines: steer to the middle of the cell, climbing meanwhile so no
+   * height is lost, then crouch, which holds the body still.
+   */
+  private hold(rungs: Rungs, yaw0: number): { inputs: JumpInput[]; path: Point[] } | null {
+    const s = this.st;
+    const inputs: JumpInput[] = [];
+    const path: Point[] = [];
+    let yaw = yaw0;
+    let quiet = 0;
+    for (let t = 0; t < 40; t++) {
+      // where it would drift to without a key
+      const dx = rungs.cx + 0.5 - (s.pos.x + s.vel.x / (1 - AIR));
+      const dz = rungs.cz + 0.5 - (s.pos.z + s.vel.z / (1 - AIR));
+      const steer = Math.hypot(dx, dz) > 0.12 && t < 25;
+      if (steer) yaw = snapYaw(yaw, Math.atan2(-dx, -dz));
+      const k: JumpInput = { yaw, forward: steer, back: false, sprint: false, jump: steer && s.pos.y < rungs.high + 0.4, sneak: !steer };
+      inputs.push(k);
+      this.keys(k);
+      this.tick();
+      path.push({ x: s.pos.x, y: s.pos.y, z: s.pos.z });
+      if (!catches(rungs, s.pos.x, s.pos.y, s.pos.z)) return null;
+      quiet = steer || Math.abs(s.vel.x) > TINY || Math.abs(s.vel.z) > TINY ? 0 : quiet + 1;
+      if (quiet >= 2) return { inputs, path };
+    }
+    return null;
   }
 
   /** Come to a stop on the landing: crouch, and push against the slide when that alone is not enough. */
@@ -1501,6 +1646,19 @@ export class JumpSolver {
     }
     return best;
   }
+}
+
+/** Rise while climbing out of a ladder's cell. */
+const CLIMB_OUT = 0.65;
+
+/** Is the body on this ladder with its feet here? */
+function catches(r: Rungs, x: number, y: number, z: number): boolean {
+  return Math.floor(x) === r.cx && Math.floor(z) === r.cz && y >= r.low && y < r.high + 1;
+}
+
+/** The middle of a ladder's cell, as a spot to come down on. */
+function catchArea(r: Rungs): Surface {
+  return { x0: r.cx + 0.31, x1: r.cx + 0.69, z0: r.cz + 0.31, z1: r.cz + 0.69, h: r.low, cx: r.cx, cz: r.cz };
 }
 
 interface Box {
