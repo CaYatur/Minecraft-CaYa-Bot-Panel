@@ -5,6 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import type { CombatConfig, CombatRuntime, CompanionState, DeathRecord } from "../../types";
 import { goals } from "mineflayer-pathfinder";
+import { runSmartCollectDrops } from "../gather/smartGather";
 import { ensureMovement, runFollow, runGoto, stopMovement, tryPassNearbyDoor } from "../movement";
 import { stepLookAtEntity } from "../movement/look";
 import { CREEPER_SAFE_RANGE, isHostileMob, isPlayerEntity } from "./mobs";
@@ -1442,10 +1443,11 @@ getRuntime(): CombatRuntime {
     }
     report({ done: 0, total: 1, label: "going to death point" });
     await runGoto(this.instance, d.x, d.y, d.z, 2, token, report);
-    this.log().info("Arrived at death point — stay nearby for dropped items (auto-pickup depends on the server)");
-    // brief wait for vanilla pickup
-    await sleep(3000);
+    // things fly some blocks when a player dies
+    await sleep(400);
+    const got = await runSmartCollectDrops(this.instance, undefined, 12, token, (p) => report({ done: 0, total: 1, label: p.label ?? "picking up" }));
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+    this.log().info(got ? `Picked up ${got} stack(s) at the death point` : "Nothing left at the death point");
     report({ done: 1, total: 1, label: "loot denemesi bitti" });
   }
 

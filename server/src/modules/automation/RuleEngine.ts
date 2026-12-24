@@ -182,6 +182,9 @@ export interface AutomationRule {
   maxTriggersPerMinute: number;
 }
 
+/** Chat and players coming and going reach every bot; one answer is enough. */
+const SEEN_BY_ALL: ReadonlySet<string> = new Set(["chat", "player_joined", "player_left"]);
+
 /** Is this the minute? A wrong or missing time never is. */
 export function clockDue(trigger: { at?: string; days?: number[] }, now: Date): boolean {
   const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(trigger.at ?? "").trim());
@@ -561,8 +564,7 @@ export class RuleEngine {
    * Her ateşte canlı bot durumu (görev, takip, can…) context’e eklenir → {task} sohbette de dolar.
    */
   private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>, unlimited = false) {
-    // the limits count per rule, so for "all bots" only the first one would run at its time
-    if (!unlimited && !this.rateOk(rule)) return;
+    if (!unlimited && !this.rateOk(rule, botId)) return;
     const full: AutomationContext = {
       ...this.liveBotContext(botId),
       ...(rule.variables ?? {}),
@@ -885,15 +887,18 @@ export class RuleEngine {
     return lower.includes(pat.toLowerCase()) ? {} : null;
   }
 
-  private rateOk(rule: AutomationRule): boolean {
+  /** The limits count for each bot on its own, else a rule for all bots only ever ran on the first one. */
+  private rateOk(rule: AutomationRule, botId: string): boolean {
     const now = Date.now();
-    const last = this.lastFire.get(rule.id) ?? 0;
+    // what every bot sees at once is answered by one of them
+    const key = SEEN_BY_ALL.has(rule.trigger.type) ? rule.id : `${rule.id}|${botId}`;
+    const last = this.lastFire.get(key) ?? 0;
     if (now - last < (rule.cooldownMs ?? 0)) return false;
-    const hits = (this.minuteHits.get(rule.id) ?? []).filter((t) => now - t < 60_000);
+    const hits = (this.minuteHits.get(key) ?? []).filter((t) => now - t < 60_000);
     if (hits.length >= (rule.maxTriggersPerMinute ?? 10)) return false;
     hits.push(now);
-    this.minuteHits.set(rule.id, hits);
-    this.lastFire.set(rule.id, now);
+    this.minuteHits.set(key, hits);
+    this.lastFire.set(key, now);
     return true;
   }
 

@@ -5,6 +5,7 @@
  * - #48: craft_item recipe selection ignores raw registry recipes without delta & parses fallback shapes
  * - #49: deposit_items / withdrawFromChest reads active container window player slots before close
  */
+import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import {
   DROP_SOURCE_BLOCKS,
@@ -23,6 +24,7 @@ import { portableSpots } from "../server/src/modules/craft/portable";
 import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
 import { countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
+import { isLogName, isPartOfHouse } from "../server/src/modules/gather/trees";
 import { planStage } from "../server/src/modules/build/stage";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -341,6 +343,31 @@ craftChains().then(() => {
   assert("grass does not count as taken", grass[0]?.cell.y === 10);
   const chests = portableSpots(at, world((_x, y) => y >= 10, Object.fromEntries([[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => [`${x},9,${z}`, { name: "chest", boundingBox: "block" }]))));
   assert("not clicked on a chest", chests.every((s) => !(s.on.y === 9 && Math.abs(s.on.x) + Math.abs(s.on.z) === 1)));
+}
+
+console.log("wood: trees, not houses");
+{
+  const world = new Map<string, { name: string; props?: Record<string, unknown> }>();
+  const put = (x: number, y: number, z: number, name: string, props?: Record<string, unknown>) => world.set(`${x},${y},${z}`, { name, props });
+  const at = (p: Vec3) => {
+    const b = world.get(`${p.x},${p.y},${p.z}`);
+    return { name: b?.name ?? "air", position: p, getProperties: () => b?.props ?? {} };
+  };
+  const trunk = (x: number, z: number, h: number) => {
+    for (let y = 0; y < h; y++) put(x, y, z, "oak_log");
+    return at(new Vec3(x, 0, z));
+  };
+  const tree = trunk(0, 0, 5);
+  put(1, 4, 0, "oak_leaves", { persistent: false, distance: 1 });
+  put(1, 0, 0, "oak_fence"); // a garden round the tree
+  assert("a tree with leaves is a tree, also beside a fence", !isPartOfHouse(tree, at));
+  assert("a bare trunk that stands alone is one too", !isPartOfHouse(trunk(20, 0, 4), at));
+  const post = trunk(40, 0, 4);
+  put(41, 2, 0, "oak_planks");
+  assert("the corner post of a house stays", isPartOfHouse(post, at));
+  put(40, 5, 1, "oak_leaves", { persistent: true });
+  assert("also under leaves somebody put on the roof", isPartOfHouse(post, at));
+  assert("the stem of a melon is no wood", !isLogName("melon_stem") && !isLogName("attached_pumpkin_stem") && !isLogName("mushroom_stem") && isLogName("crimson_stem") && isLogName("cherry_log"));
 }
 
 console.log("gather: dry ground before the lake");

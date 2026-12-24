@@ -4,6 +4,7 @@
  */
 import { Vec3 } from "vec3";
 import { installBlockCache } from "../server/src/core/blockCache";
+import { installNearestBlocks } from "../server/src/core/nearestBlocks";
 import { installSearchBudget, SearchBudget, stopWhenStill } from "../server/src/core/searchBudget";
 
 /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-explicit-any */
@@ -130,6 +131,50 @@ console.log("same routes, same walks");
   assert("a goal nobody can reach: the same search until the end", same(1) === 0 && before.slice(0, 3).every((b) => b[1]!.startsWith("noPath")));
   const all = before.map((b) => b[2]).join("");
   assert("straight walks, free and blocked", same(2) === 0 && all.includes("1") && all.includes("0"), `${same(2)} differ`);
+}
+
+console.log("the nearest blocks, also in the section next door");
+for (const version of ["1.8.8", "1.12.2", "1.16.5", "1.21.11"]) {
+  const reg = registryOf(version);
+  const state = (name: string) => reg.blocksByName[name].minStateId ?? reg.blocksByName[name].id << 4;
+  const { world } = worldOf(reg, (c) => {
+    for (let x = 0; x < 16; x++)
+      for (let z = 0; z < 16; z++) {
+        for (let y = 0; y < 20; y++) c.setBlockStateId(new Vec3(x, y, z), state(random() < 0.3 ? "dirt" : "stone"));
+        if (random() < 0.02) c.setBlockStateId(new Vec3(x, 20 + Math.floor(random() * 25), z), state("chest"));
+      }
+  });
+  const bot: any = { world, registry: reg, game: { minY: 0, height: 128 }, entity: { position: new Vec3(0, 0, 0) }, blockAt: (p: Vec3) => world.getBlock(p) };
+  installNearestBlocks(bot);
+  const name = (n: string) => (b: any) => b?.name === n;
+  const open = (b: any) => world.getBlock(b.position.offset(0, 1, 0))?.boundingBox === "empty";
+  const asks = [
+    { matching: name("chest"), maxDistance: 32, count: 1 },
+    { matching: reg.blocksByName.chest.id, maxDistance: 24, count: 5 },
+    { matching: name("stone"), maxDistance: 16, count: 48, useExtraInfo: open },
+    { matching: [reg.blocksByName.dirt.id, reg.blocksByName.chest.id], maxDistance: 9, count: 5000 },
+    { matching: name("chest"), maxDistance: 12, count: 3, useExtraInfo: true }
+  ];
+  let wrong = 0;
+  for (let i = 0; i < 20; i++) {
+    const ask: any = asks[i % asks.length];
+    const at = new Vec3(random() * 30 - 8, 15 + random() * 12, random() * 30 - 8);
+    bot.entity.position = at;
+    const from = at.floored();
+    const all: number[] = [];
+    const m = typeof ask.matching === "function" ? ask.matching : (b: any) => [ask.matching].flat().includes(b.type);
+    for (let x = -ask.maxDistance; x <= ask.maxDistance; x++)
+      for (let y = -ask.maxDistance; y <= ask.maxDistance; y++)
+        for (let z = -ask.maxDistance; z <= ask.maxDistance; z++) {
+          if (Math.hypot(x, y, z) > ask.maxDistance) continue;
+          const b = world.getBlock(from.offset(x, y, z));
+          if (b && m(b) && (typeof ask.useExtraInfo !== "function" || ask.useExtraInfo(b))) all.push(Math.hypot(x, y, z));
+        }
+    const want = all.sort((a, b) => a - b).slice(0, ask.count);
+    const got = bot.findBlocks(ask) as Vec3[];
+    if (got.length !== want.length || got.some((p, k) => Math.abs(p.distanceTo(from) - want[k]!) > 1e-9 || !m(world.getBlock(p)))) wrong++;
+  }
+  assert(`${version}: 20 searches give what a look at every block gives`, wrong === 0, `${wrong} wrong`);
 }
 
 console.log("a walk against a wall is not played to the end");

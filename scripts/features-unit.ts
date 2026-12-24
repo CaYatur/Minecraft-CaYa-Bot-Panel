@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
-import { clockDue } from "../server/src/modules/automation/RuleEngine";
+import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
 import { nextPair } from "../server/src/modules/village/breed";
@@ -26,6 +26,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const monday8 = new Date(2026, 11, 21, 8, 5);
 assert("clock: the minute matches", clockDue({ at: "08:05" }, monday8) && clockDue({ at: "8:05", days: [] }, monday8));
 assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && !clockDue({ at: "20:05" }, monday8));
+{
+  // two bots and one rule for all of them, ten seconds apart
+  const engine = new RuleEngine({ bots: new Map() } as never) as unknown as { rateOk(rule: object, bot: string): boolean };
+  const rule = (type: string) => ({ id: type, trigger: { type }, cooldownMs: 10_000, maxTriggersPerMinute: 2 });
+  assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
+  assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
+}
 assert("clock: weekdays", clockDue({ at: "08:05", days: [1] }, monday8) && !clockDue({ at: "08:05", days: [0, 6] }, monday8));
 assert("clock: a wrong time never runs", !["", "25:00", "8", "08:5", "08:05:00"].some((at) => clockDue({ at }, monday8)) && !clockDue({}, monday8));
 
