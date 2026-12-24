@@ -20,6 +20,25 @@ export const SKIP_BLOCKS = new Set([
   "soul_fire"
 ]);
 
+/** Blocks that were renamed: a schematic from an older or newer version uses the other name. */
+const RENAMED: ReadonlyArray<readonly [string, string]> = [
+  ["grass", "short_grass"],
+  ["grass_path", "dirt_path"],
+  ["chain", "iron_chain"],
+  ["sign", "oak_sign"],
+  ["wall_sign", "oak_wall_sign"]
+];
+
+/** The name this server knows the block by. */
+export function nameOnServer(name: string, known: (name: string) => boolean): string {
+  if (known(name)) return name;
+  for (const [older, newer] of RENAMED) {
+    if (name === older && known(newer)) return newer;
+    if (name === newer && known(older)) return older;
+  }
+  return name;
+}
+
 /** Üst yarı — alt parça ile birlikte gelir; ayrı koyma */
 export function isUpperHalf(name: string, props?: Record<string, string | number | boolean>): boolean {
   const n = name.replace(/^minecraft:/, "");

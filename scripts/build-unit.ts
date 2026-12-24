@@ -6,10 +6,8 @@ import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffo
 import { findStand, isShutIn, towerSpots } from "../server/src/modules/build/tower";
 import * as path from "path";
 import { Vec3 } from "vec3";
-import { isBedHead, isUpperHalf, shouldSkipBlock } from "../server/src/modules/build/blocks";
+import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
 import {
-  facesLikeStairs,
-  facesTowardPlayer,
   isAirLike,
   isGravityBlock,
   isLiquid,
@@ -18,10 +16,11 @@ import {
   namesMatch,
   oppositeFacing
 } from "../server/src/modules/build/maneuver";
-import { attachOffset, cardinalOfYaw, lookFacing, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
+import { attachOffset, cardinalOfYaw, hingeCursor, hingeNeighbors, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, yawOfCardinal } from "../server/src/modules/build/attach";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
+import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
 import { itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
@@ -105,6 +104,8 @@ function towers() {
   assert("water far from the target is not", findStand(world([], [], [[-6, 0, 0]]), target, me) === "none");
   const low = findStand(world([]), { x: 5, y: 4, z: 0 }, me);
   assert("a block 4 up is reached from the ground beside it", typeof low === "object" && low.y === 0 && Math.hypot(low.x - 5, 4.5 - 1.62, low.z) <= 4.5, JSON.stringify(low));
+  const other = findStand(world([]), { x: 5, y: 4, z: 0 }, me, new Set([`${(low as { x: number }).x},0,${(low as { z: number }).z}`]));
+  assert("a place it could not get to is not chosen again", typeof other === "object" && JSON.stringify(other) !== JSON.stringify(low));
   const stairs = Array.from({ length: 7 }, (_, i) => [1, i, i + 1] as [number, number, number]).flatMap(([x, y, z]) => Array.from({ length: y + 1 }, (_v, h) => [x, h, z] as [number, number, number]));
   const up = findStand(world(stairs), { x: 3, y: 9, z: 7 }, me);
   assert("stairs up to it are used", typeof up === "object" && up.y > 0 && Math.hypot(up.x - 3, 9.5 - up.y - 1.62, up.z - 7) <= 4.5, JSON.stringify(up));
@@ -203,13 +204,37 @@ async function main() {
   assert("buttons follow their face", at("stone_button", { face: "ceiling", facing: "north" }) === "0,1,0" && at("lever", { face: "wall", facing: "west" }) === "1,0,0" && at("lever", { face: "floor", facing: "west" }) === null);
   assert("only halves of slabs, stairs and trapdoors count", wantedHalf("oak_stairs", { half: "top" }) === "top" && wantedHalf("oak_slab", { type: "double" }) === null && wantedHalf("oak_door", { half: "lower" }) === null && wantedHalf("chest", { type: "left" }) === null);
   assert("upside-down stairs are never clicked on the floor first", preferredOffsets("oak_stairs", { half: "top", facing: "north" })!.every((o) => o[1] !== -1));
-  assert("plain blocks keep the old order", preferredOffsets("stone") === null && preferredOffsets("oak_log", { axis: "x" }) === null);
+  assert("plain blocks keep the old order", preferredOffsets("stone") === null && !needsNeighbor("stone") && lookFor("stone") === null);
+  assert("a log is clicked along its axis", preferredOffsets("oak_log", { axis: "x" })!.every((o) => o[0] !== 0) && preferredOffsets("oak_log", { axis: "y" })!.every((o) => o[1] !== 0) && needsNeighbor("oak_log", { axis: "y" }));
+  assert("a hopper is clicked where it points, a rod away from it", preferredOffsets("hopper", { facing: "east" })!.join() === "1,0,0" && preferredOffsets("end_rod", { facing: "up" })![0]![1] === -1);
   assert("a top trapdoor is clicked on its hinge side", preferredOffsets("oak_trapdoor", { half: "top", facing: "north" })!.some((o) => o[2] === 1));
-  assert("stairs copy the look, chests turn it round", lookFacing("oak_stairs", { facing: "west" }) === "west" && lookFacing("chest", { facing: "west" }) === "east" && lookFacing("wall_torch", { facing: "west" }) === null);
+  const looks = (name: string, props: Record<string, string>, clicked?: [number, number, number]) => {
+    const l = lookFor(name, props, clicked);
+    return l && `${cardinalOfYaw(l.yaw)}${l.pitch === null ? "" : l.pitch > 1 ? " up" : l.pitch < -1 ? " down" : " level"}`;
+  };
+  assert("stairs, doors and pots copy the look, chests turn it round", ["oak_stairs", "oak_door", "campfire", "decorated_pot", "oak_fence_gate"].every((n) => looks(n, { facing: "west" }) === "west") && ["chest", "furnace", "repeater", "chiseled_bookshelf", "end_portal_frame"].every((n) => looks(n, { facing: "west" }) === "east"));
+  assert("a piston faces the player, an observer looks along", looks("piston", { facing: "up" })!.endsWith("down") && looks("observer", { facing: "up" })!.endsWith("up") && looks("piston", { facing: "west" }) === "east level" && looks("observer", { facing: "west" }) === "west level");
+  assert("what hangs on a wall is placed looking at that wall", looks("wall_torch", { facing: "west" }) === "east level" && looks("oak_wall_hanging_sign", { facing: "north" }) === "south level");
+  assert("a standing torch is placed looking down", looks("torch", {})!.endsWith("down") && lookFor("glowstone") === null);
+  assert("an anvil turns with the player's right", looks("anvil", { facing: "west" }) === "south" && looks("anvil", { facing: "north" }) === "west");
+  assert("signs show their front, heads look away", looks("oak_sign", { rotation: "8" }) === "south down" && looks("oak_sign", { rotation: "0" }) === "north down" && looks("skeleton_skull", { rotation: "0" }) === "south down");
+  assert("a trapdoor clicked on its hinge needs no look", looks("oak_trapdoor", { facing: "north", half: "top" }, [0, 0, 1]) === null && looks("oak_trapdoor", { facing: "north" }, [0, -1, 0]) === "south");
+  const cursor = (facing: string, hinge: string) => Object.values(hingeCursor("oak_door", { facing, hinge })!).map((v) => v.toFixed(1)).join();
+  assert("the hinge follows the side of the click", cursor("south", "left") === "0.8,0.5" && cursor("south", "right") === "0.2,0.5" && cursor("east", "right") === "0.5,0.8" && hingeCursor("oak_stairs", { facing: "south", hinge: "left" }) === null);
+  assert("a door has four cells beside it", hingeNeighbors("oak_door", { facing: "south", half: "lower" }).map((o) => o.map((v) => v + 0).join()).sort().join(" ") === "-1,0,0 -1,1,0 1,0,0 1,1,0" && hingeNeighbors("oak_door", { facing: "south", half: "upper" }).length === 0);
+  assert("only what a placement decides counts as turned", isTurned("oak_log", { axis: "y" }, { axis: "x" }) && !isTurned("oak_door", { facing: "north", open: "true" }, { facing: "north", open: false }) && !isTurned("chest", { type: "left" }, { type: "single" }));
+  const step = (name: string, props: Record<string, string>, now: Record<string, string | number | boolean>, nowName = name) => {
+    const s = nextStep(name, props, { name: nowName, props: now });
+    return s && `${s.how} ${s.items?.[0] ?? "hand"}${s.late ? " late" : ""}`;
+  };
+  assert("candles, snow and double slabs get the rest of their items", step("candle", { candles: "3" }, { candles: 1 }) === "add candle" && step("candle", { candles: "3" }, { candles: 3 }) === null && step("oak_slab", { type: "double" }, { type: "bottom" }) === "add oak_slab" && step("snow", { layers: "4" }, { layers: 2 }) === "add snow");
+  assert("pots, cauldrons and fields are finished", step("potted_poppy", {}, {}, "flower_pot") === "click poppy" && step("water_cauldron", { level: "3" }, {}, "cauldron") === "click water_bucket" && step("farmland", {}, {}, "dirt")!.endsWith("_hoe") && step("farmland", {}, {}, "stone") === null);
+  assert("trapdoors and levers are switched at the end only", step("oak_trapdoor", { open: "true" }, { open: false }) === "click hand late" && step("lever", { powered: "true" }, { powered: false }) === "click hand late" && step("iron_trapdoor", { open: "true" }, { open: false }) === null && step("repeater", { delay: "3" }, { delay: 1 }) === "click hand");
+  assert("every item of a block is counted, water is not", JSON.stringify(materialsOf("candle", { candles: "3" })) === '[["candle",3]]' && JSON.stringify(materialsOf("potted_poppy")) === '[["potted_poppy",1],["poppy",1]]' && materialsOf("oak_stairs", { waterlogged: "true" }).length === 1 && materialsOf("stone")[0]![1] === 1);
+  assert("only blocks with more clicks make the bot stand still", takesMore("candle", { candles: "2" }) && !takesMore("candle", { candles: "1" }) && !takesMore("campfire", { lit: "true" }) && !takesMore("oak_planks") && !takesMore("oak_stairs", { facing: "north", waterlogged: "false" }));
+  assert("renamed blocks are found", nameOnServer("chain", (n) => n === "iron_chain") === "iron_chain" && nameOnServer("short_grass", (n) => n === "grass") === "grass" && nameOnServer("stone", () => false) === "stone");
+  assert("a crop is sown with its seeds", itemNameForBlock("wheat").join() === "wheat_seeds" && itemNameForBlock("potted_poppy").join() === "flower_pot");
   assert("opposite of north is south", oppositeFacing("north") === "south" && oppositeFacing("east") === "west");
-  assert("stairs copy the player facing", facesLikeStairs("oak_stairs") && !facesLikeStairs("furnace"));
-  assert("a furnace faces the player", facesTowardPlayer("minecraft:furnace") && facesTowardPlayer("observer"));
-  assert("stairs do not face the player", !facesTowardPlayer("oak_stairs"));
 
   assert("water is placed from a bucket", itemNameForBlock("water").join() === "water_bucket");
   assert("redstone wire uses redstone dust", itemNameForBlock("redstone_wire").join() === "redstone");

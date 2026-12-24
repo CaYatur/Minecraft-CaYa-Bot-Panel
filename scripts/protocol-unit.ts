@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
-import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
+import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport, patchTinySpeeds } from "../server/src/core/protocolCompat";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
 let failures = 0;
@@ -18,7 +18,7 @@ const assert = (name: string, cond: boolean, detail?: string) => (cond ? ok(name
 type Sent = { name: string; params: Record<string, unknown> };
 const HOOK = Symbol.for("caya.protocolCompat");
 
-function fakeBot(version: string) {
+function fakeBot(version: string, beforeLogin?: (bot: Record<string, unknown>, client: EventEmitter) => void) {
   const sent: Sent[] = [];
   const client = new EventEmitter() as EventEmitter & { write: (n: string, p: Record<string, unknown>) => void; state: string };
   client.state = "play";
@@ -29,7 +29,9 @@ function fakeBot(version: string) {
   bot._client = client;
   bot.version = version;
   bot.entity = { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, isCollidedHorizontally: false };
+  bot.clearControlStates = () => {};
   const handle = installProtocolCompat(bot as never);
+  beforeLogin?.(bot, client); // mineflayer adds its handlers in between
   bot.emit("login");
   const tick = (state: Record<string, unknown>) => (bot[HOOK] as { onTick(s: unknown): void }).onTick(state);
   return { bot, client, sent, handle, tick };
@@ -94,17 +96,17 @@ async function main() {
   const v1204 = compatInfoFor("1.20.4");
   assert("1.20.4 needs no tick_end, input or attribute fix", !v1204.tickEnd && !v1204.fullInput && v1204.attributeFix === null);
 
-  // packet order inside one tick: input → movement → tick_end
+  // packet order inside one tick: input → sprint → movement → tick_end
   {
     const { client, sent, tick } = fakeBot("26.1");
     tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("position", { x: 0, y: 64, z: 1, onGround: true, flags: { onGround: true } });
     await flush();
     const names = sent.map((s) => s.name).join(",");
-    assert("tick order is player_input, position_look, tick_end", names === "player_input,position_look,tick_end", names);
+    assert("tick order is player_input, sprint, position_look, tick_end", names === "player_input,entity_action,position_look,tick_end", names);
     const input = sent[0]?.params.inputs as Record<string, boolean>;
     assert("player_input carries forward and sprint", input?.forward === true && input?.sprint === true && input?.jump === false);
-    assert("the movement packet carries the simulated yaw", sent[1]?.params.yaw === Math.fround(90), String(sent[1]?.params.yaw));
+    assert("the movement packet carries the simulated yaw", sent[2]?.params.yaw === Math.fround(90), String(sent[2]?.params.yaw));
 
     sent.length = 0;
     tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
@@ -124,21 +126,44 @@ async function main() {
   {
     const { client, sent, tick } = fakeBot("26.1");
     client.write("entity_action", { entityId: 1, actionId: 3, jumpBoost: 0 });
-    assert("start sprinting (legacy 3) goes out by name", sent[0]?.params.actionId === "start_sprinting", JSON.stringify(sent[0]));
+    assert("sprinting waits for the tick", sent.length === 0);
+    const run = (sprint: boolean) => tick({ control: control({ forward: true, sprint }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    const sprints = () => sent.filter((s) => s.name === "entity_action").map((s) => s.params.actionId).join();
+    run(true);
+    assert("start sprinting (legacy 3) goes out by name", sprints() === "start_sprinting", JSON.stringify(sent));
+    await flush();
+    sent.length = 0;
+    // the route finder lets go of the key and presses it again, all within one tick
+    for (const a of [4, 3, 4, 3]) client.write("entity_action", { entityId: 1, actionId: a, jumpBoost: 0 });
+    run(true);
+    await flush();
+    assert("a key let go and pressed again within a tick is not sent", sprints() === "", sprints());
+    client.write("use_entity", { target: 5, mouse: 1 });
+    for (const a of [4, 3]) client.write("entity_action", { entityId: 1, actionId: a, jumpBoost: 0 });
+    run(true);
+    await flush();
+    run(true);
+    await flush();
+    assert("after a hit it starts the sprint anew, once", sprints() === "start_sprinting", sprints());
+    client.emit("respawn", {});
+    sent.length = 0;
+    run(true);
+    await flush();
+    assert("a new body starts to sprint again", sprints() === "start_sprinting", sprints());
     sent.length = 0;
     client.write("entity_action", { entityId: 1, actionId: 0, jumpBoost: 0 });
     client.write("player_input", { inputs: { shift: true } });
     assert("legacy sneak action and partial player_input are dropped", sent.length === 0, JSON.stringify(sent));
 
-    tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    run(true);
     client.write("entity_action", { entityId: 1, actionId: 4, jumpBoost: 0 });
     await flush();
     assert("a mid-tick sprint stop waits for the next tick", !sent.some((s) => s.name === "entity_action"));
     sent.length = 0;
-    tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    run(false);
     assert(
-      "the deferred sprint stop goes first in the next tick",
-      sent[0]?.name === "entity_action" && sent[0]?.params.actionId === "stop_sprinting",
+      "the sprint stop goes out with the next tick, after the keys",
+      sent[0]?.name === "player_input" && sent[1]?.params.actionId === "stop_sprinting",
       JSON.stringify(sent.map((s) => s.name))
     );
   }
@@ -148,11 +173,16 @@ async function main() {
     const { client, sent, tick } = fakeBot("1.20.4");
     tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("entity_action", { entityId: 1, actionId: 3, jumpBoost: 0 });
+    client.write("entity_action", { entityId: 1, actionId: 0, jumpBoost: 0 });
     await flush();
     assert("1.20.4: no tick_end or player_input", !sent.some((s) => s.name === "tick_end" || s.name === "player_input"));
-    assert("1.20.4: entity_action number untouched", sent.find((s) => s.name === "entity_action")?.params.actionId === 3);
+    assert("1.20.4: sneaking goes out as it is", sent.filter((s) => s.name === "entity_action").map((s) => s.params.actionId).join() === "0");
     sent.length = 0;
-    tick({ control: control({ forward: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    tick({ control: control({ forward: true, sprint: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    await flush();
+    assert("1.20.4: sprinting goes out with the tick", sent.filter((s) => s.name === "entity_action").length === 1);
+    sent.length = 0;
+    tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("position_look", { x: 0, y: 64, z: 1, yaw: 12, pitch: 0, onGround: true });
     await flush();
     assert(
@@ -162,9 +192,89 @@ async function main() {
     );
   }
 
+  // speeds: blocks per tick from 1.21.9 on, 1/8000 of that before
+  for (const [version, factor] of [["1.21.11", 8000], ["1.21.8", 1], ["1.20.4", 1]] as const) {
+    const { client } = fakeBot(version);
+    const pkt = { entityId: 1, velocity: { x: 0.5, y: -0.25, z: 0 } };
+    client.emit("entity_velocity", pkt);
+    assert(`${version}: speed reaches mineflayer in the unit it divides by`, pkt.velocity.x === 0.5 * factor && pkt.velocity.y === -0.25 * factor, JSON.stringify(pkt));
+  }
+
+  // tiny speeds: per axis before 1.21.5, together since
+  {
+    assert("the joint rule starts with 1.21.5", !compatInfoFor("1.21.4").jointStop && compatInfoFor("1.21.5").jointStop && !compatInfoFor("1.20.4").jointStop);
+    let width = 0;
+    fakeBot("1.20.4", (b) => {
+      const ph = { playerHalfWidth: 0.3 };
+      b.physics = ph;
+      (b as unknown as EventEmitter).on("login", () => (width = ph.playerHalfWidth));
+    });
+    assert("the body is as wide as the game's", width > 0.3 && width < 0.3000001, String(width));
+    const seen: number[][] = [];
+    const physics = { negligeableVelocity: 0.003, playerHalfWidth: 0.3, simulatePlayer: (s: { vel: { x: number; y: number; z: number } }) => seen.push([s.vel.x, s.vel.y, s.vel.z]) };
+    patchTinySpeeds(physics);
+    for (const vel of [{ x: 0.08, y: 0.001, z: -0.0013 }, { x: 0.002, y: -0.0784, z: 0.001 }]) physics.simulatePlayer({ vel });
+    assert("a small drift next to a real speed stays", JSON.stringify(seen[0]) === "[0.08,0,-0.0013]" && physics.negligeableVelocity === 0, JSON.stringify(seen));
+    assert("a bot that all but stands stops", JSON.stringify(seen[1]) === "[0,-0.0784,0]", JSON.stringify(seen));
+  }
+
+  // the route finder's stop: middle of the block, no speed
+  {
+    const { bot, client, sent, handle, tick } = fakeBot("1.21.11");
+    const ent = bot.entity as { position: Vec3; velocity: Vec3 };
+    const stop = () => {
+      ent.position = new Vec3(0.1, 64, 0.5);
+      ent.velocity = new Vec3(0.15, -0.08, 0);
+      (bot.clearControlStates as () => void)();
+      ent.velocity.x = 0;
+      ent.velocity.z = 0;
+      ent.position.x = 0.5;
+    };
+    stop();
+    await flush();
+    assert("the stop is left alone where nobody checks the movement", ent.position.x === 0.5 && ent.velocity.x === 0);
+
+    const flags = { x: false, y: false, z: false, yaw: false, pitch: false, dx: false, dy: false, dz: false, yawDelta: false };
+    const pull = (x: number) => client.emit("position", { teleportId: 1, x, y: 64, z: 0.5, dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, flags });
+    const now = Date.now;
+    try {
+      pull(0.1);
+      pull(0.1);
+      assert("teleports right after joining do not count as pull-backs", !handle.stats.careful);
+      Date.now = () => now() + 10_000;
+      pull(300);
+      pull(300);
+      assert("neither do long teleports", !handle.stats.careful);
+      pull(0.1);
+      assert("nor a single pull-back", !handle.stats.careful);
+      pull(0.1);
+      assert("two do", handle.stats.careful);
+    } finally {
+      Date.now = now;
+    }
+
+    stop();
+    await flush();
+    assert("then the bot keeps its place and speed", ent.position.x === 0.1 && ent.velocity.x === 0.15 && ent.velocity.y === -0.08, `${ent.position} ${ent.velocity}`);
+
+    sent.length = 0;
+    tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    stop(); // inside the tick, before mineflayer sends the position
+    client.write("position", { x: ent.position.x, y: 64, z: ent.position.z, onGround: true, flags: { onGround: true } });
+    assert("also when it stops within a tick", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
+    await flush();
+  }
+
   // attributes and teleport velocity
   {
-    const { bot, client } = fakeBot("26.1");
+    // what mineflayer's own handler does with every teleport
+    const { bot, client } = fakeBot("26.1", (b, c) =>
+      c.on("position", () => {
+        const e = b.entity as { onGround: boolean; velocity: Vec3 };
+        e.onGround = false;
+        e.velocity.set(0, 0, 0);
+      })
+    );
     const pkt = { entityId: 1, properties: [{ key: "generic.scale", value: 0.1, modifiers: [{ id: "minecraft:sprinting", amount: 0.3, operation: 2 }] }] };
     client.emit("entity_update_attributes", pkt);
     assert(
@@ -184,11 +294,6 @@ async function main() {
 
     // mineflayer marks the bot airborne on every teleport; the game keeps the ground state
     const g = bot.entity as unknown as { onGround: boolean };
-    const ls = client.listeners("position") as Array<(p: unknown) => void>;
-    client.removeAllListeners("position");
-    client.on("position", ls[0]!); // compat: remembers the state before the teleport
-    client.on("position", () => (g.onGround = false)); // mineflayer's handler
-    for (const l of ls.slice(1)) client.on("position", l);
     g.onGround = true;
     client.emit("position", { teleportId: 3, x: 0, y: 64, z: 0, dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, flags });
     assert("a setback keeps the bot on the ground (no air-speed step that is set back again)", g.onGround === true);

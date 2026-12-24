@@ -16,10 +16,12 @@ import {
   sleep,
   waitForBlockMatch
 } from "./maneuver";
-import { lookFacing, preferredOffsets, wantedHalf, yawOfCardinal, type BlockProps, type Offset } from "./attach";
+import { attachOffset, hingeCursor, isTurned, lookFor, needsNeighbor, preferredOffsets, wantedHalf, type BlockProps, type Offset } from "./attach";
+import { creativeEnsureItem, isCreativeMode } from "./creative";
+import { finishBlock, nextStep, pourPoint, takesMore } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
-import { findStand, isShutIn, towerToward, towerWorld, type Cell } from "./tower";
+import { cellKey, findStand, isShutIn, towerToward, towerWorld, type Cell } from "./tower";
 import { v3 } from "./vec3util";
 
 const FACES: [number, number, number][] = [
@@ -351,6 +353,21 @@ export function itemNameForBlock(blockName: string): string[] {
   if (n === "carrots") return ["carrot"];
   if (n === "potatoes") return ["potato"];
   if (n === "beetroots") return ["beetroot_seeds"];
+  if (n === "wheat") return ["wheat_seeds"];
+  if (n === "torchflower_crop") return ["torchflower_seeds"];
+  if (n === "pitcher_crop") return ["pitcher_pod"];
+  if (n === "bamboo_sapling") return ["bamboo"];
+  if (n === "big_dripleaf_stem") return ["big_dripleaf"];
+  if (n === "cave_vines" || n === "cave_vines_plant") return ["glow_berries"];
+  if (/^(kelp|weeping_vines|twisting_vines)_plant$/.test(n)) return [n.replace("_plant", "")];
+  if (n === "tall_seagrass") return ["seagrass"];
+  if (n.startsWith("potted_")) return ["flower_pot"];
+  if (n.endsWith("candle_cake")) return ["cake"];
+  if (n.endsWith("_cauldron")) return ["cauldron"];
+  if (n === "frosted_ice") return ["ice"];
+  // the ground is worked with a hoe or a shovel afterwards
+  if (n === "farmland") return ["dirt"];
+  if (n === "dirt_path" || n === "grass_path") return [n, "dirt"];
   if (n === "melon_stem" || n === "attached_melon_stem") return ["melon_seeds"];
   if (n === "pumpkin_stem" || n === "attached_pumpkin_stem") return ["pumpkin_seeds"];
   if (n === "sweet_berry_bush") return ["sweet_berries"];
@@ -431,10 +448,15 @@ async function placeBlockAtOnce(
   await settleForPlacement(bot, soft);
 
   let existing = bot.blockAt(target);
-  if (existing && (existing.name === name || namesMatch(existing.name, name))) return "skipped";
+  if (existing && (existing.name === name || namesMatch(existing.name, name))) {
+    // standing here before, but turned: put it right once (nothing that may hold somebody's things)
+    if (opts?.skipPath || HOLDS_THINGS.test(name) || !(await undoTurned(bot, target, name, opts?.props, token, scaffolds))) return "skipped";
+    existing = bot.blockAt(target);
+  }
 
   // while walking the pathfinder steers the look, so a block that takes its direction from it waits
-  if (opts?.softSettle && lookFacing(name, opts.props) && (lookRefusals.get(bot) ?? 0) < MAX_LOOK_REFUSALS) return "outofreach";
+  if (opts?.softSettle && takesMore(name, opts.props)) return "outofreach";
+  if (opts?.softSettle && lookFor(name, opts.props) && (lookRefusals.get(bot) ?? 0) < MAX_LOOK_REFUSALS) return "outofreach";
 
   // wrong block in the cell → break it, then place the right one
   if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
@@ -492,7 +514,14 @@ async function placeBlockAtOnce(
       await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, { timeoutMs: 10_000 });
     }
     try {
-      await bot.lookAt(target.offset(0.5, 0.25, 0.5), false);
+      let point = pourPoint(bot, target);
+      if (!point) {
+        if (opts?.skipPath) return "outofreach";
+        // from the side the rim is in the way: look into it from close by
+        await pathNear(instance, tx, target.y + 1, tz, 1.6, token, { clearGoal: true, timeoutMs: 8_000 });
+        point = pourPoint(bot, target);
+      }
+      await bot.lookAt(point ?? target.offset(0.5, 0.25, 0.5), true);
       if (bot.heldItem?.name !== item.name) await equipSafe(bot, item as never, token);
       bot.activateItem(false);
       await sleep(40);
@@ -552,6 +581,11 @@ async function placeBlockAtOnce(
     ref = findReference(bot, target, axis, prefer);
   }
   if (!ref) return "failed";
+  if (prefer && needsNeighbor(name, opts?.props) && !isWanted(ref, prefer)) {
+    // clicked here it would come out turned
+    if (opts?.skipPath) return "outofreach";
+    if (!attachOffset(name, opts?.props) && (await propUp(instance, target, prefer, token, scaffolds))) ref = findReference(bot, target, axis, prefer) ?? ref;
+  }
   // needs a sneak-click, which would break the stride: placed when standing
   if (opts?.skipPath && CLICKABLE.test(ref.block.name)) return "outofreach";
 
@@ -562,6 +596,77 @@ async function placeBlockAtOnce(
     await climbWithScaffold(instance, target.y - 1, token, scaffolds);
   }
 
+  // the route finder is just clicking with a bridge block of its own
+  if (!(await handFree(bot, "route", opts?.skipPath ? 0 : 1_000)) && opts?.skipPath) return "outofreach";
+  const hand = handOf(bot);
+  hand.build++;
+  try {
+    return await placeFromHand(instance, bot, target, name, item, ref, axis, prefer, token, scaffolds, opts);
+  } finally {
+    hand.build--;
+  }
+}
+
+const FINISH_TOOLS = {
+  equip: (bot: Bot, item: Parameters<typeof equipSafe>[1], token: TaskToken) => equipSafe(bot, item, token),
+  bounded: <T>(p: Promise<T>, token: TaskToken, what: string) => boundedOp(p, token, PLACE_TIMEOUT_MS, what)
+};
+const HOLDS_THINGS = /(chest|barrel|shulker_box|furnace|smoker|hopper|dispenser|dropper|crafter|brewing_stand|chiseled_bookshelf|lectern|jukebox|decorated_pot|shelf|_sign|_banner|_head|_skull)$/;
+
+/**
+ * What only comes at the end: open doors and trapdoors, levers, and anything a missing item or a
+ * passer-by left undone. Returns how many blocks stay unfinished.
+ */
+export async function finishAll(
+  instance: BotInstance,
+  jobs: ReadonlyArray<{ wx: number; wy: number; wz: number; name: string; props?: BlockProps }>,
+  token: TaskToken,
+  skip: RegExp | null = null
+): Promise<number> {
+  let left = 0;
+  let stuck = 0;
+  for (const job of jobs) {
+    const bot = instance.bot;
+    if (token.cancelled || !bot?.entity) return left;
+    if (skip?.test(job.name)) continue;
+    const pos = v3(job.wx, job.wy, job.wz);
+    const now = bot.blockAt(pos);
+    if (!now || !nextStep(job.name, job.props, { name: now.name, props: (now.getProperties?.() ?? {}) as BlockProps })) continue;
+    if (stuck >= 5) {
+      left++;
+      continue;
+    }
+    try {
+      if (placeDist(bot, job.wx + 0.5, job.wy + 0.5, job.wz + 0.5) > 4) {
+        await pathNear(instance, job.wx + 0.5, job.wy, job.wz + 0.5, 2.5, token, { clearGoal: true, timeoutMs: 8_000, movement: { allowPlace: false, canDig: false } });
+      }
+      const near = placeDist(bot, job.wx + 0.5, job.wy + 0.5, job.wz + 0.5) <= PLACE_REACH;
+      if (near && (await finishBlock(instance, pos, job.name, job.props, token, FINISH_TOOLS, true))) {
+        stuck = 0;
+        continue;
+      }
+    } catch (e) {
+      if (token.cancelled) throw e;
+    }
+    left++;
+    stuck++;
+  }
+  return left;
+}
+
+async function placeFromHand(
+  instance: BotInstance,
+  bot: Bot,
+  target: Vec3,
+  name: string,
+  item: ReturnType<Bot["inventory"]["items"]>[number],
+  ref: NonNullable<ReturnType<typeof findReference>>,
+  axis: string | null,
+  prefer: ReturnType<typeof preferredOffsets>,
+  token: TaskToken,
+  scaffolds: ScaffoldTracker,
+  opts?: PlaceOptions
+): Promise<PlaceResult> {
   try {
     if (bot.heldItem?.name !== item.name) await equipSafe(bot, item as never, token);
   } catch (e) {
@@ -577,14 +682,23 @@ async function placeBlockAtOnce(
       bot.setControlState("sneak", true);
       await sleep(60);
     }
+    const placed = async (): Promise<PlaceResult> => {
+      scaffolds.protectStructure(target.x, target.y, target.z);
+      if (opts?.softSettle) return "placed";
+      if (await undoTurned(bot, target, name, opts?.props, token, scaffolds)) return "failed";
+      if (takesMore(name, opts?.props)) {
+        if (sneak) bot.setControlState("sneak", false);
+        await finishBlock(instance, target, name, opts?.props, token, FINISH_TOOLS);
+      }
+      return "placed";
+    };
     const okName = (n: string) => n === name || n === item.name || namesMatch(n, name) || namesMatch(n, item.name);
     // blocks that take their direction from the player: look that way while clicking
     let refused = false;
     if (await placeFacing(bot, ref.block, ref.face, name, opts?.props, token)) {
       if (await waitForBlockMatch(bot, target, okName, 500)) {
         lookRefusals.delete(bot);
-        scaffolds.protectStructure(target.x, target.y, target.z);
-        return "placed";
+        return await placed();
       }
       // refused (an anti-cheat may want the bot to look at the block): place it the plain way
       refused = true;
@@ -594,8 +708,7 @@ async function placeBlockAtOnce(
     const matched = await waitForBlockMatch(bot, target, okName, 500);
     if (matched) {
       if (refused) lookRefusals.set(bot, (lookRefusals.get(bot) ?? 0) + 1);
-      scaffolds.protectStructure(target.x, target.y, target.z);
-      return "placed";
+      return await placed();
     }
     return "failed";
   } catch (e) {
@@ -610,8 +723,45 @@ async function placeBlockAtOnce(
 const lookRefusals = new WeakMap<Bot, number>();
 const MAX_LOOK_REFUSALS = 2;
 
-/** These also turn up or down with the player's pitch, so look level. */
-const SIX_WAY = new Set(["observer", "dispenser", "dropper", "barrel"]);
+/** The clicked neighbour is one of the wanted ones. */
+const isWanted = (ref: { face: Vec3 }, prefer: Offset[]) => prefer.some(([x, y, z]) => x === 0 - ref.face.x && y === 0 - ref.face.y && z === 0 - ref.face.z);
+
+/** A temporary block beside the target, so a lying log or an upside-down stair has something to be clicked on. */
+async function propUp(instance: BotInstance, target: Vec3, prefer: Offset[], token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const bot = instance.bot!;
+  if (isCreativeMode(bot)) await creativeEnsureItem(bot, instance.config.movement.scaffoldBlocks[0] ?? "dirt", 1);
+  for (const [x, y, z] of prefer) {
+    const cell = v3(target.x + x, target.y + y, target.z + z);
+    if (y > 0 || scaffolds.isPlanned(cell.x, cell.y, cell.z) || !isReplaceableBlock(bot.blockAt(cell)?.name ?? "stone")) continue;
+    if (occupancyRelation(bot, cell) !== "none" && !(await stepAside(instance, token, cell))) continue;
+    await ensureSupport(instance, v3(cell.x, cell.y + 1, cell.z), token, scaffolds);
+    if (bot.blockAt(cell)?.boundingBox === "block") return true;
+  }
+  return false;
+}
+
+/** Cells whose block was taken out once because it stood the wrong way round. */
+const turnedOnce = new WeakMap<ScaffoldTracker, Set<string>>();
+
+/** Takes a block out again that came out turned, once per cell; true when it is gone and should be placed anew. */
+async function undoTurned(bot: Bot, target: Vec3, name: string, props: BlockProps | undefined, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const now = bot.blockAt(target);
+  if (!props || !now || !isTurned(name, props, now.getProperties?.() as BlockProps ?? {})) return false;
+  const key = `${target.x},${target.y},${target.z}`;
+  let seen = turnedOnce.get(scaffolds);
+  if (!seen) turnedOnce.set(scaffolds, (seen = new Set()));
+  if (seen.has(key)) return false;
+  seen.add(key);
+  try {
+    await equipBestToolForBlock(bot, now);
+    if (!isCreativeMode(bot) && !now.canHarvest(bot.heldItem?.type ?? null)) return false;
+    await digCancelable(bot, now, token);
+    return isReplaceableBlock(bot.blockAt(target)?.name ?? "stone");
+  } catch (e) {
+    if (token.cancelled) throw e;
+    return false;
+  }
+}
 
 /**
  * Place a block whose `facing` comes from where the player looks (stairs, chests, doors, …).
@@ -626,29 +776,29 @@ async function placeFacing(
   props: BlockProps | undefined,
   token: TaskToken
 ): Promise<boolean> {
-  const facing = lookFacing(name, props, [-face.x, -face.y, -face.z]);
+  const look = lookFor(name, props, [-face.x, -face.y, -face.z]);
   const place = (
     bot as unknown as {
       _genericPlace?: (block: Block, face: Vec3, options: Record<string, unknown>) => Promise<unknown>;
     }
   )._genericPlace;
-  if (!facing || typeof place !== "function") return false;
+  if (!look || typeof place !== "function") return false;
   if ((lookRefusals.get(bot) ?? 0) >= MAX_LOOK_REFUSALS) return false;
   try {
     const eyeH = (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62;
     const eye = bot.entity.position.offset(0, eyeH, 0);
     const point = refBlock.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
     const d = point.minus(eye);
-    const level = SIX_WAY.has(name);
-    const pitch = level ? 0 : Math.atan2(d.y, Math.hypot(d.x, d.z));
-    const wanted = yawOfCardinal(facing);
     const natural = Math.atan2(-d.x, -d.z);
-    const off = Math.abs(Math.atan2(Math.sin(natural - wanted), Math.cos(natural - wanted)));
+    const naturalPitch = Math.atan2(d.y, Math.hypot(d.x, d.z));
+    const off = Math.abs(Math.atan2(Math.sin(natural - look.yaw), Math.cos(natural - look.yaw)));
     // already looking roughly that way at the block: keep the honest look
-    await bot.look(off < 0.7 && !level ? natural : wanted, pitch, true);
+    const honest = look.pitch === null || (look.pitch === 0 ? Math.abs(naturalPitch) < 0.6 : naturalPitch * Math.sign(look.pitch) > 0.95);
+    await bot.look(off < look.tolerance ? natural : look.yaw, honest ? naturalPitch : look.pitch!, true);
+    const cursor = face.y !== 0 ? hingeCursor(name, props) : null;
     await sleep(110); // the look goes out with the next movement tick
     await boundedOp(
-      place(refBlock, face, { half: wantedHalf(name, props) ?? undefined, forceLook: "ignore", swingArm: "right" }),
+      place(refBlock, face, { half: wantedHalf(name, props) ?? undefined, delta: cursor ? v3(cursor.x, 0.5 + face.y * 0.5, cursor.z) : undefined, forceLook: "ignore", swingArm: "right" }),
       token,
       PLACE_TIMEOUT_MS,
       "placeBlock"
@@ -1049,7 +1199,23 @@ export function standFor(instance: BotInstance, target: Cell, scaffolds: Scaffol
   if (!bot?.entity || !bot.entity.onGround) return "unknown";
   const from = bot.entity.position.offset(0, 0.2, 0).floored();
   if (target.y - from.y < 3) return "unknown";
-  return findStand(towerWorld(instance, scaffolds), target, from);
+  const missed = missedStands.get(instance)?.get(cellKey(target));
+  return findStand(towerWorld(instance, scaffolds), target, from, missed && missed.until > Date.now() ? missed.cells : undefined);
+}
+
+/** Places to stand the bot did not get to, by target: next time it tries another one, or a tower. */
+const missedStands = new WeakMap<BotInstance, Map<string, { cells: Set<string>; until: number }>>();
+function noteStand(instance: BotInstance, target: Cell, stand: Cell) {
+  const p = instance.bot?.entity?.position;
+  if (!p || (Math.hypot(p.x - stand.x - 0.5, p.z - stand.z - 0.5) < 1.3 && Math.abs(p.y - stand.y) < 1.1)) return;
+  let all = missedStands.get(instance);
+  if (!all) missedStands.set(instance, (all = new Map()));
+  if (all.size > 200) all.clear();
+  const had = all.get(cellKey(target));
+  const cells = had && had.until > Date.now() ? had.cells : new Set<string>();
+  // its neighbours are in the same room
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) cells.add(cellKey({ x: stand.x + x, y: stand.y, z: stand.z + z }));
+  all.set(cellKey(target), { cells, until: Date.now() + 60_000 });
 }
 
 /** Walk to the standing place found by standFor, or just near the block when there is none known. */
@@ -1062,7 +1228,11 @@ export async function walkToward(
   opts: { clearGoal?: boolean; timeoutMs?: number; onTick?: () => void | Promise<void>; movement?: EnsureMovementOpts }
 ): Promise<void> {
   if (stand === "unknown") await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, range, token, opts);
-  else await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+  else {
+    await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+    // what came into reach on the way is done already
+    if (!token.cancelled && placeDist(instance.bot!, target.x + 0.5, target.y + 0.5, target.z + 0.5) > PLACE_REACH) noteStand(instance, target, stand);
+  }
 }
 
 /** Get within reach of a temporary block: on foot, then with a tower, last by any way there is. */
@@ -1171,6 +1341,83 @@ async function towerNear(
   );
 }
 
+/**
+ * A tower cannot start on a slab, so the slab makes room for the first temporary block and is put back
+ * after the cleanup. Only when digging is allowed and the bot gets the slab back.
+ */
+async function takeOutSlab(instance: BotInstance, x: number, y: number, z: number, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const bot = instance.bot!;
+  const pos = v3(x, y, z);
+  const slab = bot.blockAt(pos);
+  if (!slab || !slab.name.endsWith("_slab") || instance.config.movement.canDig === false || scaffolds.isPlanned(x, y, z)) return false;
+  if (bot.blockAt(v3(x, y - 1, z))?.boundingBox !== "block") return false;
+  await equipBestToolForBlock(bot, slab);
+  if (!isCreativeMode(bot) && !slab.canHarvest(bot.heldItem?.type ?? null)) return false;
+  const props = slab.getProperties() as BlockProps;
+  await digCancelable(bot, slab, token);
+  if (bot.blockAt(pos)?.name === slab.name) return false;
+  scaffolds.putBack.push({ x, y, z, name: slab.name, props });
+  for (let i = 0; i < 40 && !bot.entity.onGround; i++) await sleep(25);
+  await sleep(300); // the drop lands in the inventory
+  return true;
+}
+
+/** The slabs a tower stood on go back in. Returns how many are missing. */
+export async function putSlabsBack(instance: BotInstance, token: TaskToken, scaffolds: ScaffoldTracker): Promise<number> {
+  let missing = 0;
+  for (const s of scaffolds.putBack.splice(0)) {
+    if (token.cancelled) return missing;
+    try {
+      if (instance.bot && isCreativeMode(instance.bot)) await creativeEnsureItem(instance.bot, s.name, 1);
+      const res = await placeBlockAt(instance, s.x, s.y, s.z, s.name, token, scaffolds, { props: s.props, retries: 3 });
+      if (res !== "placed" && res !== "skipped") missing++;
+    } catch (e) {
+      if (token.cancelled) throw e;
+      missing++;
+    }
+  }
+  return missing;
+}
+
+/** Who is using the hand between taking a block and clicking with it. */
+const hands = new WeakMap<Bot, { build: number; route: number }>();
+function handOf(bot: Bot) {
+  let h = hands.get(bot);
+  if (!h) hands.set(bot, (h = { build: 0, route: 0 }));
+  return h;
+}
+async function handFree(bot: Bot, by: "build" | "route", ms: number): Promise<boolean> {
+  const h = handOf(bot);
+  for (const until = Date.now() + ms; h[by] > 0; await sleep(15)) if (Date.now() > until) return false;
+  return true;
+}
+
+/**
+ * The route finder bridges while the build places what comes into reach, both with the same hand: it turns
+ * to its block, the build takes a plank, and the plank hangs in the air on the way. So they take turns, and
+ * the route finder never clicks with anything but its own blocks. Returns how to undo it.
+ */
+export function guardRoutePlacing(bot: Bot, allowed: (name: string) => boolean): () => void {
+  const place = bot.placeBlock;
+  const guarded = async function (...args: Parameters<Bot["placeBlock"]>) {
+    if (!(new Error().stack ?? "").includes("mineflayer-pathfinder")) return place.apply(bot, args);
+    await handFree(bot, "build", 1_000);
+    const held = bot.heldItem?.name;
+    if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
+    const h = handOf(bot);
+    h.route++;
+    try {
+      return await place.apply(bot, args);
+    } finally {
+      h.route--;
+    }
+  } as Bot["placeBlock"];
+  bot.placeBlock = guarded;
+  return () => {
+    if (bot.placeBlock === guarded) bot.placeBlock = place;
+  };
+}
+
 /** Tower up on scaffold blocks until feet reach targetFootY (temporary blocks tracked). */
 export async function climbWithScaffold(
   instance: BotInstance,
@@ -1189,11 +1436,19 @@ export async function climbWithScaffold(
     if (!item) break;
 
     const fx = Math.floor(bot.entity.position.x);
-    const fy = Math.floor(bot.entity.position.y);
     const fz = Math.floor(bot.entity.position.z);
+    // on a path the feet are a little below the top of its cell; the block goes on top of it
+    const fy = Math.floor(bot.entity.position.y + 0.2);
     try {
+      // from the top of a slab no jump clears a whole block
+      if (bot.entity.position.y - fy > 0.2 && bot.blockAt(v3(fx, fy, fz))?.boundingBox === "block") {
+        if (!(await takeOutSlab(instance, fx, fy, fz, token, scaffolds))) break;
+        continue;
+      }
       if (bot.heldItem?.name !== item.name) await equipSafe(bot, item, token);
       const below = bot.blockAt(v3(fx, fy - 1, fz));
+      // standing on a path or slab the feet are inside a block that was here before
+      const before = bot.blockAt(v3(fx, fy, fz))?.stateId;
       if (below && below.name !== "air") {
         await bot.look(bot.entity.yaw, -1.5, true);
         bot.setControlState("jump", true);
@@ -1208,7 +1463,7 @@ export async function climbWithScaffold(
         }
         // whatever went in is temporary, unless the build wants exactly that here
         const now = bot.blockAt(v3(fx, fy, fz));
-        if (now?.boundingBox === "block" && (now.name === scaffoldName || scaffolds.plannedName(fx, fy, fz) !== now.name)) scaffolds.record(fx, fy, fz, now.name);
+        if (now?.boundingBox === "block" && now.stateId !== before && (now.name === scaffoldName || scaffolds.plannedName(fx, fy, fz) !== now.name)) scaffolds.record(fx, fy, fz, now.name);
         bot.setControlState("jump", false);
         await sleep(140);
       } else {

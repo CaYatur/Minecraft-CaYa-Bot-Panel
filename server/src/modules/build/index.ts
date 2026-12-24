@@ -3,17 +3,18 @@ import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import type { TaskSummary } from "../../types";
 import { runSmartCollectDrops } from "../gather/smartGather";
-import { shouldSkipBlock } from "./blocks";
+import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { closeOpened, distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
+import { closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standFor, walkToward } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
-import { attachOffset, preferredOffsets, wantedHalf } from "./attach";
+import { materialsOf } from "./finish";
+import { attachOffset, hingeNeighbors, needsNeighbor, preferredOffsets } from "./attach";
 import { normalizeRotateY, type BuildTransform, type RotateY } from "./transform";
 import {
   emptyBuildRuntime,
@@ -353,6 +354,17 @@ export class BuildService {
     return this.countHaveItem(itemNameForBlock(blockName)) > 0;
   }
 
+  /** The blocks to place, under the names this server uses. */
+  private placeable(blocks: SchematicBlock[]): SchematicBlock[] {
+    const known = this.instance.bot?.registry.blocksByName;
+    return blocks
+      .filter((b) => !shouldSkipBlock(b.name, b.properties))
+      .map((b) => {
+        const name = known ? nameOnServer(b.name, (n) => n in known) : b.name;
+        return name === b.name ? b : { ...b, name };
+      });
+  }
+
   /** Materials from a block list (preview / pre-build). */
   materialsFor(blocks: SchematicBlock[]): MaterialNeed[] {
     const needMap = materialCounts(blocks);
@@ -407,7 +419,7 @@ export class BuildService {
   async previewMaterials(schematicId: string, versionHint?: string, transform?: BuildTransform) {
     const parsed = await loadParsedSchematic(schematicId, versionHint, transform);
     this.seedStockFromWorldMemory();
-    const blocks = parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties));
+    const blocks = this.placeable(parsed.blocks);
     return {
       meta: parsed.meta,
       materials: this.materialsFor(blocks),
@@ -481,7 +493,7 @@ export class BuildService {
         this.setPhase("acquiring", "material list…");
         report({ done: 0, total: 1, label: "material list…" });
         const parsed = await loadParsedSchematic(sid, version, opts.transform);
-        const blocks = parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties));
+        const blocks = this.placeable(parsed.blocks);
         const refresh = () => {
           this.runtime.materials = this.materialsFor(blocks);
           this.emit(true);
@@ -899,7 +911,7 @@ export class BuildService {
       this.setPhase("preparing", "loading schematic…");
       const parsed = await loadParsedSchematic(opts.schematicId, version, transform);
       this.runtime.schematicName = parsed.meta.name;
-      const blocks = orderBlocksPrinter(parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties)));
+      const blocks = orderBlocksPrinter(this.placeable(parsed.blocks));
 
       // Origin FIRST — the old code resolved it AFTER material gathering, so a
       // "here" build started wherever the gather walk ended, not where the user stood.
@@ -940,7 +952,7 @@ export class BuildService {
 
       // incremental need ledger (per-block full recount was O(n²) on big schematics)
       const needLedger = new Map<string, number>();
-      for (const j of jobs) needLedger.set(j.name, (needLedger.get(j.name) ?? 0) + 1);
+      for (const j of jobs) for (const [n, c] of materialsOf(j.name, j.block.properties)) needLedger.set(n, (needLedger.get(n) ?? 0) + c);
 
       this.seedStockFromWorldMemory();
       this.refreshMaterialsFromLedger(needLedger, true);
@@ -1027,7 +1039,9 @@ export class BuildService {
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
+      const freePlacing = guardRoutePlacing(trackedBot, (name) => this.instance.config.movement.scaffoldBlocks.includes(name));
       stopTracking = () => {
+        freePlacing();
         trackedBot.removeListener("blockUpdate", trackPlaced);
         guardStructure(trackedBot, null);
       };
@@ -1052,6 +1066,10 @@ export class BuildService {
       } catch {
         /* */
       }
+
+      // trapdoors, levers and the like while the temporary blocks still lead up to them; doors come last
+      const finishing = jobs.filter((j) => j.status !== "failed").map((j) => ({ wx: j.wx, wy: j.wy, wz: j.wz, name: j.name, props: j.block.properties }));
+      if (!team) await finishAll(this.instance, finishing, token, /_(door|fence_gate)$/);
 
       // ---- scaffold cleanup (honest accounting) ----
       this.flushEmit();
@@ -1081,10 +1099,16 @@ export class BuildService {
           }
         }
       });
+      cleanupRes.left += await putSlabsBack(this.instance, token, this.scaffolds);
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
       // in a team the last one shuts the doors
-      if (!token.cancelled && (!team || team.cleaned(this.instance.config.id))) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token);
+      const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
+      if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token);
+      if (last && !token.cancelled) {
+        const unfinished = await finishAll(this.instance, finishing, token);
+        if (unfinished) this.log().warn("Some blocks are not finished", `${unfinished} block(s) still need water, a flower or a click`);
+      }
 
       if (token.cancelled) {
         this.setPhase("cancelled", "cancelled");
@@ -1328,24 +1352,31 @@ export class BuildService {
     this.scaffolds.setPlanned(team ? team.cells : board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz, name: j.name })));
     const jobAt = new Map<string, BuildJob>(board.all.map((j) => [keyOf(j.wx, j.wy, j.wz), j]));
     /**
-     * The block this one hangs on (issue #16) is part of the build and still to come: a lantern
-     * placed before its ceiling would stand on the floor. Only waits for blocks that can be placed
-     * on their own, so two blocks never wait for each other.
+     * The block this one hangs on (issue #16) or has to be clicked against is part of the build and
+     * still to come: a lantern placed before its ceiling would stand on the floor, a log placed before
+     * the block under it would lie down. Two blocks never wait for each other.
      */
+    const comes = (x: number, y: number, z: number, seen: Set<string>): boolean => {
+      const key = keyOf(x, y, z);
+      if (seen.has(key) || seen.size > 40) return false;
+      seen.add(key);
+      const other = jobAt.get(key);
+      const theirs = !other && !ctx.team?.forced ? team?.isOpenAt(x, y, z) : null;
+      if (theirs) return !needsNeighbor(theirs.name, theirs.props);
+      if (!other || other.done) return false;
+      const props = other.block.properties;
+      if (!needsNeighbor(other.name, props)) return true;
+      return (preferredOffsets(other.name, props) ?? []).some(([dx, dy, dz]) => worldSolid(x + dx, y + dy, z + dz) || comes(x + dx, y + dy, z + dz, seen));
+    };
     const waitsForNeighbor = (job: BuildJob): boolean => {
       const props = job.block.properties;
-      if (!attachOffset(job.name, props) && wantedHalf(job.name, props) !== "top") return false;
-      const cells = preferredOffsets(job.name, props);
-      if (!cells) return false;
-      if (cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z))) return false;
-      return cells.some(([x, y, z]) => {
-        const other = jobAt.get(keyOf(job.wx + x, job.wy + y, job.wz + z));
-        const theirs = !other && !ctx.team?.forced ? team?.isOpenAt(job.wx + x, job.wy + y, job.wz + z) : null;
-        if (theirs) return !attachOffset(theirs.name, theirs.props) && wantedHalf(theirs.name, theirs.props) !== "top";
-        if (!other || other.done) return false;
-        const otherProps = other.block.properties;
-        return !attachOffset(other.name, otherProps) && wantedHalf(other.name, otherProps) !== "top";
-      });
+      const seen = new Set([keyOf(job.wx, job.wy, job.wz)]);
+      if (needsNeighbor(job.name, props)) {
+        const cells = preferredOffsets(job.name, props) ?? [];
+        return !cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z)) && cells.some(([x, y, z]) => comes(job.wx + x, job.wy + y, job.wz + z, seen));
+      }
+      // the walls beside a door decide on which side it opens
+      return hingeNeighbors(job.name, props).some(([x, y, z]) => !worldSolid(job.wx + x, job.wy + y, job.wz + z) && comes(job.wx + x, job.wy + y, job.wz + z, seen));
     };
 
     let stickyJob: BuildJob | null = null;
@@ -1381,7 +1412,7 @@ export class BuildService {
       if (watchdog.stalls > 0) watchdog.doneSinceStall++;
       board.complete(job, res);
       if (res !== "failed") team?.mark(myId, job.ord, true, res === "placed");
-      needLedger.set(job.name, Math.max(0, (needLedger.get(job.name) ?? 1) - 1));
+      for (const [n, c] of materialsOf(job.name, job.block.properties)) needLedger.set(n, Math.max(0, (needLedger.get(n) ?? c) - c));
       let evStatus: BuildPlacedBlock["status"] = res;
       if (res === "placed") {
         this.runtime.placed++;
@@ -1582,7 +1613,7 @@ export class BuildService {
         if (!ok) {
           team?.mark(myId, job.ord, false, job.status === "placed");
           board.reopen(job);
-          needLedger.set(job.name, (needLedger.get(job.name) ?? 0) + 1);
+          for (const [n, c] of materialsOf(job.name, job.block.properties)) needLedger.set(n, (needLedger.get(n) ?? 0) + c);
           if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
           else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
           solidKeys.delete(keyOf(job.wx, job.wy, job.wz));
@@ -1894,7 +1925,7 @@ export class BuildService {
       const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
       if (!ok) {
         ctx.board.reopen(job);
-        ctx.needLedger.set(job.name, (ctx.needLedger.get(job.name) ?? 0) + 1);
+        for (const [n, c] of materialsOf(job.name, job.block.properties)) ctx.needLedger.set(n, (ctx.needLedger.get(n) ?? 0) + c);
         if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
         else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
         reopened++;
@@ -1953,7 +1984,7 @@ export class BuildService {
       .filter((j) => j !== first)
       .map((job) => ({ job, d: printer ? job.ord : dist(job) }))
       .sort((a, b) => a.job.wy - b.job.wy || a.d - b.d)
-      .map((r) => r.job.name);
+      .flatMap((r) => materialsOf(r.job.name, r.job.block.properties).flatMap(([n, c]) => Array<string>(c).fill(n)));
     return planStage({
       upcoming: (first ? [first.name, ...rest] : rest).map(material),
       have: (name) => this.countHaveItem(itemNameForBlock(name)),

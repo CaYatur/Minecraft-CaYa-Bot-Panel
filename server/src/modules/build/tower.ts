@@ -32,6 +32,8 @@ export interface TowerWorld {
   special(x: number, y: number, z: number): boolean;
   /** the finished build has a block here */
   planned(x: number, y: number, z: number): boolean;
+  /** ground a tower harms: a path or farmland turns to dirt, a slab has to be taken out for it */
+  delicate?(x: number, y: number, z: number): boolean;
 }
 
 const EYE = 1.62;
@@ -81,12 +83,14 @@ export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
   return queue.length < 3000;
 }
 
+export const cellKey = (c: Cell) => `${c.x},${c.y},${c.z}`;
+
 /**
  * Where to walk so the target comes within reach: the nearest cell on foot, "none" when no place
  * around can be walked to, "unknown" when the target is far off or there may be a way up this simple
  * walk does not know (a ladder, water, a door).
  */
-export function findStand(world: TowerWorld, target: Cell, from: Cell): Cell | "none" | "unknown" {
+export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: ReadonlySet<string>): Cell | "none" | "unknown" {
   const RANGE = 16;
   if (Math.abs(target.x - from.x) > RANGE - SIDE || Math.abs(target.z - from.z) > RANGE - SIDE) return "unknown";
   const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
@@ -96,7 +100,7 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell): Cell | "
   for (let i = 0; i < queue.length; i++) {
     const c = queue[i]!;
     const inside = c.x === target.x && c.z === target.z && (c.y === target.y || c.y === target.y - 1);
-    if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH) return c;
+    if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH && !avoid?.has(cellKey(c))) return c;
     for (const next of walkSteps(world, c)) {
       if (!next) {
         // the pathfinder knows better; one far from the target does not lead up to it
@@ -140,7 +144,8 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
           Math.abs(groundY - from.y) * 3 +
           // from the target's own height the bot can step onto what it builds
           (target.y - footY) * 1.5 +
-          (world.planned(x, footY, z) || world.planned(x, footY + 1, z) ? 15 : 0);
+          (world.planned(x, footY, z) || world.planned(x, footY + 1, z) ? 15 : 0) +
+          (height > 0 && world.delicate?.(x, groundY - 1, z) ? 8 : 0);
         found.push({ x, z, groundY, footY, score });
       }
     }
@@ -152,6 +157,11 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
     if (!spots.some((s) => s.x === spot.x && s.z === spot.z)) spots.push(spot);
   }
   return spots;
+}
+
+/** How high the block fills its cell. */
+export function topOf(b: { shapes?: number[][] }): number {
+  return Math.max(0, ...(b.shapes ?? []).map((s) => s[4] ?? 0));
 }
 
 const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_door|.*_trapdoor|.*_fence_gate)$/;
@@ -170,7 +180,11 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
       return Boolean(b) && b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name);
     },
     special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? ""),
-    planned: (x, y, z) => scaffolds.isPlanned(x, y, z)
+    planned: (x, y, z) => scaffolds.isPlanned(x, y, z),
+    delicate: (x, y, z) => {
+      const b = at(x, y, z);
+      return Boolean(b) && (/^(dirt_path|grass_path|farmland)$/.test(b!.name) || topOf(b!) < 0.8);
+    }
   };
 }
 
