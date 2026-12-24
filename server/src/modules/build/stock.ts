@@ -1,6 +1,10 @@
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
+import type { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { TaskToken } from "../../core/TaskQueue";
+import { chestPartner, type BlockProps } from "./attach";
+import { standStill } from "./click";
 import { sleep } from "./maneuver";
 import { boundedOp, pathNear } from "./place";
 import type { BuildStorageInfo } from "./types";
@@ -14,11 +18,28 @@ import { v3 } from "./vec3util";
  * Snapshots are also forwarded to the persistent world memory (chestOpened).
  */
 
-const STORAGE_BLOCKS = new Set(["chest", "trapped_chest", "barrel"]);
+const CHEST = /^(trapped_|(waxed_)?((exposed|weathered|oxidized)_)?copper_)?chest$/;
+/** Chests further away are no stock: walking there costs more than it saves. */
+const STOCK_RANGE = 256;
 
 export function isStorageBlockName(name: string): boolean {
   const n = name.replace(/^minecraft:/, "");
-  return STORAGE_BLOCKS.has(n) || n.endsWith("_shulker_box") || n === "shulker_box";
+  return CHEST.test(n) || n === "barrel" || n.endsWith("_shulker_box") || n === "shulker_box";
+}
+
+type At = { x: number; y: number; z: number };
+
+/** The other half of a double chest; both halves open the same window. */
+export function otherHalf(bot: Pick<Bot, "blockAt">, block: Block): Vec3 | null {
+  if (!CHEST.test(block.name)) return null;
+  const props = block.getProperties() as BlockProps;
+  if (props.type !== undefined) {
+    const at = chestPartner(props);
+    return at && block.position.offset(...at);
+  }
+  // before 1.13 the block has no such property, and two chests side by side are always one
+  const sides = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([x, z]) => block.position.offset(x, 0, z));
+  return sides.find((p) => bot.blockAt(p)?.name === block.name) ?? null;
 }
 
 export interface StockContainer {
@@ -29,8 +50,9 @@ export interface StockContainer {
   blockName: string;
   /** item name → count */
   items: Map<string, number>;
+  /** when somebody last looked into it */
   updatedAt: number;
-  /** loaded from persistent world memory; not yet verified this session */
+  /** from the memory of the program; the bot has not looked into it itself */
   seeded: boolean;
   /** consecutive open failures — skipped after 2 */
   failures: number;
@@ -57,11 +79,34 @@ function keyOf(x: number, y: number, z: number, dimension: string): string {
   return `${dimension}:${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
 }
 
+function countItems(items: Iterable<{ name: string; count: number }>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const it of items) {
+    const n = it.name.replace(/^minecraft:/, "");
+    out.set(n, (out.get(n) ?? 0) + it.count);
+  }
+  return out;
+}
+
+export interface RememberedChest extends At {
+  dimension: string;
+  items: { name: string; count: number }[];
+  updatedAt?: number;
+}
+
 export class ChestStockIndex {
   private containers = new Map<string, StockContainer>();
 
+  /** `here` = where the bot is now: only what it can walk to is stock. */
+  constructor(private readonly here: () => { dimension: string; position: At | null }) {}
+
   clear() {
     this.containers.clear();
+  }
+
+  /** A new build may try the containers again that could not be reached or opened. */
+  tryAllAgain() {
+    for (const c of this.containers.values()) c.failures = 0;
   }
 
   get size(): number {
@@ -72,48 +117,76 @@ export class ChestStockIndex {
     return [...this.containers.values()];
   }
 
-  toInfo(lastScanAt: number | null): BuildStorageInfo {
-    return { containers: this.containers.size, lastScanAt };
+  /** Containers the bot can use from where it is, nearest first. */
+  usable(): StockContainer[] {
+    const { dimension, position } = this.here();
+    const far = (c: At) => (position ? Math.hypot(c.x - position.x, c.y - position.y, c.z - position.z) : 0);
+    return this.list()
+      .filter((c) => c.failures < 2 && c.dimension === dimension && far(c) <= STOCK_RANGE)
+      .sort((a, b) => far(a) - far(b));
   }
 
-  /** Seed known container positions/contents from persistent world memory. */
-  seed(rows: Array<{ x: number; y: number; z: number; dimension: string; items: { name: string; count: number }[] }>, dimension: string) {
+  toInfo(lastScanAt: number | null): BuildStorageInfo {
+    return { containers: this.usable().length, lastScanAt };
+  }
+
+  /**
+   * Takes over what the program remembers of chests, also what other bots have seen in them since, and drops
+   * what is gone and every second half of a double chest.
+   */
+  refresh(rows: RememberedChest[], bot: Pick<Bot, "blockAt"> | null) {
+    const { dimension } = this.here();
     for (const row of rows) {
-      if (row.dimension && row.dimension !== dimension) continue;
-      const k = keyOf(row.x, row.y, row.z, dimension);
-      if (this.containers.has(k)) continue;
+      const k = keyOf(row.x, row.y, row.z, row.dimension || dimension);
+      const known = this.containers.get(k);
+      if (known && known.updatedAt >= (row.updatedAt ?? 0)) continue;
       this.containers.set(k, {
         x: Math.floor(row.x),
         y: Math.floor(row.y),
         z: Math.floor(row.z),
-        dimension,
-        blockName: "chest",
-        items: new Map(row.items.map((i) => [i.name.replace(/^minecraft:/, ""), i.count])),
-        updatedAt: 0,
+        dimension: row.dimension || dimension,
+        blockName: known?.blockName ?? "chest",
+        items: countItems(row.items),
+        updatedAt: row.updatedAt ?? 0,
         seeded: true,
         failures: 0
       });
     }
+    const same = (a: StockContainer, b: StockContainer) => a.items.size === b.items.size && [...a.items].every(([n, count]) => b.items.get(n) === count);
+    for (const c of this.list()) {
+      const block = c.dimension === dimension ? bot?.blockAt(v3(c.x, c.y, c.z)) : null;
+      if (block && !isStorageBlockName(block.name)) {
+        this.remove(c.x, c.y, c.z, c.dimension);
+        continue;
+      }
+      // out of sight: two neighbours with the same things in them are one double chest
+      const half = block && bot ? otherHalf(bot, block) : null;
+      const beside = block ? (half ? [half] : []) : [v3(c.x + 1, c.y, c.z), v3(c.x, c.y, c.z + 1)];
+      for (const p of beside) {
+        const other = this.containers.get(keyOf(p.x, p.y, p.z, c.dimension));
+        if (other && other.updatedAt <= c.updatedAt && (half || same(c, other))) this.remove(p.x, p.y, p.z, c.dimension);
+      }
+    }
   }
 
-  record(x: number, y: number, z: number, dimension: string, blockName: string, items: ContainerItem[]) {
-    const k = keyOf(x, y, z, dimension);
-    const merged = new Map<string, number>();
-    for (const it of items) {
-      const n = it.name.replace(/^minecraft:/, "");
-      merged.set(n, (merged.get(n) ?? 0) + it.count);
-    }
-    this.containers.set(k, {
+  /** What is in a container; `half` = the other half of a double chest, which has the same things in it. */
+  record(x: number, y: number, z: number, dimension: string, blockName: string, items: Array<{ name: string; count: number }>, half: At | null = null) {
+    if (half) this.remove(half.x, half.y, half.z, dimension);
+    this.containers.set(keyOf(x, y, z, dimension), {
       x: Math.floor(x),
       y: Math.floor(y),
       z: Math.floor(z),
       dimension,
       blockName: blockName.replace(/^minecraft:/, ""),
-      items: merged,
+      items: countItems(items),
       updatedAt: Date.now(),
       seeded: false,
       failures: 0
     });
+  }
+
+  itemsIn(x: number, y: number, z: number, dimension: string): { name: string; count: number }[] {
+    return [...(this.containers.get(keyOf(x, y, z, dimension))?.items ?? [])].map(([name, count]) => ({ name, count }));
   }
 
   remove(x: number, y: number, z: number, dimension: string) {
@@ -143,37 +216,18 @@ export class ChestStockIndex {
     c.updatedAt = Date.now();
   }
 
-  /** Total stock of any of the names across indexed containers. */
+  /** Total stock of any of the names in the containers the bot can use. */
   stockOf(names: Iterable<string>): number {
     const set = new Set([...names].map((n) => n.replace(/^minecraft:/, "")));
     let total = 0;
-    for (const c of this.containers.values()) {
-      if (c.failures >= 2) continue;
-      for (const n of set) total += c.items.get(n) ?? 0;
-    }
+    for (const c of this.usable()) for (const n of set) total += c.items.get(n) ?? 0;
     return total;
   }
 
-  /** Containers holding any of the names, nearest first. */
-  containersWith(names: Iterable<string>, from: { x: number; y: number; z: number }): StockContainer[] {
-    const set = new Set([...names].map((n) => n.replace(/^minecraft:/, "")));
-    const out: StockContainer[] = [];
-    for (const c of this.containers.values()) {
-      if (c.failures >= 2) continue;
-      let has = false;
-      for (const n of set) {
-        if ((c.items.get(n) ?? 0) > 0) {
-          has = true;
-          break;
-        }
-      }
-      if (has) out.push(c);
-    }
-    out.sort(
-      (a, b) =>
-        Math.hypot(a.x - from.x, a.y - from.y, a.z - from.z) - Math.hypot(b.x - from.x, b.y - from.y, b.z - from.z)
-    );
-    return out;
+  /** Usable containers holding any of the names, nearest first. */
+  containersWith(names: Iterable<string>): StockContainer[] {
+    const list = [...names].map((n) => n.replace(/^minecraft:/, ""));
+    return this.usable().filter((c) => list.some((n) => (c.items.get(n) ?? 0) > 0));
   }
 }
 
@@ -204,24 +258,44 @@ function containerItems(container: OpenContainer): ContainerItem[] {
   return [];
 }
 
-/** Snapshot one container into the index + persistent world memory. */
-function recordSnapshot(
+/** Walks to a container; null when it is not there any more. */
+async function comeToContainer(instance: BotInstance, at: At, token: TaskToken): Promise<Block | null> {
+  const bot = requireBot(instance);
+  const middle = v3(at.x + 0.5, at.y, at.z + 0.5);
+  // a sprinting bot makes five blocks a second, uphill and around things about half of that
+  await pathNear(instance, middle.x, middle.y, middle.z, 3.0, token, { clearGoal: true, timeoutMs: 9_000 + bot.entity.position.distanceTo(middle) * 400 });
+  const block = bot.blockAt(v3(at.x, at.y, at.z));
+  if (block && !isStorageBlockName(block.name)) return null;
+  // not loaded is not gone, and nothing opens from far away
+  if (!block || bot.entity.position.distanceTo(middle) > 5) throw new Error("no way to it");
+  await standStill(bot);
+  await sleep(80);
+  return block;
+}
+
+/** Opens a container, looks at what is in it and does something with it; the others learn how it was left. */
+async function visit(
   instance: BotInstance,
   index: ChestStockIndex,
-  pos: { x: number; y: number; z: number },
-  blockName: string,
-  items: ContainerItem[]
+  block: Block,
+  work: (container: OpenContainer, items: ContainerItem[]) => Promise<void> = async () => {}
 ) {
+  const bot = requireBot(instance);
+  const { x, y, z } = block.position;
   const dimension = instance.runtime.dimension;
-  index.record(pos.x, pos.y, pos.z, dimension, blockName, items);
-  instance.emit("chestOpened", {
-    serverId: instance.config.serverId,
-    x: Math.floor(pos.x),
-    y: Math.floor(pos.y),
-    z: Math.floor(pos.z),
-    dimension,
-    items: items.map((i) => ({ name: i.name, count: i.count }))
-  });
+  const container = await openContainerAt(bot, block);
+  try {
+    const items = containerItems(container);
+    index.record(x, y, z, dimension, block.name, items, otherHalf(bot, block));
+    await work(container, items);
+  } finally {
+    try {
+      container.close();
+    } catch {
+      /* no-op */
+    }
+    instance.emit("chestOpened", { serverId: instance.config.serverId, x, y, z, dimension, items: index.itemsIn(x, y, z, dimension) });
+  }
 }
 
 /**
@@ -268,28 +342,18 @@ export async function scanNearbyStorage(
 
     onActivity(`Marking storage: @${pos.x},${pos.y},${pos.z}`);
     try {
-      await pathNear(instance, pos.x + 0.5, pos.y, pos.z + 0.5, 3.0, token, { clearGoal: true, timeoutMs: 9_000 });
-      const block = bot.blockAt(pos);
-      if (!block || !isStorageBlockName(block.name)) {
+      const block = await comeToContainer(instance, pos, token);
+      if (!block) {
         index.remove(pos.x, pos.y, pos.z, dimension);
         continue;
       }
-      bot.pathfinder?.setGoal(null);
-      bot.clearControlStates();
-      await sleep(80);
-      const container = await openContainerAt(bot, block);
-      try {
-        recordSnapshot(instance, index, pos, block.name, containerItems(container));
-        scanned++;
-      } finally {
-        try {
-          container.close();
-        } catch {
-          /* no-op */
-        }
-      }
+      await visit(instance, index, block);
+      const half = otherHalf(bot, block);
+      if (half) visited.add(`${half.x},${half.y},${half.z}`);
+      scanned++;
       await sleep(60);
     } catch (e) {
+      if (token.cancelled) throw e;
       index.noteFailure(pos.x, pos.y, pos.z, dimension);
       instance
         .getLogger()
@@ -359,7 +423,7 @@ export async function fetchManyFromStorage(
     const open = list.filter((w) => stillNeeded(w) > 0);
     if (!open.length) break;
     const allNames = open.flatMap((w) => [...w.names]);
-    const target = index.containersWith(allNames, bot.entity.position)[0];
+    const target = index.containersWith(allNames)[0];
     if (!target) break;
 
     const space = Math.max(...allNames.map((n) => inventorySpaceFor(bot, n)));
@@ -370,23 +434,12 @@ export async function fetchManyFromStorage(
 
     onActivity(`Fetching from storage: @${target.x},${target.y},${target.z}`);
     try {
-      await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, 3.0, token, {
-        clearGoal: true,
-        timeoutMs: 12_000
-      });
-      const block = bot.blockAt(v3(target.x, target.y, target.z));
-      if (!block || !isStorageBlockName(block.name)) {
+      const block = await comeToContainer(instance, target, token);
+      if (!block) {
         index.remove(target.x, target.y, target.z, dimension);
         continue;
       }
-      bot.pathfinder?.setGoal(null);
-      bot.clearControlStates();
-      await sleep(80);
-      const container = await openContainerAt(bot, block);
-      try {
-        // fresh snapshot first — ledger may be stale
-        const live = containerItems(container);
-        recordSnapshot(instance, index, target, block.name, live);
+      await visit(instance, index, block, async (container, live) => {
         for (const w of open) {
           let need = stillNeeded(w);
           for (const it of live) {
@@ -402,14 +455,9 @@ export async function fetchManyFromStorage(
             await sleep(60);
           }
         }
-      } finally {
-        try {
-          container.close();
-        } catch {
-          /* no-op */
-        }
-      }
+      });
     } catch (e) {
+      if (token.cancelled) throw e;
       index.noteFailure(target.x, target.y, target.z, dimension);
       instance
         .getLogger()
@@ -457,31 +505,17 @@ export async function makeInventoryRoom(
     return false;
   };
 
-  const candidates = index
-    .list()
-    .filter((c) => c.dimension === dimension && c.failures < 2)
-    .sort(
-      (a, b) =>
-        bot.entity.position.distanceTo(v3(a.x, a.y, a.z)) - bot.entity.position.distanceTo(v3(b.x, b.y, b.z))
-    );
-
-  for (const target of candidates) {
+  for (const target of index.usable()) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     if (bot.inventory.emptySlotCount() >= slotsWanted) return true;
     onActivity(`Depositing extras: @${target.x},${target.y},${target.z}`);
     try {
-      await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, 3.0, token, {
-        clearGoal: true,
-        timeoutMs: 10_000
-      });
-      const block = bot.blockAt(v3(target.x, target.y, target.z));
-      if (!block || !isStorageBlockName(block.name)) {
+      const block = await comeToContainer(instance, target, token);
+      if (!block) {
         index.remove(target.x, target.y, target.z, dimension);
         continue;
       }
-      const container = await openContainerAt(bot, block);
-      try {
-        recordSnapshot(instance, index, target, block.name, containerItems(container));
+      await visit(instance, index, block, async (container) => {
         for (const it of bot.inventory.items()) {
           if ((container.emptySlotCount?.() ?? bot.inventory.emptySlotCount()) >= slotsWanted) break;
           if (isProtected(it.name)) continue;
@@ -495,14 +529,9 @@ export async function makeInventoryRoom(
             break; // container full
           }
         }
-      } finally {
-        try {
-          container.close();
-        } catch {
-          /* no-op */
-        }
-      }
-    } catch {
+      });
+    } catch (e) {
+      if (token.cancelled) throw e;
       index.noteFailure(target.x, target.y, target.z, dimension);
     }
   }

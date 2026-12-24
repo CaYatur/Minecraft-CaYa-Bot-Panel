@@ -263,6 +263,13 @@ export function goesAfterDoor(name: string, props: BlockProps | undefined, besid
 const CLOCKWISE: Record<string, string> = { north: "east", east: "south", south: "west", west: "north" };
 const sameCell = (a: Offset | null, b: Offset | null) => a === b || Boolean(a && b && a.every((v, i) => v === b[i]));
 
+/** Where the other half of a double chest stands; null for a single one. */
+export function chestPartner(props: BlockProps): Offset | null {
+  const right = CLOCKWISE[String(props.facing ?? "")];
+  if (!right || (props.type !== "left" && props.type !== "right")) return null;
+  return FACING[props.type === "left" ? right : oppositeFacing(right)] ?? null;
+}
+
 /**
  * A chest joins a single one beside it on its own, but not while the player sneaks: then it only joins the
  * one it is clicked on. True = sneak for this click, false = do not, null = it comes out wrong either way.
@@ -272,7 +279,7 @@ export function chestSneak(props: BlockProps, at: Offset, opens: boolean, single
   const facing = String(props.facing ?? "");
   const [cw, ccw] = [FACING[CLOCKWISE[facing] ?? ""], FACING[oppositeFacing(CLOCKWISE[facing] ?? "")]];
   if (!cw || !ccw) return opens;
-  const half = props.type === "left" ? cw : props.type === "right" ? ccw : null;
+  const half = chestPartner(props);
   // the first half stands alone until the other one comes
   const wanted = half && single(half) === facing ? half : null;
   const alone = single(cw) === facing ? cw : single(ccw) === facing ? ccw : null;

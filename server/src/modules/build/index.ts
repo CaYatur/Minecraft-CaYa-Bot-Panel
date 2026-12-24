@@ -137,7 +137,7 @@ export class BuildService {
   private runtime: BuildRuntime = emptyBuildRuntime();
   private scaffolds = new ScaffoldTracker();
   /** live chest/shulker stock ledger (survival material planning) */
-  readonly stock = new ChestStockIndex();
+  readonly stock = new ChestStockIndex(() => ({ dimension: this.instance.runtime.dimension, position: this.instance.bot?.entity?.position ?? null }));
   private session: BuildSession | null = null;
   private lastScanAt: number | null = null;
   private resumeTimer: NodeJS.Timeout | null = null;
@@ -440,8 +440,7 @@ export class BuildService {
 
   private seedStockFromWorldMemory() {
     try {
-      const rows = this.instance.getKnownChests?.() ?? [];
-      this.stock.seed(rows, this.instance.runtime.dimension);
+      this.stock.refresh(this.instance.getKnownChests?.() ?? [], this.instance.bot);
     } catch {
       /* seed is best-effort */
     }
@@ -1039,6 +1038,7 @@ export class BuildService {
       if (!creative && !session.begun) {
         // mark nearby storage so chest stock counts as available material
         this.setPhase("acquiring", "marking nearby storage…");
+        this.stock.tryAllAgain();
         try {
           await scanNearbyStorage(
             this.instance,

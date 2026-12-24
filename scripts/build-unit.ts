@@ -5,6 +5,7 @@
 import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
+import { ChestStockIndex } from "../server/src/modules/build/stock";
 import { findStand, isShutIn, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import * as path from "path";
 import type { Bot } from "mineflayer";
@@ -383,6 +384,61 @@ async function pausedQueue() {
 }
 
 /** A fight, a lost connection or a second start in the middle of a build. */
+/** What lies in chests counts as material: every chest once, and only those the bot can go to. */
+async function stock() {
+  const planks = (...counts: number[]) => counts.map((count) => ({ name: "oak_planks", count }));
+  const chest = (x: number, items: Array<{ name: string; count: number }>, more = {}) => ({ x, y: 64, z: 9, dimension: "overworld", items, updatedAt: 1, ...more });
+  const w = fakeWorld();
+  const here = { dimension: "overworld", position: { x: 0, y: 64, z: 9 } };
+  const seen = (rows: ReturnType<typeof chest>[], bot: { blockAt: unknown } | null = null) => {
+    const index = new ChestStockIndex(() => here);
+    index.refresh(rows, bot as never);
+    return index;
+  };
+  assert("remembered stacks of the same thing add up", seen([chest(5, planks(64, 64, 10))]).stockOf(["oak_planks"]) === 138);
+  assert("chests in another dimension or far away are no stock", seen([chest(5, planks(9)), chest(9, planks(64), { dimension: "the_nether" }), chest(400, planks(64))]).stockOf(["oak_planks"]) === 9);
+  const index = seen([chest(5, planks(9))]);
+  index.refresh([chest(5, planks(20), { updatedAt: 2 })], null);
+  assert("what was put into a chest since then counts too", index.stockOf(["oak_planks"]) === 20);
+  assert("two halves of a chest out of sight count once", seen([chest(5, planks(40)), chest(6, planks(40)), chest(7, planks(3))]).stockOf(["oak_planks"]) === 43);
+  w.set(5, 64, 9, "chest", { facing: "north", type: "left" });
+  w.set(6, 64, 9, "chest", { facing: "north", type: "right" });
+  w.set(7, 64, 9, "chest", { facing: "north" });
+  w.set(9, 64, 9, "barrel");
+  const near = seen([chest(5, planks(40)), chest(6, planks(12), { updatedAt: 2 }), chest(7, planks(12)), chest(8, planks(64)), chest(9, planks(12)), chest(10, planks(12))], { blockAt: (p: Vec3) => (p.x === 10 ? null : w.bot.blockAt(p)) });
+  assert("in sight the blocks tell what belongs together and what is gone", near.stockOf(["oak_planks"]) === 48, String(near.stockOf(["oak_planks"])));
+
+  // a double chest with 40 planks behind the house
+  let inside = 40;
+  let opened = 0;
+  const hut: PlannedBlock[] = [0, 1, 2, 3].flatMap((dy) => [0, 1, 2].flatMap((dx) => [0, 1, 2].filter((dz) => dx % 2 === 0 || dz % 2 === 0).map((dz) => ({ dx, dy, dz, name: "oak_planks" }))));
+  Object.assign(w.bot, {
+    findBlocks: ({ matching }: { matching(b: { name: string }): boolean }) => [5, 6].map((x) => new Vec3(x, 64, 9)).filter((p) => matching(w.bot.blockAt(p))),
+    openContainer: async () => {
+      opened++;
+      return {
+        containerItems: () => (inside ? [{ name: "oak_planks", count: inside, type: 1 }] : []),
+        items: () => w.bot.inventory.items(),
+        emptySlotCount: () => 30,
+        withdraw: async (_type: number, _meta: null, n: number) => {
+          inside -= n;
+          w.bag.set("oak_planks", (w.bag.get("oak_planks") ?? 0) + n);
+        },
+        close() {}
+      };
+    }
+  });
+  const told: Array<{ items: unknown[] }> = [];
+  w.instance.on("chestOpened", (e: { items: unknown[] }) => told.push(e));
+  w.service.enqueueScanStorage(32);
+  await w.finish();
+  assert("a double chest is opened once and counted once", w.service.stock.stockOf(["oak_planks"]) === 40 && opened === 1, `${w.service.stock.stockOf(["oak_planks"])} ${opened}`);
+  w.order(hut);
+  await w.finish();
+  assert("the build takes its planks from the chest", inside === 8 && w.service.getRuntime().phase === "done" && !w.wrong(hut).length, `${inside} ${w.service.getRuntime().label}`);
+  assert("others hear what is left in it", JSON.stringify(told[told.length - 1]!.items) === JSON.stringify(planks(8)), JSON.stringify(told));
+}
+
 /** A hungry bot eats while it builds: the server lets it eat only while the food stays in the hand. */
 async function meals() {
   const bot = {} as Bot;
@@ -738,6 +794,7 @@ async function main() {
   chests();
   await placing();
   await wholeBuilds();
+  await stock();
   await meals();
   await pausedQueue();
   await interrupted();
