@@ -94,17 +94,17 @@ async function main() {
   const v1204 = compatInfoFor("1.20.4");
   assert("1.20.4 needs no tick_end, input or attribute fix", !v1204.tickEnd && !v1204.fullInput && v1204.attributeFix === null);
 
-  // packet order inside one tick: input → movement → tick_end
+  // packet order inside one tick: input → sprint → movement → tick_end
   {
     const { client, sent, tick } = fakeBot("26.1");
     tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("position", { x: 0, y: 64, z: 1, onGround: true, flags: { onGround: true } });
     await flush();
     const names = sent.map((s) => s.name).join(",");
-    assert("tick order is player_input, position_look, tick_end", names === "player_input,position_look,tick_end", names);
+    assert("tick order is player_input, sprint, position_look, tick_end", names === "player_input,entity_action,position_look,tick_end", names);
     const input = sent[0]?.params.inputs as Record<string, boolean>;
     assert("player_input carries forward and sprint", input?.forward === true && input?.sprint === true && input?.jump === false);
-    assert("the movement packet carries the simulated yaw", sent[1]?.params.yaw === Math.fround(90), String(sent[1]?.params.yaw));
+    assert("the movement packet carries the simulated yaw", sent[2]?.params.yaw === Math.fround(90), String(sent[2]?.params.yaw));
 
     sent.length = 0;
     tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
@@ -124,21 +124,44 @@ async function main() {
   {
     const { client, sent, tick } = fakeBot("26.1");
     client.write("entity_action", { entityId: 1, actionId: 3, jumpBoost: 0 });
-    assert("start sprinting (legacy 3) goes out by name", sent[0]?.params.actionId === "start_sprinting", JSON.stringify(sent[0]));
+    assert("sprinting waits for the tick", sent.length === 0);
+    const run = (sprint: boolean) => tick({ control: control({ forward: true, sprint }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    const sprints = () => sent.filter((s) => s.name === "entity_action").map((s) => s.params.actionId).join();
+    run(true);
+    assert("start sprinting (legacy 3) goes out by name", sprints() === "start_sprinting", JSON.stringify(sent));
+    await flush();
+    sent.length = 0;
+    // the route finder lets go of the key and presses it again, all within one tick
+    for (const a of [4, 3, 4, 3]) client.write("entity_action", { entityId: 1, actionId: a, jumpBoost: 0 });
+    run(true);
+    await flush();
+    assert("a key let go and pressed again within a tick is not sent", sprints() === "", sprints());
+    client.write("use_entity", { target: 5, mouse: 1 });
+    for (const a of [4, 3]) client.write("entity_action", { entityId: 1, actionId: a, jumpBoost: 0 });
+    run(true);
+    await flush();
+    run(true);
+    await flush();
+    assert("after a hit it starts the sprint anew, once", sprints() === "start_sprinting", sprints());
+    client.emit("respawn", {});
+    sent.length = 0;
+    run(true);
+    await flush();
+    assert("a new body starts to sprint again", sprints() === "start_sprinting", sprints());
     sent.length = 0;
     client.write("entity_action", { entityId: 1, actionId: 0, jumpBoost: 0 });
     client.write("player_input", { inputs: { shift: true } });
     assert("legacy sneak action and partial player_input are dropped", sent.length === 0, JSON.stringify(sent));
 
-    tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    run(true);
     client.write("entity_action", { entityId: 1, actionId: 4, jumpBoost: 0 });
     await flush();
     assert("a mid-tick sprint stop waits for the next tick", !sent.some((s) => s.name === "entity_action"));
     sent.length = 0;
-    tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    run(false);
     assert(
-      "the deferred sprint stop goes first in the next tick",
-      sent[0]?.name === "entity_action" && sent[0]?.params.actionId === "stop_sprinting",
+      "the sprint stop goes out with the next tick, after the keys",
+      sent[0]?.name === "player_input" && sent[1]?.params.actionId === "stop_sprinting",
       JSON.stringify(sent.map((s) => s.name))
     );
   }
@@ -148,11 +171,16 @@ async function main() {
     const { client, sent, tick } = fakeBot("1.20.4");
     tick({ control: control({ forward: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("entity_action", { entityId: 1, actionId: 3, jumpBoost: 0 });
+    client.write("entity_action", { entityId: 1, actionId: 0, jumpBoost: 0 });
     await flush();
     assert("1.20.4: no tick_end or player_input", !sent.some((s) => s.name === "tick_end" || s.name === "player_input"));
-    assert("1.20.4: entity_action number untouched", sent.find((s) => s.name === "entity_action")?.params.actionId === 3);
+    assert("1.20.4: sneaking goes out as it is", sent.filter((s) => s.name === "entity_action").map((s) => s.params.actionId).join() === "0");
     sent.length = 0;
-    tick({ control: control({ forward: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    tick({ control: control({ forward: true, sprint: true }), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    await flush();
+    assert("1.20.4: sprinting goes out with the tick", sent.filter((s) => s.name === "entity_action").length === 1);
+    sent.length = 0;
+    tick({ control: control({ forward: true, sprint: true }), yaw: Math.PI / 2, pitch: 0, onGround: true, isCollidedHorizontally: false });
     client.write("position_look", { x: 0, y: 64, z: 1, yaw: 12, pitch: 0, onGround: true });
     await flush();
     assert(

@@ -13,8 +13,10 @@ import type { Bot } from "mineflayer";
  *    turns ~8.6° per tick: the bot says "facing north" while walking east.
  * 4. `entity_action` ids were renumbered in 1.21.6; mineflayer still sends the old
  *    numbers, so "start sprinting" (3) arrives as "start riding jump".
- * 5. Sprint toggles made after a tick's simulation went out before that tick's
- *    position, so the server applied them one tick early.
+ * 5. Sprint toggles went out as they were made: before the position of the tick
+ *    already simulated, and several times per tick while the route finder presses
+ *    and releases the key. The game sends one at most, when a tick starts with
+ *    another state than the last one.
  * 6. 1.21.2+ teleports carry a velocity of their own, which mineflayer ignores.
  * 7. 1.21+ attribute ids are decoded with a shifted name table (movement speed
  *    arrives as "scale"), so speed effects never reached the physics.
@@ -23,7 +25,7 @@ import type { Bot } from "mineflayer";
  *    near 0,0 or facing the wrong way. Fixed upstream in mineflayer 4.39.1.
  *
  * Every packet below describes exactly the state the physics simulated in that
- * tick, in vanilla order: input → movement → tick_end.
+ * tick, in vanilla order: input → sprint → movement → tick_end.
  */
 
 type Params = Record<string, unknown>;
@@ -101,6 +103,9 @@ function mapperNames(type: unknown): Record<string, string> | null {
     return null;
   }
 }
+
+/** Starting or stopping to sprint; 3 and 4 in the numbering mineflayer uses on every version. */
+const isSprint = (action: unknown, info: CompatInfo) => /sprint/.test(String(action)) || (!info.entityActionNames && (action === 3 || action === 4));
 
 export interface CompatInfo {
   tickEnd: boolean;
@@ -220,7 +225,10 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   let sentYaw: number | null = null;
   let sentPitch: number | null = null;
   let lastInput = "";
-  const deferred: Array<[string, Params]> = [];
+  /** what the server believes, and whether a hit made it drop the sprint */
+  let sentSprint = false;
+  let hitSince = false;
+  let toggled = false;
 
   const writeOwn = (name: string, params: Params) => {
     own = true;
@@ -258,10 +266,11 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       if (!legacy || !info.entityActionNames.has(legacy)) return; // sneak lives in player_input now
       params = { ...params, actionId: legacy };
     }
-    if (name === "entity_action" && inTick && /sprint/.test(String(params?.actionId))) {
-      deferred.push([name, params]); // belongs to the next simulated tick
+    if (name === "entity_action" && params && isSprint(params.actionId, info)) {
+      toggled = true; // goes out with the next simulated tick
       return;
     }
+    if (name === "use_entity" || name === "attack") hitSince = true;
     if (MOVE_PACKETS.has(name) && params) {
       if (inTick && sim) {
         if (sentYaw !== sim.yaw || sentPitch !== sim.pitch) {
@@ -298,10 +307,6 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     onTick(state) {
       endTick(); // catch-up loop: the previous tick closes first
       if (!info || !playing()) return;
-      while (deferred.length) {
-        const [n, p] = deferred.shift()!;
-        writeOwn(n, p);
-      }
       if (info.fullInput) {
         const c = state.control;
         const inputs = {
@@ -318,6 +323,16 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
           lastInput = key;
           writeOwn("player_input", { inputs });
         }
+      }
+      if (bot.entity) {
+        const sprint = !!state.control.sprint;
+        // a hit ends the sprint on the server; pressing the key again starts it anew
+        if (sprint !== sentSprint || (sprint && toggled && hitSince)) {
+          writeOwn("entity_action", { entityId: bot.entity.id, actionId: sprint ? "start_sprinting" : "stop_sprinting", jumpBoost: 0 });
+          sentSprint = sprint;
+          hitSince = false;
+        }
+        toggled = false;
       }
       // Yaw sync and tick_end were measured on 1.21.2+ only; older servers keep
       // mineflayer's packets (their anti-cheats were not tested).
@@ -391,6 +406,11 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       normalizeEntityTeleport(packet, bot.entities?.[packet.entityId as number] as unknown as TeleportedEntity | undefined);
     });
   }
+
+  // a new body does not sprint
+  client.on("respawn", () => {
+    sentSprint = false;
+  });
 
   bot.once("login", () => {
     try {
