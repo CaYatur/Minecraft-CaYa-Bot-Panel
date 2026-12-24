@@ -4,6 +4,7 @@ import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
+import type { GatherJob } from "./job";
 import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
 import { ringSearch } from "./ringSearch";
@@ -106,7 +107,7 @@ export async function runMine(
   token: TaskToken,
   report: ProgressFn,
   countMode: "add" | "target",
-  job?: { target?: number }
+  job?: GatherJob
 ): Promise<void> {
   const bot = instance.bot;
   if (!bot || instance.status !== "online") throw new Error("Bot offline");
@@ -118,8 +119,8 @@ export async function runMine(
   const countNow = () => bot.inventory.items().reduce((n, i) => n + (inventoryNames.has(i.name) ? i.count : 0), 0);
   const at: LookAt = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false);
   const start = countNow();
-  const target = job?.target ?? (countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount));
-  if (job) job.target = target;
+  const asked = countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount);
+  let target = job?.target(start, asked) ?? asked;
   const wanted = Math.max(0, target - start);
   let got = start;
   report({ done: 0, total: wanted, label: `${oreName}: inventory ${start}, target ${target}` });
@@ -155,7 +156,12 @@ export async function runMine(
   let lastProblem = "";
   while (got < target) {
     checkCancel();
-    if (job) await makeRoomFor(instance, (n) => inventoryNames.has(n), token, report);
+    if (job) {
+      await makeRoomFor(instance, (n) => inventoryNames.has(n), token, report);
+      got = countNow();
+      target = job.target(got, target);
+      if (got >= target) break;
+    }
     byLava = 0;
     let block = find(bot, mode === "utility" ? 64 : 32);
     if (!block && mode === "legit") {

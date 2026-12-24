@@ -139,10 +139,10 @@ export class TaskQueue extends EventEmitter {
     return false;
   }
 
-  /** What the user asked for and is not done yet, to go on with later. */
+  /** What is not done yet, to go on with later. */
   unfinishedJobs(): Array<{ def: TaskDef; makeRunner: () => TaskRunner }> {
     return [this.current, ...this.queue]
-      .filter((t): t is InternalTask => t !== null && !t.token.cancelled && t.def.priority === PRIORITY.USER && t.def.requeueOnPreempt !== false)
+      .filter((t): t is InternalTask => t !== null && !t.token.cancelled && t.def.requeueOnPreempt !== false)
       .map((t) => ({ def: t.def, makeRunner: t.makeRunner }));
   }
 

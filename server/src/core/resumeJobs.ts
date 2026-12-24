@@ -12,10 +12,13 @@ export interface Place {
   dimension: string;
 }
 
-/** Fights and following have their own memory, and so has a build; the rest goes on after a lost connection. */
+/**
+ * Fights and following have their own memory, and so has a build. Withdraw, fetch and drop would
+ * hand out the full number once more.
+ */
 const RESUMABLE = new Set([
-  "goto", "parkour-goto", "collect-wood", "collect-block", "collect-drops", "mine", "craft", "deposit", "withdraw",
-  "hunt", "cook", "acquire-food", "till", "plant", "harvest", "farm-cycle", "fetch", "fishing"
+  "goto", "parkour-goto", "collect-wood", "collect-block", "collect-drops", "mine", "craft", "deposit",
+  "hunt", "cook", "acquire-food", "till", "plant", "harvest", "farm-cycle", "fishing"
 ]);
 const NEAR = 48;
 const WAIT_MS = 90_000;

@@ -90,7 +90,7 @@ export class SurvivalService {
     // tok — yeme dene (spam "Food is full" engeli)
     if (food >= 20) return false;
     // combatte: sadece can kritikse ye (silahı kaptırmasın)
-    if (combatBusy && health > 8) return false;
+    if (combatBusy && (health > 8 || this.instance.combat.enemyWithin(8))) return false;
     if (food > threshold && !(combatBusy && health <= 8)) return false;
     if (Date.now() - this.lastEatAt < 2500) return false;
 

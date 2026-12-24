@@ -7,6 +7,7 @@ import { creativeEnsureItem } from "../build/creative";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { runGoto, type GotoOptions } from "../movement";
 import { makeRoomFor } from "../inventory/makeRoom";
+import { GatherJob } from "./job";
 import { runMine } from "./mine";
 import { ringSearch } from "./ringSearch";
 import { isLogName, isPartOfHouse } from "./trees";
@@ -27,14 +28,6 @@ const LOG_BLOCKS = new Set([
 ]);
 
 export type CountMode = "add" | "target";
-
-/**
- * A job of its own, not a step of a craft: it makes room when the inventory is full. It keeps the
- * number to reach, so one that is interrupted goes on instead of gathering everything once more.
- */
-export interface GatherJob {
-  target?: number;
-}
 
 /**
  * Kaynak toplama (Faz 8): yüzey-ağaç planlayıcısı, ground items ve madencilik.
@@ -61,7 +54,7 @@ export class GatherService {
   ) {
     const n = Math.max(1, Math.min(256, Math.floor(count)));
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
-    const job: GatherJob = {};
+    const job = new GatherJob(countMode === "add" ? n : undefined);
     return this.instance.tasks.enqueue(
       {
         type: "collect-wood",
@@ -96,7 +89,7 @@ export class GatherService {
   ) {
     const n = Math.max(1, Math.min(128, Math.floor(count)));
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
-    const job: GatherJob = {};
+    const job = new GatherJob(countMode === "add" ? n : undefined);
     return this.instance.tasks.enqueue(
       {
         type: "mine",
@@ -119,7 +112,7 @@ export class GatherService {
     const n = Math.max(1, Math.min(256, Math.floor(count)));
     const name = blockOrItem.replace(/^minecraft:/, "");
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
-    const job: GatherJob = {};
+    const job = new GatherJob(countMode === "add" ? n : undefined);
     return this.instance.tasks.enqueue(
       {
         type: "collect-block",
@@ -145,8 +138,8 @@ export class GatherService {
       logType ? name === logType : LOG_BLOCKS.has(name) || isLogName(name);
     const countNow = () => this.countItems(bot, match);
     const start = countNow();
-    const target = job?.target ?? (countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount));
-    if (job) job.target = target;
+    const asked = countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount);
+    let target = job?.target(start, asked) ?? asked;
     const requestedDelta = Math.max(0, target - start);
     const blockedTrees = new Map<string, number>();
     let noProgressTrees = 0;
@@ -168,7 +161,10 @@ export class GatherService {
     }
 
     while (countNow() < target && !token.cancelled) {
-      if (job) await makeRoomFor(this.instance, match, token, report);
+      if (job) {
+        await makeRoomFor(this.instance, match, token, report);
+        target = job.target(countNow(), target);
+      }
       let base = this.findTreeBase(bot, match, 40, blockedTrees);
       if (!base) {
         const found = await ringSearch(this.instance, token, report, {

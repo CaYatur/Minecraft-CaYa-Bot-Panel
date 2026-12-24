@@ -24,6 +24,7 @@ import { recipeIngredients, runSmartCraftInline, selectRecipe, smartCanCraft, sm
 import { portableSpots } from "../server/src/modules/craft/portable";
 import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
 import { hasRoomFor, spareItems } from "../server/src/modules/inventory/makeRoom";
+import { GatherJob } from "../server/src/modules/gather/job";
 import { ResumeJobs } from "../server/src/core/resumeJobs";
 import { isBurning, isSource, pointOnFluid } from "../server/src/modules/survival/fluids";
 import { wayOut } from "../server/src/modules/survival/hazardGuard";
@@ -580,6 +581,16 @@ console.log("a full inventory");
   assert("tools, food and what is gathered stay", spareItems(bag, dirt, (n) => n === "bread").join() === "cobblestone,diamond");
 }
 
+console.log("how many are still to be gathered");
+{
+  const job = new GatherJob(10);
+  assert("ten more than the 500 there are", job.target(500, 510) === 510 && job.target(504, 510) === 510);
+  assert("an interrupted job goes on, it does not start again", job.target(504, 514) === 510);
+  assert("a bot that died does not gather its old 500 again", job.target(0, 10) === 10 && job.target(4, 14) === 10);
+  const total = new GatherJob();
+  assert("a total stays the total", total.target(3, 64) === 64 && total.target(0, 64) === 64);
+}
+
 console.log("one chest after the other");
 {
   const V = (x: number) => new Vec3(x, 64, 0);
@@ -605,7 +616,7 @@ console.log("a job cut short by a lost connection");
   };
   const r = new ResumeJobs(() => t);
   const dig = job("collect-block");
-  assert("gathering is kept, a fight is not", r.save([dig, job("attack"), job("build")], home) === 1);
+  assert("gathering is kept, a fight is not", r.save([dig, job("attack"), job("build"), job("withdraw")], home) === 1);
   const got = wait(r, { ...home, x: 5 }, 10_000);
   assert("it goes on where the bot was", Array.isArray(got) && got[0] === dig && r.waiting === 0);
   r.save([dig], home);
