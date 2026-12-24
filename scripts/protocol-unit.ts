@@ -336,6 +336,29 @@ async function main() {
     assert("a block that breaks at once takes one packet, on a side in view", digs.length === 1 && digs[0]?.params.face === 2, JSON.stringify(digs));
   }
 
+  // digging from below: the side in view, and a server that puts the block back
+  {
+    const { bot, client, sent, handle, tick } = fakeBot("1.21.11");
+    tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    await flush();
+    (bot.entity as { position: Vec3 }).position = new Vec3(0.5, 64, 0.5);
+    (bot as unknown as { blockAt: unknown }).blockAt = () => ({ stateId: 7 });
+    const location = { x: 0, y: 67, z: 0 };
+    const dig = (back: number) => {
+      sent.length = 0;
+      client.write("block_dig", { status: 0, location, face: 1 });
+      client.write("block_dig", { status: 2, location, face: 1 });
+      (client as unknown as { emit(name: string, p: unknown): void }).emit("block_change", { location, type: back });
+    };
+    dig(0);
+    assert("a block over the head is dug from below", sent.length === 2 && sent.every((q) => q.params.face === 0), JSON.stringify(sent));
+    dig(0);
+    dig(7);
+    assert("one block that comes back says nothing", !handle.stats.careful);
+    dig(7);
+    assert("two make the bot careful", handle.stats.careful);
+  }
+
   // sneaking has its own packet next to the input on 1.21.2-1.21.5
   {
     const { sent, tick } = fakeBot("1.21.4");
