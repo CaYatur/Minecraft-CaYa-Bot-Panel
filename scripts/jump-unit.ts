@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
-import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
+import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
@@ -101,12 +101,14 @@ function solve(cells: Cell[], from: [number, number, number], to: [number, numbe
 }
 
 /** Play the keys through the engine from scratch, with nothing of the planner in between. */
-function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false) {
+function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, moving?: Moving) {
   const keys = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
   const s = new PlayerState(bot, keys);
   s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
-  s.vel = new Vec3(0, -0.08 * Math.fround(0.98), 0);
-  s.onGround = !hanging;
+  s.vel = moving ? new Vec3(moving.vel.x, moving.vel.y, moving.vel.z) : new Vec3(0, -0.08 * Math.fround(0.98), 0);
+  s.onGround = moving ? moving.onGround : !hanging;
+  // a tick or two of standing there: on slime the feet leave the ground every other one
+  if (!hanging && !moving) for (let t = 0; t < 2 || !s.onGround; t++) (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
   let bumps = 0;
   let fair = true;
   let off = 0;
@@ -294,6 +296,26 @@ function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
   climbs("from one ladder to the next on the same wall", [...wall(1, 9, 0, 2), ...ladder(0, 0, -1, 4, "west"), ...ladder(0, 2, 0, 8, "west")], [0, 4, 0], [0, 3, 2], { hanging: true, grab: true });
   climbs("from a ladder to the one facing it", [...wall(1, 9), ...wall(-3, 9), ...ladder(0, 0, -1, 4, "west"), ...ladder(-2, 0, 0, 8, "east")], [0, 4, 0], [-2, 3, 0], { hanging: true, grab: true });
   lands("off a ladder onto a block beside it", [...wall(1, 9), ...ladder(0, 0, -1, 6, "west"), [-2, 3, 0], [-3, 3, 0]], [0, 5, 0], [-2, 4, 0], { x: [-3, -1], y: 4 }, { hanging: true });
+
+  // a run that would carry the bot past the next step of a stair, caught at the lip and in the air
+  {
+    const steps: Cell[] = [...row(-2, 0), [2, 0, 0, "birch_stairs[facing=east]"], [4, 1, 0, "birch_stairs[facing=east]"], ...far(8, 2)];
+    const at = (y: number) => ({ x: 4.625, y: 64 + y, z: 0.5 });
+    const lip: Moving = { pos: { x: 2.973, y: 65, z: 0.5 }, vel: { x: 0.259, y: -0.0784, z: 0 }, yaw: -Math.PI / 2, onGround: true };
+    const over: Moving = { pos: { x: 4.3, y: 66.9, z: 0.5 }, vel: { x: 0.27, y: 0, z: 0 }, yaw: -Math.PI / 2, onGround: false };
+    for (const [name, from, jump] of [["at the lip", lip, true], ["in the air", over, false]] as const) {
+      const bot = botIn(steps, [2.5, 1, 0.5]);
+      const solver = new JumpSolver(bot as never, from.pos);
+      assert(`a running jump that misses is noticed ${name}`, [true, false].every((letGo) => solver.comesDown(from, at(2), { jump, sprint: true }, letGo) === null));
+      const plan = solver.solveMoving(from, at(2));
+      const r = plan && replay(bot, plan, false, from);
+      assert(`and has a better one ${name}`, r !== null && r.ground && Math.abs(r.y - 2) < 0.01 && r.x > 3.7 && r.x < 5.3 && r.fair && r.off < 1e-9, JSON.stringify(r));
+    }
+    const calm: Moving = { ...lip, pos: { x: 2.3, y: 65, z: 0.5 }, vel: { x: 0.05, y: -0.0784, z: 0 } };
+    const solver = new JumpSolver(botIn(steps, [2.5, 1, 0.5]) as never, calm.pos);
+    const down = solver.comesDown(calm, at(2), { jump: true, sprint: true }, true);
+    assert("one that lands is left alone", down !== null && Math.abs(down.y - 66) < 0.01, JSON.stringify(down));
+  }
 
   // what no player can jump is not offered
   refuses("no gap of 5 on the level", [...row(-9, 0), ...far(6)], [0, 0, 0], [6, 0, 0]);

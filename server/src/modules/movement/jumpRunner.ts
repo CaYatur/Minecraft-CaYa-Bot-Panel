@@ -3,7 +3,7 @@ import type { goals, Movements } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { Floors, JumpRouter, leapKey, type Floor } from "./jumpRoute";
-import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Point } from "./jumpSolver";
+import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
 import { handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
 /**
@@ -125,6 +125,9 @@ export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hoo
   let at = 0;
   let off = false;
   const help = groundHelper(bot, solver.terrain);
+  // on slime the feet touch the ground every other tick: the plan begins with one of those
+  if (!bot.entity.onGround && bot.blockAt(bot.entity.position.offset(0, -0.2, 0), false)?.name === "slime_block") await onTicks(bot, hooks, 3, () => bot.entity.onGround);
+  if (!bot.entity) return { landed: false, drift, tick: 0 };
   press(bot, plan.inputs[0]!);
   const why = await onTicks(bot, hooks, plan.inputs.length + 2, (t) => {
     at = t;
@@ -336,6 +339,58 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
 }
 
 /**
+ * Pathfinder counts a cell as reached while still flying over it, so a jump out of a fast run may
+ * carry past a narrow landing. Called in the tick it presses jump, or lets go of the keys in the
+ * air: when that would miss the landing, take over from this very tick with a flight that hits it.
+ * Null when its own jump is fine or there is no better one; nothing was done then.
+ */
+export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined): Promise<boolean> | null {
+  const bot = instance.bot;
+  if (!bot?.entity || instance.status !== "online" || instance.config.movement.allowSprint === false) return null;
+  const e = bot.entity;
+  const flying = !e.onGround;
+  const from: Moving = { pos: { ...e.position }, vel: { ...e.velocity }, yaw: e.yaw, onGround: e.onGround };
+  const solver = new JumpSolver(bot, e.position);
+  const pads = solver.terrain.platform({ x: landing.x, y: landing.y + 1e-3, z: landing.z }, 2);
+  if (!pads.length) return null;
+  const good = (p: Point | null) => p !== null && p.y > landing.y - 0.6 && Math.hypot(p.x - landing.x, p.z - landing.z) < 3;
+  const keys = { jump: !flying, sprint: bot.getControlState("sprint") };
+  // in the air pathfinder has already let go of the keys; on the ground either may happen
+  if (good(solver.comesDown(from, landing, keys, true, next))) return null;
+  if (!flying && good(solver.comesDown(from, landing, keys, false, next))) return null;
+  const t0 = performance.now();
+  const plan = solver.solveMoving(from, landing);
+  const name = `${Math.floor(landing.x)},${landing.y.toFixed(1)},${Math.floor(landing.z)}`;
+  const log = instance.getLogger();
+  if (!plan) {
+    log.debug("Running jump", `to ${name} will miss, no better one (${Math.round(performance.now() - t0)} ms)`);
+    return null;
+  }
+  if (!lockParkour(bot)) return null;
+  const epoch = instance.controlEpoch;
+  let teleported = false;
+  const onTeleport = () => {
+    teleported = true;
+  };
+  const cancelled = () => teleported || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;
+  bot.on("caya_teleported" as never, onTeleport as never);
+  const work = performance.now() - t0;
+  clearPath(bot);
+  // the press of the jump key is remembered until the next tick, also after it was let go
+  (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
+  return (async () => {
+    try {
+      const ran = await playPlan(bot, plan, solver, { cancelled });
+      log.info("Running jump", `to ${name} ${flying ? "from the air" : "at the lip"} ${ran.landed ? "landed" : `went ${ran.drift.toFixed(2)} off the plan in tick ${ran.tick}/${plan.inputs.length}`} (plan ${Math.round(work)} ms, margin ${plan.margin.toFixed(3)})`);
+      return ran.landed;
+    } finally {
+      bot.removeListener("caya_teleported" as never, onTeleport as never);
+      unlockParkour(bot);
+    }
+  })();
+}
+
+/**
  * Get to a goal by walking and planned jumps. False when there is no such way; the caller
  * then goes on with what it did before.
  */
@@ -360,10 +415,9 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       const ground = new Floors(bot).terrain;
       await onTicks(bot, { cancelled }, 30, () => bot.entity.onGround || hangs(bot, ground));
       if (cancelled()) return false;
-      if (hangs(bot, ground)) {
-        clearPath(bot);
-        cling(bot);
-      }
+      // pathfinder goes on along its best guess after it said there is no way, and jumps
+      clearPath(bot);
+      if (hangs(bot, ground)) cling(bot);
       const router = new JumpRouter(bot, { walk: hooks.walkingMoves(), goal, budgetMs, maxGap: cfg.maxGap, maxDrop: 8, avoid, cancelled });
       const t0 = performance.now();
       const route = await think(router.search(), cancelled);

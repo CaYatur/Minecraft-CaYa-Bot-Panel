@@ -97,7 +97,7 @@ export interface RouteOptions {
   /** walking moves between the jumps (no digging, no placing, no jumps of its own) */
   walk: Movements;
   goal: Goal;
-  /** thinking time in all, ms */
+  /** thinking time in all, ms; the waits between the slices do not count, up to three times as long */
   budgetMs: number;
   /** most blocks between two platforms at one height (the bot's parkour setting) */
   maxGap: number;
@@ -387,8 +387,18 @@ export class JumpRouter extends Floors {
   *search(): Generator<void, JumpRoute | null, void> {
     const here = this.bot.entity.position;
     const under = this.placeUnder(here);
-    const began = Date.now();
-    const left = () => this.options.budgetMs - (Date.now() - began);
+    const began = performance.now();
+    let waited = 0;
+    /** Lets other work run; false when the bot has gone or the search is called off. */
+    const pause = function* (this: JumpRouter): Generator<void, boolean, void> {
+      if (this.options.cancelled() || !this.bot.entity) return false;
+      const t = performance.now();
+      yield;
+      waited += performance.now() - t;
+      return true;
+    }.bind(this);
+    // with several bots at work each gets only a part of the time
+    const left = () => Math.min(this.options.budgetMs + waited, this.options.budgetMs * 3) - (performance.now() - began);
     const pf = this.bot.pathfinder as unknown as {
       getPathFromTo(m: Movements, start: Vec3, goal: Goal, o: object): Generator<{ result: { status: string; path: Node[] } }>;
     };
@@ -399,11 +409,11 @@ export class JumpRouter extends Floors {
       for (;;) {
         let path: Node[] | null = null;
         if (left() <= 0) return null;
-        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: Math.min(left(), 2500), tickTimeout: 10, searchRadius: 160 })) {
+        // its own time limit runs on during the waits: only ours counts
+        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: this.options.budgetMs * 4, tickTimeout: 10, searchRadius: 160 })) {
           if (result.status === "success") path = result.path;
           if (result.status !== "partial") break;
-          if (this.options.cancelled() || !this.bot.entity) return null;
-          yield;
+          if (left() <= 0 || !(yield* pause())) return null;
         }
         if (!path) break;
         if (!path.some((n) => n.leap)) return this.route(path, under);
@@ -421,8 +431,7 @@ export class JumpRouter extends Floors {
               plan = r.value;
               break;
             }
-            if (this.options.cancelled() || !this.bot.entity) return null;
-            yield;
+            if (!(yield* pause())) return null;
           }
           if (plan) this.plans.set(key, plan);
           else {

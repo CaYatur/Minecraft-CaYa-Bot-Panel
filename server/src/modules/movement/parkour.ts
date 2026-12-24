@@ -5,7 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
-import { takePlannedJump } from "./jumpRunner";
+import { saveJump, takePlannedJump } from "./jumpRunner";
 import { Vec3 } from "vec3";
 
 /**
@@ -2676,19 +2676,69 @@ export function installParkourKick(instance: BotInstance): void {
       still = 0;
     }) as never);
   }
+  /** Do a jump in pathfinder's place, then hand its goal back. */
+  const jumpInstead = (jump: Promise<boolean>, goal: goals.Goal, dynamic: boolean, nodeKey: string) => {
+    busy = true;
+    const kickEpoch = instance.controlEpoch;
+    const kickTeleports = teleportCount;
+    void jump
+      .catch(() => false)
+      .then((ok) => {
+        if (!ok) declined = { key: nodeKey, until: Date.now() + 5000 };
+      })
+      .finally(() => {
+        busy = false;
+        path = null;
+        try {
+          if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
+          // a stop or a teleport meanwhile: the old goal is not ours to restore
+          if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
+            bot.pathfinder.setGoal(goal, dynamic);
+          }
+        } catch {
+          /* */
+        }
+      });
+  };
+  /** The node pathfinder is jumping to, until the bot stands on something again. */
+  let leaping: { x: number; y: number; z: number; parkour?: boolean } | null = null;
+  /** Would the jump pathfinder makes right now miss its landing? Then take it over in the same tick. */
+  const watchLeap = (): boolean => {
+    if (!path || !bot.entity) return false;
+    const n = path[0];
+    const jumps = bot.getControlState("jump");
+    const forward = bot.getControlState("forward");
+    if (bot.entity.onGround) leaping = n?.parkour && jumps && forward ? n : null;
+    if (!leaping) return false;
+    // in the air it lets go of the keys when it has no way on from the cell it believes to have reached
+    if (!bot.entity.onGround && (n === leaping || forward)) return false;
+    const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
+    const to = leaping;
+    if (!goal) return false;
+    if (!bot.entity.onGround) leaping = null; // one try
+    const saved = saveJump(instance, to, n === to ? path[1] : n);
+    if (!saved) return false;
+    leaping = null;
+    jumpInstead(saved, goal, goal.entity !== undefined, `${Math.floor(to.x)},${Math.floor(to.y)},${Math.floor(to.z)}`);
+    return true;
+  };
   bot.on("physicsTick", () => {
     try {
       if (busy || !path || path.length === 0 || !bot.entity || parkourLocks.has(bot)) {
         still = 0;
+        leaping = null;
         return;
       }
+      if (watchLeap()) return;
       const n = path[0]!;
       const v = bot.entity.velocity;
       // Hanging on a ladder pathfinder cannot jump at all: it lets go of the keys and slides down.
       const feet = bot.entity.position;
       const hanging = !bot.entity.onGround && isLadder(bot, Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z));
+      // on slime the feet leave the ground every other tick, also when standing still
+      const wobbling = !bot.entity.onGround && Math.abs(v.y) < 0.1 && bot.blockAt(feet.offset(0, -0.2, 0))?.name === "slime_block";
       // never cut into a jump pathfinder has already started (it fell short into lava)
-      if (!n.parkour || !(bot.entity.onGround || (hanging && !bot.getControlState("forward"))) || bot.getControlState("jump")) {
+      if (!n.parkour || !(bot.entity.onGround || wobbling || (hanging && !bot.getControlState("forward"))) || bot.getControlState("jump")) {
         still = 0;
         return;
       }
@@ -2734,31 +2784,11 @@ export function installParkourKick(instance: BotInstance): void {
         const here = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
         if (goal.heuristic(landing as never) > goal.heuristic(here as never) - 1) return;
       }
-      busy = true;
-      const kickEpoch = instance.controlEpoch;
-      const kickTeleports = teleportCount;
       instance.getLogger().info("Parkour assist", hanging ? `taking the jump from the ladder → ${landing.x},${landing.y},${landing.z}` : `pathfinder stopped at a ${gap}-gap lip — taking the jump with a run-up`);
       const jump = hanging
         ? takePlannedJump(instance, landing, { cancelled: false }).then((r) => r === true)
         : executeGapJump(instance, landing, gap, { cancelled: false });
-      void jump
-        .catch(() => false)
-        .then((ok) => {
-          if (!ok) declined = { key: nodeKey, until: Date.now() + 5000 };
-        })
-        .finally(() => {
-          busy = false;
-          path = null;
-          try {
-            if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
-            // a stop or a teleport meanwhile: the old goal is not ours to restore
-            if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
-              bot.pathfinder.setGoal(goal, dynamic);
-            }
-          } catch {
-            /* */
-          }
-        });
+      jumpInstead(jump, goal, dynamic, nodeKey);
     } catch {
       /* never break the physics loop */
     }

@@ -54,6 +54,9 @@ const JUMP_SPEED = Math.fround(0.42);
 const SPRINT_AIR = 0.026 * 0.98;
 const WALK_AIR = 0.02 * 0.98;
 const TINY = 0.003;
+/** Fall speed of a bot standing on plain ground, and on slime, which throws it back every other tick. */
+const REST = -GRAVITY * DRAG;
+const SLIME_REST = (-REST - GRAVITY) * DRAG;
 /** bot.look turns in steps of 0.15 degrees, like a mouse at full sensitivity. */
 const YAW_STEP = (0.15 * Math.PI) / 180;
 
@@ -601,6 +604,16 @@ interface RunUp {
   score: number;
   /** it starts hanging on a ladder: climb away from it instead of running */
   hanging?: boolean;
+  /** it starts in the middle of a run or a jump, with this speed */
+  moving?: Moving;
+}
+
+/** What a bot does right now. */
+export interface Moving {
+  pos: Point;
+  vel: Point;
+  yaw: number;
+  onGround: boolean;
 }
 
 /** What a jump is aimed at. */
@@ -626,6 +639,7 @@ interface Stride {
   speed: number;
 }
 
+const STILL: Stride = { ticks: 0, hops: 0, dist: 0, last: 0, speed: 0 };
 const NODE = 9; // x y z vx vy vz yaw flags parent
 const FLAG_WALK = 1; // touched a wall: a player stops sprinting
 const FLAG_IDLE = 2; // no key
@@ -699,15 +713,25 @@ export class JumpSolver {
     return this.jointStop ? vx * vx + vz * vz < TINY * TINY : Math.abs(vx) < TINY && Math.abs(vz) < TINY;
   }
 
-  private rest(p: Point, hanging = false): void {
+  /** Standing still. On slime that is the tick in which the feet touch it: only then a jump works. */
+  private rest(p: Point, hanging = false, slime = !hanging && (this.terrain.under(p.x, p.y, p.z, 0.2, this.gripsAtEdge).kind & Kind.Slime) !== 0): void {
     const s = this.st;
     s.pos.set(p.x, p.y, p.z);
-    s.vel.set(0, -GRAVITY * DRAG, 0);
+    s.vel.set(0, slime ? SLIME_REST : REST, 0);
     s.onGround = !hanging;
     s.isInWeb = false;
     s.jumpTicks = 0;
     s.jumpQueued = false;
     this.keys(null);
+  }
+
+  /** The state a run starts from. */
+  private begin(run: RunUp, at: Point): void {
+    this.rest(at, run.hanging);
+    if (!run.moving) return;
+    const s = this.st;
+    s.vel.set(run.moving.vel.x, run.moving.vel.y, run.moving.vel.z);
+    s.onGround = run.moving.onGround;
   }
 
   private keys(k: JumpInput | null): void {
@@ -754,7 +778,7 @@ export class JumpSolver {
     };
     const out: Stride[] = [];
     const begin = (n: number) => {
-      this.rest({ x: 0.5, y: stand, z: 0 });
+      this.rest({ x: 0.5, y: stand, z: 0 }, false, (soft & Kind.Slime) !== 0);
       this.keys({ yaw: Math.PI, forward: true, back: false, sprint: true, jump: false, sneak: false });
       last = 0;
       for (let i = 0; i < n; i++) step(false);
@@ -776,6 +800,60 @@ export class JumpSolver {
     }
     this.strideCache.set(key, out);
     return out;
+  }
+
+  // ---------------------------------------------------------------- jumps already under way
+
+  /**
+   * Where the bot comes down when it goes on towards a spot like this, null when it falls far
+   * below. `letGo`: without a key as soon as it passes the spot, else on towards `next`.
+   */
+  comesDown(from: Moving, to: Point, keys: { jump: boolean; sprint: boolean }, letGo: boolean, next: Point = to): Point | null {
+    const s = this.st;
+    this.begin({ start: from.pos, yaw: from.yaw, stride: STILL, lip: from.pos, score: 0, moving: from }, from.pos);
+    let yaw = from.yaw;
+    let passed = false;
+    for (let t = 0; t < 60; t++) {
+      const { x, y, z } = s.pos;
+      passed ||= Math.abs(to.x - x) <= 0.35 && Math.abs(to.z - z) <= 0.35 && Math.abs(to.y - y) < 1;
+      const at = passed ? next : to;
+      yaw = snapYaw(yaw, Math.atan2(x - at.x, z - at.z));
+      const go = !(passed && letGo);
+      this.keys({ yaw, forward: go, back: false, sprint: go && keys.sprint, jump: keys.jump && t === 0, sneak: false });
+      this.tick();
+      if (s.onGround) return { x: s.pos.x, y: s.pos.y, z: s.pos.z };
+      if (s.pos.y < to.y - 3) return null;
+    }
+    return null;
+  }
+
+  /** A jump out of the run the bot is in, or the rest of a flight, that lands on the platform around `to`. Not in slices. */
+  solveMoving(from: Moving, to: Point, effort = 1): JumpPlan | null {
+    const land = this.landing(to);
+    if (!land.length) return null;
+    const { x, y, z } = from.pos;
+    const h = land[0]!.h;
+    const peak = y + jumpHeight(from.onGround ? this.jumpSpeed : Math.max(0, from.vel.y), this.gravity);
+    if (h > peak - 1e-6) return null;
+    const way = new WayField(
+      this.terrain,
+      Math.min(x, ...land.map((s) => s.x0)) - 2.5,
+      Math.min(z, ...land.map((s) => s.z0)) - 2.5,
+      Math.max(x, ...land.map((s) => s.x1)) + 2.5,
+      Math.max(z, ...land.map((s) => s.z1)) + 2.5,
+      Math.min(h, y),
+      peak,
+      land
+    );
+    const aim: Aim = { land, h, box: landBounds(land), way, rungs: null };
+    const run: RunUp = { start: { x, y, z }, yaw: from.yaw, stride: STILL, lip: { x, z }, score: 0, moving: from };
+    for (const strict of [true, false]) {
+      this.begin(run, run.start);
+      this.st.yaw = from.yaw;
+      const plan = this.bestOf(this.flight(aim, strict, effort, !from.onGround), run, from.yaw, [], from.yaw, aim, strict);
+      if (plan) return plan;
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- used while a plan is played
@@ -1083,10 +1161,9 @@ export class JumpSolver {
   private climbs(from: Point, aim: Aim): RunUp[] {
     const head = aim.way.heading(from.x, from.z, 0.9) ?? { x: aim.land[0]!.cx + 0.5 - from.x, z: aim.land[0]!.cz + 0.5 - from.z };
     const base = Math.atan2(head.x, head.z);
-    const still: Stride = { ticks: 0, hops: 0, dist: 0, last: 0, speed: 0 };
     return [0, 15, -15, 30, -30, 45, -45, 65, -65, 90, -90].map((off) => {
       const a = base + (off * Math.PI) / 180;
-      return { start: { ...from }, yaw: Math.atan2(-Math.sin(a), -Math.cos(a)), stride: still, lip: { x: from.x, z: from.z }, score: Math.abs(off) * 0.01, hanging: true };
+      return { start: { ...from }, yaw: Math.atan2(-Math.sin(a), -Math.cos(a)), stride: STILL, lip: { x: from.x, z: from.z }, score: Math.abs(off) * 0.01, hanging: true };
     });
   }
 
@@ -1379,7 +1456,7 @@ export class JumpSolver {
     N[root + 1] = s.pos.y;
     N[root + 2] = s.pos.z;
     N[root + 3] = s.vel.x;
-    N[root + 4] = airborne ? s.vel.y : -GRAVITY * DRAG;
+    N[root + 4] = airborne ? s.vel.y : REST;
     N[root + 5] = s.vel.z;
     N[root + 6] = airborne ? s.yaw : 0;
     N[root + 7] = 0;
@@ -1575,11 +1652,12 @@ export class JumpSolver {
   private confirm(start: Point, yaw0: number, inputs: JumpInput[], target: { aim: Aim; strict: boolean; run: RunUp }): JumpPlan | null {
     const { land, h, rungs } = target.aim;
     const { strict } = target;
-    const hanging = target.run.hanging ?? false;
+    // on a ladder or already in the air there is no edge to miss
+    const airborne = target.run.hanging || target.run.moving?.onGround === false;
     const s = this.st;
     let jumpTick = inputs.length - 1;
     while (jumpTick > 0 && !inputs[jumpTick]!.jump) jumpTick--;
-    this.rest(start, hanging);
+    this.begin(target.run, start);
     const path: Point[] = [];
     let margin = 0.3;
     let yaw = yaw0;
@@ -1594,8 +1672,8 @@ export class JumpSolver {
       const py = s.pos.y;
       const pz = s.pos.z;
       // the last tick that still touches ground decides: how close to the edge was it?
-      if (hanging) {
-        // no edge to miss: it climbs until it is clear of the ladder
+      if (airborne) {
+        // nothing to measure
       } else if (t === jumpTick && jumpTick > 0 && !this.terrain.carries(px, py, pz)) {
         const b = jumpTick > 1 ? path[jumpTick - 2]! : start;
         margin = Math.min(margin, edgeRoom(this.terrain, b.x, b.y, b.z));
