@@ -141,6 +141,13 @@ export class TaskQueue extends EventEmitter {
     return false;
   }
 
+  /** What is not done yet, to go on with later. */
+  unfinishedJobs(): Array<{ def: TaskDef; makeRunner: () => TaskRunner }> {
+    return [this.current, ...this.queue]
+      .filter((t): t is InternalTask => t !== null && !t.token.cancelled && t.def.requeueOnPreempt !== false)
+      .map((t) => ({ def: t.def, makeRunner: t.makeRunner }));
+  }
+
   cancelAll(reason = "all cancelled") {
     for (const t of this.queue) {
       t.state = "cancelled";
