@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Settings2, X } from "lucide-react";
 import { Advanced } from "../components/Advanced";
 import { ANIMALS } from "../components/VillagePanel";
@@ -110,6 +110,12 @@ type ActRow = {
   give?: string;
   maxPrice?: number | string;
   minLevel?: number | string;
+  x1?: number | string;
+  y1?: number | string;
+  z1?: number | string;
+  x2?: number | string;
+  y2?: number | string;
+  z2?: number | string;
 };
 
 const DAYS = [1, 2, 3, 4, 5, 6, 0];
@@ -117,7 +123,8 @@ const DAYS = [1, 2, 3, 4, 5, 6, 0];
 const ACT_FIELDS = new Set([
   "type", "player", "text", "message", "level", "item", "block", "ore", "count", "countMode", "dropMode", "match", "respectKeepItems", "failIfMissing",
   "requireCount", "radius", "distance", "mode", "filter", "seconds", "waypoint", "to", "hotbar", "slot", "button", "waitSeconds", "deposit",
-  "animal", "limit", "get", "give", "maxPrice", "minLevel"
+  "animal", "limit", "get", "give", "maxPrice", "minLevel",
+  "x1", "y1", "z1", "x2", "y2", "z2"
 ]);
 /** Actions whose count means something else than an amount of items. */
 const OWN_COUNT: Record<string, number> = { fishing: 0, breed: 0, trade: 1 };
@@ -764,6 +771,10 @@ export function Automations() {
           {numField(t("village.minLevel"), a.minLevel ?? 0, (v) => onPatch(i, { minLevel: v }))}
         </>
       )}
+      {a.type === "dig-area" &&
+        (["x1", "y1", "z1", "x2", "y2", "z2"] as const).map((k) => (
+          <Fragment key={k}>{numField(`${t(k.endsWith("1") ? "area.from" : "area.to")} ${k[0]!.toUpperCase()}`, a[k] ?? "", (v) => onPatch(i, { [k]: v }))}</Fragment>
+        ))}
       {a.type === "wait" && (
         <input
           type="number"

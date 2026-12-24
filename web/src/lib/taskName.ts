@@ -39,7 +39,8 @@ const LEAD: Record<string, string> = {
   "breed": "breed ",
   "look-trades": "",
   "trade": "trade ",
-  "enchant": "enchant "
+  "enchant": "enchant ",
+  "dig-area": "dig area "
 };
 
 export function taskName(task: { type: string; label: string }, t: (key: string) => string): string {

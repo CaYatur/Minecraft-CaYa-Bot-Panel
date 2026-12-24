@@ -640,6 +640,29 @@ const mineOre: AgentToolDef = {
   }
 };
 
+const digArea: AgentToolDef = {
+  name: "dig_area",
+  description:
+    "Dig out everything between two corners (x1 y1 z1 x2 y2 z2), or a tunnel: length with optional width (1), height (2) and direction (north/south/east/west, default where the bot looks). Leaves containers and blocks next to lava. Up to 32768 blocks. Async task.",
+  category: "gather",
+  inputSchema: S.obj({
+    x1: S.num("first corner"),
+    y1: S.num(""),
+    z1: S.num(""),
+    x2: S.num("opposite corner"),
+    y2: S.num(""),
+    z2: S.num(""),
+    length: S.num("tunnel length, instead of corners"),
+    width: S.num("tunnel width (default 1)"),
+    height: S.num("tunnel height (default 2)"),
+    direction: S.str("tunnel direction")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ ...args, type: "dig-area" }));
+  }
+};
+
 const collectBlocks: AgentToolDef = {
   name: "collect_blocks",
   description:
@@ -1547,6 +1570,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   // gather
   collectWood,
   mineOre,
+  digArea,
   collectBlocks,
   collectDrops,
   huntAnimals,

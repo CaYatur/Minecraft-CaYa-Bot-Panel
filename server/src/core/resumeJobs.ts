@@ -18,7 +18,7 @@ export interface Place {
  */
 const RESUMABLE = new Set([
   "goto", "parkour-goto", "collect-wood", "collect-block", "collect-drops", "mine", "craft", "deposit",
-  "hunt", "cook", "acquire-food", "till", "plant", "harvest", "farm-cycle", "fishing"
+  "hunt", "cook", "acquire-food", "till", "plant", "harvest", "farm-cycle", "fishing", "dig-area"
 ]);
 const NEAR = 48;
 const WAIT_MS = 90_000;
