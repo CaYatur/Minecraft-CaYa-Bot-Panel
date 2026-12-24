@@ -5,7 +5,8 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
-import { outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
+import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
+import { canSprint } from "./jumpSolver";
 import { Vec3 } from "vec3";
 
 /**
@@ -1611,6 +1612,7 @@ export async function executeGapJump(
     await handoffToManualControl(bot);
     // plan from the ground: a bot still in the air (a jump already under way) has no lip
     for (let i = 0; i < 20 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
+    if (bot.entity) await finishMeal(bot, () => token.cancelled);
     if (!bot.entity?.onGround) return false;
 
     const lx = landing.x + 0.5;
@@ -1636,12 +1638,13 @@ export async function executeGapJump(
     const gentle = drop >= 1.5 && g <= 2;
     // nothing behind the landing: a pillar, a beam end
     const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    let planned: boolean | "none" | null = null;
     if (narrow) {
       // The keys have to change in the right step of the flight here, and the loop below looks every
       // 30 ms at best: on a busy computer it flew past. A planned jump is played step by step.
-      const planned = await takePlannedJump(instance, landing, token);
+      planned = await takePlannedJump(instance, landing, token);
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-      if (planned !== null) return planned;
+      if (typeof planned === "boolean") return planned;
     }
     await prepareRunUp(bot, dir, g, token);
     if (token.cancelled) {
@@ -1666,18 +1669,18 @@ export async function executeGapJump(
     if (!plan.lands) {
       // The straight sprint jump does not make it. A planned one may: another take-off
       // spot, a hop for more speed, a curve round what is in the way.
-      const planned = await takePlannedJump(instance, landing, token);
+      planned ??= await takePlannedJump(instance, landing, token);
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-      if (planned !== null) return planned;
-      if (outOfReach(bot, landing)) {
+      if (typeof planned === "boolean") return planned;
+      if (planned === "none" || outOfReach(bot, landing)) {
         clearControls(bot);
-        instance.getLogger().debug("Parkour jump skipped", `${landing.x},${landing.y},${landing.z} is farther than any player can jump`);
+        instance.getLogger().debug("Parkour jump skipped", `no jump from here reaches ${landing.x},${landing.y},${landing.z}`);
         return false;
       }
     }
-    // A long jump a few centimetres short is fixed by the run-up shift below; anything
+    // A long sprint jump a few centimetres short is fixed by the run-up shift below; anything
     // else that does not land (a ceiling, a pillar overshot) is not attempted at all.
-    if (!plan.lands && !(g >= 3 && plan.short > 0 && plan.short <= 0.45)) {
+    if (!plan.lands && !(g >= 3 && plan.short > 0 && plan.short <= 0.45 && canSprint(bot))) {
       clearControls(bot);
       const bp = bot.entity.position;
       instance.getLogger().debug("Parkour jump skipped", `would not land (gap=${g} short=${plan.short.toFixed(2)} from ${bp.x.toFixed(2)},${bp.y.toFixed(2)},${bp.z.toFixed(2)} v=${bot.entity.velocity.x.toFixed(2)},${bot.entity.velocity.z.toFixed(2)} → ${landing.x},${landing.y},${landing.z} sprint=${sprintMode})`);

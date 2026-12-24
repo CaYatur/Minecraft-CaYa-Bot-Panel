@@ -3,7 +3,7 @@ import type { goals, Movements } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { fallOf, Floors, FREE_FALL, JumpRouter, leapKey, safeFall, type Floor } from "./jumpRoute";
-import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
+import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
 import { brake, handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
 /**
@@ -115,6 +115,11 @@ export async function halt(bot: Bot, hooks: RunnerHooks): Promise<void> {
     return slow(bot) && !bot.usingHeldItem; // eating slows it down
   });
   await handoffToManualControl(bot, 40);
+}
+
+/** Nobody can sprint while eating, where the server checks that: a meal under way ends before a jump is planned. */
+export async function finishMeal(bot: Bot, cancelled: () => boolean): Promise<void> {
+  if (bot.usingHeldItem && !canSprint(bot)) await onTicks(bot, { cancelled }, 45, () => !bot.usingHeldItem || canSprint(bot));
 }
 
 /** Crouching stops the slide down a ladder, or over an edge. */
@@ -386,14 +391,15 @@ async function stepOntoFloor(bot: Bot, terrain: Terrain, f: Floor, cancelled: ()
 
 /**
  * One planned jump to a landing the straight sprint jump does not reach, also from a ladder
- * the bot hangs on. Null when there is none from here (nothing was done then), else whether
- * the bot landed. On a ladder it stays crouched afterwards, holding on.
+ * the bot hangs on. "none" when there is no such jump from here, null when it was not looked for
+ * (nothing was done then), else whether the bot landed. On a ladder it stays crouched afterwards,
+ * holding on.
  */
-export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | null> {
+export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | "none" | null> {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online") return null;
   const cfg = parkourFromMovement(instance.config.movement);
-  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false) return null;
+  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false || !canSprint(bot)) return null;
   const floors = new Floors(bot);
   const from = stands(bot) ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
@@ -401,7 +407,7 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
   if (!from || !to || fallOf(from, to) > safeFall(bot.health)) return null;
   const r = await leap(instance, from, to, floors.terrain, token, null);
-  if (r === "none") return null;
+  if (r === "none") return r;
   if (r === "landed" && !to.rungs) await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
   return r === "landed";
 }
@@ -422,7 +428,7 @@ export function outOfReach(bot: Bot, landing: Point): boolean {
  */
 export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined, over = false): Promise<boolean> | null {
   const bot = instance.bot;
-  if (!bot?.entity || instance.status !== "online" || instance.config.movement.allowSprint === false) return null;
+  if (!bot?.entity || instance.status !== "online" || instance.config.movement.allowSprint === false || !canSprint(bot)) return null;
   const e = bot.entity;
   const flying = !e.onGround;
   const from: Moving = { pos: { ...e.position }, vel: { ...e.velocity }, yaw: e.yaw, onGround: e.onGround };
@@ -495,6 +501,8 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
       clearPath(bot);
       if (hangs(bot, ground)) cling(bot);
       else brake(bot);
+      await finishMeal(bot, cancelled);
+      if (cancelled() || !canSprint(bot)) return false;
       const walk = hooks.walkingMoves();
       const maxFall = safeFall(bot.health);
       walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);

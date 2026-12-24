@@ -367,7 +367,7 @@ interface Engine {
 }
 
 /** One tick of the engine with the state as it is, over `wide` blocks in a row below y = 0, or over nothing. */
-function tickAlone(bot: Bot, s: EngineState, floor: string | null, top = 1, wide = 1, jump = false): EngineState {
+function tickAlone(bot: Bot, s: EngineState, floor: string | null, top = 1, wide = 1, jump = false, run = false): EngineState {
   const block = (name: string, type: number, shapes: number[][]) => ({ name, type, metadata: 0, shapes, boundingBox: shapes.length ? "block" : "empty", isWaterlogged: false, getProperties: () => ({}) });
   const ground = block(floor ?? "air", floor ? (bot.registry.blocksByName[floor]?.id ?? 0) : 0, [[0, 0, 0, 1, top, 1]]);
   const air = block("air", 0, []);
@@ -378,6 +378,7 @@ function tickAlone(bot: Bot, s: EngineState, floor: string | null, top = 1, wide
   s.sneakedBefore = false;
   for (const k of Object.keys(s.control) as Array<keyof EngineState["control"]>) s.control[k] = false;
   s.control.jump = jump;
+  s.control.forward = s.control.sprint = run;
   (bot as unknown as { physics: Engine }).physics.simulatePlayer(s, {
     getBlock: (p: Point) => {
       const at = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
@@ -422,6 +423,15 @@ export function rulesOfEngine(bot: Bot): EngineRules {
   };
   engineRules.set(physics.simulatePlayer, rules);
   return rules;
+}
+
+/** Is the bot faster with the sprint key? Not when it is too hungry and the server checks that; the plans here all need it. */
+export function canSprint(bot: Bot): boolean {
+  const s = newState(bot);
+  s.pos.set(0.5, 0, 0.5);
+  s.vel.set(0, 0, 0);
+  tickAlone(bot, s, null, 1, 1, false, true);
+  return Math.hypot(s.pos.x - 0.5, s.pos.z - 0.5) > (SPRINT_AIR + WALK_AIR) / 2;
 }
 
 const S_SUM = new Float64Array(64); // distance a push of 1 has covered after n ticks
