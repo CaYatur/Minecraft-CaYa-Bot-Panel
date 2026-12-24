@@ -1675,10 +1675,16 @@ export function runParkourGoto(
   report: ProgressFn,
   opts?: ParkourGotoOpts
 ): Promise<void> {
-  const route = (goal: goals.Goal) => {
+  const bot = requireBot(instance);
+  const route = async (goal: goals.Goal) => {
     guardGoalAgainstLadderEnd(requireBot(instance), goal);
-    return travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: 1, label })));
+    const there = await travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: 1, label })));
+    if (!there) resetSearchBudget(bot);
+    return there;
   };
-  return parkourGoto(instance, x, y, z, range, token, report, { route, ...opts });
+  // As in goto: a way with jumps close by comes before the search of everything there is. Over
+  // water that one took up to 15 s in front of each jump the route finder cannot make.
+  setSearchBudget(bot, 1);
+  return parkourGoto(instance, x, y, z, range, token, report, { route, ...opts }).finally(() => resetSearchBudget(bot));
 }
 export { stepLookAtEntity, easeLookAt, stepLookAt, entityLookPoint } from "./look";
