@@ -249,11 +249,16 @@ async function main() {
     await flush();
     assert("then the bot keeps its place and speed", ent.position.x === 0.1 && ent.velocity.x === 0.15 && ent.velocity.y === -0.08, `${ent.position} ${ent.velocity}`);
 
+    stop();
+    (bot.clearControlStates as () => void)(); // a listener that stops the bot once more
+    await flush();
+    assert("also when it is stopped twice", ent.position.x === 0.1 && ent.velocity.x === 0.15, `${ent.position} ${ent.velocity}`);
+
     sent.length = 0;
     tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
     stop(); // inside the tick, before mineflayer sends the position
     client.write("position", { x: ent.position.x, y: 64, z: ent.position.z, onGround: true, flags: { onGround: true } });
-    assert("also when it stops within a tick, as before", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
+    assert("also when it stops within a tick", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
     await flush();
   }
 
