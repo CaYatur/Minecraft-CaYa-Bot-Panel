@@ -1587,6 +1587,12 @@ export async function runFollow(
   }
 }
 
+/** There is no gravity while the bot flies in creative mode. */
+function flies(bot: Bot): boolean {
+  const g = (bot as unknown as { physics?: { gravity?: number | null } }).physics?.gravity;
+  return !(typeof g === "number" && g >= 0.01);
+}
+
 export function stopCreativeFlight(bot: Bot) {
   const phys = (bot as unknown as { physics?: { gravity?: number | null } }).physics;
   const g = phys?.gravity;
@@ -1618,7 +1624,8 @@ export function stopCreativeFlight(bot: Bot) {
 export function restoreDefaultMovement(instance: BotInstance) {
   const bot = instance.bot;
   if (!bot) return;
-  stopCreativeFlight(bot);
+  // takes all speed away: without gravity's part a standing bot left the ground for a step
+  if (flies(bot)) stopCreativeFlight(bot);
   try {
     const pf = bot.pathfinder as unknown as { setGoal?(g: null): void; stop?(): void };
     pf.stop?.();
@@ -1642,7 +1649,8 @@ export function stopMovement(instance: BotInstance) {
   instance.tasks.cancelAll("stopped by user");
   const bot = instance.bot;
   if (!bot) return;
-  stopCreativeFlight(bot);
+  // takes all speed away: without gravity's part a standing bot left the ground for a step
+  if (flies(bot)) stopCreativeFlight(bot);
   try {
     const pf = bot.pathfinder as unknown as { setGoal?(g: null): void; stop?(): void };
     pf.stop?.();

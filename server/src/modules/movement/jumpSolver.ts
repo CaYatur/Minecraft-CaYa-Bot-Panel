@@ -1896,7 +1896,7 @@ export class JumpSolver {
     const ways: Array<(t: number) => JumpInput> = [
       () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: true }),
       (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 2, sprint: false, jump: false, sneak: false }),
-      (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 3, sprint: false, jump: false, sneak: t >= 2 }),
+      (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 2, sprint: false, jump: false, sneak: t >= 2 }),
       () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: false })
     ];
     let best: { inputs: JumpInput[]; path: Point[]; score: number } | null = null;

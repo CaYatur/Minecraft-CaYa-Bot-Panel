@@ -2750,9 +2750,11 @@ export function installParkourKick(instance: BotInstance): void {
    */
   const stayOn = () => {
     rolling--;
-    const e = bot.entity;
-    if (!e || isSteered(bot)) rolling = 0;
-    if (!rolling || !e.onGround || braking.has(bot)) return;
+    const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
+    if (!e || braking.has(bot)) return;
+    // somebody has the keys again, or crouches for a reason of his own
+    if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
+    if (!rolling || !e.onGround) return;
     if (Math.hypot(e.velocity.x, e.velocity.z) >= 0.05 && slidesOff(bot)) brake(bot);
     else rolling = 0;
   };

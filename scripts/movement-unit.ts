@@ -5,7 +5,7 @@
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
-import { limitReturnPos } from "../server/src/modules/movement";
+import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
 import { SurvivalService } from "../server/src/modules/survival";
 import { Vec3 } from "vec3";
 import {
@@ -265,6 +265,15 @@ function main() {
     hungry.entity.onGround = true;
     steps.slice().forEach((fn) => fn());
     assert("it comes when the bot has landed", meals === 1 && steps.length === 0);
+  }
+  {
+    const speedAfterStop = (gravity: number) => {
+      const velocity = new Vec3(0, -0.0784, 0);
+      stopMovement({ tasks: { cancelAll: () => {} }, bot: { physics: { gravity }, entity: { velocity }, clearControlStates: () => {} } } as never);
+      return velocity.y;
+    };
+    assert("a stop leaves a standing bot on the ground", speedAfterStop(0.08) === -0.0784);
+    assert("and ends a flight in creative mode", speedAfterStop(0) === 0);
   }
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
