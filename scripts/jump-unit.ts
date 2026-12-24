@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
-import { playPlan, think } from "../server/src/modules/movement/jumpRunner";
+import { halt, playPlan, standAt, think } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, installParkourKick, patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -495,6 +495,55 @@ async function main() {
     live.setControlState("jump", false);
     tick();
     assert("a stop also forgets a jump that was only just pressed, a tap still jumps", stopped === 64 && live.entity.position.y > 64.3, `${stopped} ${live.entity.position.y}`);
+  }
+
+  {
+    // where the server checks every step nothing takes the speed of the jump away when the walk is over
+    const letGo = (cells: Cell[]) => {
+      const bot = botIn(cells, [0.15, 0.9, 0.5]);
+      const { live, tick } = alive(bot);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      Object.assign(live.entity, { onGround: false, velocity: new Vec3(0.26, -0.15, 0) });
+      live.clearControlStates();
+      let crouched = 0;
+      for (let t = 0; t < 40; t++) {
+        tick();
+        live.emit("physicsTick");
+        if (live.getControlState("sneak")) crouched++;
+      }
+      return { y: live.entity.position.y - 64, crouched, still: live.getControlState("sneak") };
+    };
+    const small = letGo([[0, -1, 0]]);
+    const wide = letGo(row(-3, 6));
+    assert("a bot whose walk ends in the air stays on the single block it lands on", small.y === 0 && small.crouched > 0 && !small.still, JSON.stringify(small));
+    assert("and does not crouch where it has room", wide.y === 0 && wide.crouched === 0, JSON.stringify(wide));
+  }
+
+  {
+    /** runs a movement of the runner to its end, with what the keys were in each step */
+    const run = async (cells: Cell[], at: [number, number, number], vx: number, move: (bot: ReturnType<typeof botIn>) => Promise<unknown>) => {
+      const bot = botIn(cells, at);
+      const { live, tick } = alive(bot);
+      live.entity.velocity.x = vx;
+      Object.assign(bot, { pathfinder: { setGoal: () => live.clearControlStates() } });
+      const keys: string[] = [];
+      let done = false;
+      const moving = move(bot).then(() => (done = true));
+      for (let t = 0; t < 300 && !done; t++) {
+        tick();
+        keys.push((live.getControlState("forward") ? "f" : "") + (live.getControlState("sneak") ? "c" : ""));
+        live.emit("physicsTick");
+        await new Promise((next) => (done || t % 60 !== 59 ? setImmediate(next) : setTimeout(next, 150)));
+      }
+      await moving;
+      return { x: live.entity.position.x, y: live.entity.position.y - 64, keys };
+    };
+    const ice = await run(row(-9, 0, -1, 0, "packed_ice"), [0.3, 0, 0.5], 0.237, (bot) => halt(bot as never, { cancelled: () => false }));
+    assert("a bot that comes running on ice stops before the edge", ice.y === 0 && ice.x > 1 && ice.x < 1.3 && ice.keys.at(-1) === "", `${ice.x} ${ice.y}`);
+    const walk = await run(row(-9, 0), [-3.5, 0, 0.5], 0, (bot) => standAt(bot as never, new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }), { x: 0.71, y: 64, z: 0.43 }, { cancelled: () => false }));
+    const changes = walk.keys.filter((k, i) => i > 0 && k.includes("c") !== walk.keys[i - 1]!.includes("c"));
+    assert("a walk to an exact spot ends there", Math.abs(walk.x - 0.71) < 0.004, String(walk.x));
+    assert("the crouch key changes only in a step without walking", changes.length >= 2 && walk.keys.includes("f") && walk.keys.includes("fc") && changes.every((k) => !k.includes("f")), walk.keys.join());
   }
 
   {

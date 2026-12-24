@@ -82,10 +82,12 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
   const why = await onTicks(bot, hooks, 200, () => {
     help();
     if (!bot.entity.onGround) return false;
-    const k = solver.approach(now(bot), to, close);
+    const crouched = bot.getControlState("sneak");
+    const k = solver.approach(now(bot), to, close, crouched);
     if (k) {
       quiet = 0;
-      press(bot, k);
+      // The game slows a walk down from the tick after the crouch key only: go down in a tick without a step.
+      press(bot, k.sneak === crouched ? k : { ...k, forward: false });
       return false;
     }
     press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: true });
@@ -99,7 +101,23 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
   return p ? Math.hypot(p.x - to.x, p.z - to.z) : Infinity;
 }
 
-/** Crouching stops the slide down a ladder. */
+/** Does the bot stand on something and slide off it when nobody touches the keys? */
+export function slidesOff(bot: Bot): boolean {
+  return bot.entity.onGround && new JumpSolver(bot, bot.entity.position).slidesOff(now(bot));
+}
+
+/** Take the keys from pathfinder and come to a stand, crouched where the bot would slide off (out of a run on ice). */
+export async function halt(bot: Bot, hooks: RunnerHooks): Promise<void> {
+  clearPath(bot);
+  await onTicks(bot, hooks, 60, () => {
+    if (!bot.entity.onGround) return false;
+    if (!slow(bot) && !bot.getControlState("sneak") && slidesOff(bot)) cling(bot);
+    return slow(bot) && !bot.usingHeldItem; // eating slows it down
+  });
+  await handoffToManualControl(bot, 40);
+}
+
+/** Crouching stops the slide down a ladder, or over an edge. */
 function cling(bot: Bot): void {
   press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: true });
 }
@@ -240,14 +258,15 @@ async function leap(
   const grab = to.rungs !== undefined;
   const fall = fallOf(from, to);
   try {
-    await handoffToManualControl(bot, 40);
+    if (hanging) await handoffToManualControl(bot, 40);
+    else await halt(bot, { cancelled });
     const a = { x: from.cx, y: from.h, z: from.cz };
     const b = { x: to.cx, y: to.h, z: to.cz };
     for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
       const t0 = performance.now();
       if (hanging) {
         if (!(await hangAt(bot, terrain, from, { cancelled }))) return cancelled() ? "missed" : "stuck";
-      } else await onTicks(bot, { cancelled }, 45, () => bot.entity.onGround && slow(bot) && !bot.usingHeldItem); // eating slows it down
+      } else if (attempt) await halt(bot, { cancelled });
       if (cancelled()) return "missed";
       // straight from here when that works well enough, else from the best spot of the platform;
       // after standing on that spot went wrong once, any way from here will do
@@ -283,7 +302,7 @@ async function leap(
           } catch {
             /* the careful walk below may still get there */
           }
-          await handoffToManualControl(bot, 40);
+          await halt(bot, { cancelled });
         }
         if (cancelled()) return "missed";
       }

@@ -5,7 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
-import { outOfReach, saveJump, takePlannedJump } from "./jumpRunner";
+import { outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { Vec3 } from "vec3";
 
 /**
@@ -142,6 +142,7 @@ export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
   bot.on("physicsTick", onTick);
 }
 
+const isSteered = (bot: Bot) => parkourLocks.has(bot) || (["forward", "back", "left", "right", "jump"] as const).some((k) => bot.getControlState(k));
 const braking = new WeakSet<Bot>();
 /**
  * Let go of the keys and come to a stand. A bot that has just landed on a small block would slide on
@@ -156,8 +157,8 @@ export function brake(bot: Bot): void {
   braking.add(bot);
   let n = 0;
   const onTick = () => {
-    const steered = parkourLocks.has(bot) || (["forward", "back", "jump"] as const).some((k) => bot.getControlState(k));
-    if (!steered && bot.entity?.onGround && speed() > 0.003 && ++n < 14) return;
+    // on ice a stop takes two seconds
+    if (!isSteered(bot) && bot.entity?.onGround && speed() > 0.003 && ++n < 45) return;
     bot.removeListener("physicsTick", onTick);
     braking.delete(bot);
     if (!parkourLocks.has(bot)) bot.setControlState("sneak", false);
@@ -2736,9 +2737,24 @@ export function installParkourKick(instance: BotInstance): void {
   // The engine remembers a press of jump until the next step, also when the key is up again by then:
   // a bot that was stopped in the step it pressed jump hopped into the gap with no other key down.
   const release = bot.clearControlStates.bind(bot);
+  /** Steps in which a bot whose keys were let go may still be on the move. */
+  let rolling = 0;
   bot.clearControlStates = () => {
     release();
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
+    rolling = 60;
+  };
+  /**
+   * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every
+   * step that is taken back, and the bot slid over the far edge of the small block it had jumped onto.
+   */
+  const stayOn = () => {
+    rolling--;
+    const e = bot.entity;
+    if (!e || isSteered(bot)) rolling = 0;
+    if (!rolling || !e.onGround || braking.has(bot)) return;
+    if (Math.hypot(e.velocity.x, e.velocity.z) >= 0.05 && slidesOff(bot)) brake(bot);
+    else rolling = 0;
   };
   let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;
   let still = 0;
@@ -2818,6 +2834,7 @@ export function installParkourKick(instance: BotInstance): void {
   };
   bot.on("physicsTick", () => {
     try {
+      if (rolling) stayOn();
       if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
         still = 0;
         leaping = null;

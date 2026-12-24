@@ -978,11 +978,17 @@ export class JumpSolver {
     return { x: s.pos.x, y: s.pos.y, z: s.pos.z };
   }
 
+  /** Would the bot slide off what it stands on if nobody touched the keys? */
+  slidesOff(from: { pos: Point; vel: Point }): boolean {
+    return this.coast(from, null, false) === null;
+  }
+
   /**
    * Key press that brings the bot nearer to a spot on its platform, or null once nothing
    * gets it closer. Every option is tried out first, so it never walks off an edge.
+   * `crouched`: it crouches already and stays so.
    */
-  approach(from: { pos: Point; vel: Point; yaw: number }, to: Point, close = 0.004): JumpInput | null {
+  approach(from: { pos: Point; vel: Point; yaw: number }, to: Point, close = 0.004, crouched = false): JumpInput | null {
     const off = (p: Point | null) => (p ? Math.hypot(p.x - to.x, p.z - to.z) : Infinity);
     const still = this.coast(from, null, true);
     const now = off(still);
@@ -998,7 +1004,7 @@ export class JumpSolver {
     // far away: just walk, crouching near the end
     if (now > 0.3) {
       for (const a of [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]) {
-        for (const sneak of now > 0.9 ? [false, true] : [true]) {
+        for (const sneak of now > 0.9 && !crouched ? [false, true] : [true]) {
           const c = consider(dir + a, sneak);
           if (c.r && c.d < (best?.d ?? now) - 0.005) best = c;
         }
