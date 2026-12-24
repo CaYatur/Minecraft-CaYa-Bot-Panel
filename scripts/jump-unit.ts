@@ -126,13 +126,13 @@ function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, 
   return { x: s.pos.x, y: s.pos.y - 64, z: s.pos.z, ground: s.onGround as boolean, bumps, fair, off };
 }
 
-function lands(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], over: { x: [number, number]; y: number; z?: [number, number] }, options?: SolveOptions) {
+function lands(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], over: { x: [number, number]; y: number; z?: [number, number] }, options?: SolveOptions, touches = 0) {
   const { bot, plan } = solve(cells, from, to, options);
   if (!plan) return assert(name, false, "no plan");
   const r = replay(bot, plan, options?.hanging);
   const z = over.z ?? [0, 1];
   const there = r.ground && r.x > over.x[0] - 0.3 && r.x < over.x[1] + 0.3 && r.z > z[0] - 0.3 && r.z < z[1] + 0.3 && Math.abs(r.y - over.y) < 0.01;
-  assert(name, there && r.fair && r.bumps === 0 && r.off < 1e-9, JSON.stringify(r));
+  assert(name, there && r.fair && r.bumps <= touches && r.off < 1e-9, JSON.stringify(r));
 }
 const refuses = (name: string, cells: Cell[], from: [number, number, number], to: [number, number, number]) => {
   const { plan } = solve(cells, from, to, { effort: 4 });
@@ -280,6 +280,9 @@ function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
   // little room above and below
   lands("under a ceiling two high", [...run, ...far(2), ...row(-4, 8, 2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
   lands("a gap of 2 under a ceiling two high", [...run, ...far(3), ...row(-4, 8, 2)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("a gap of 3 past the side of a ceiling one wide", [...row(-9, 0), ...far(4), ...row(-9, 10, 2)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 }, { effort: 4 });
+  // so tight that it may brush along the wall
+  lands("neo round 3 blocks with 3 blocks to run", [...row(-2, 0), ...wall(1), ...wall(2), ...wall(3), ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 }, { effort: 4 }, 2);
   lands("onto a fence post", [...run, [3, -1, 0, "oak_fence"]], [0, 0, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
   lands("from a fence post to the next", [[0, -1, 0, "oak_fence"], [3, -1, 0, "oak_fence"]], [0, 0.5, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
   lands("onto a single pane", [...run, [3, -1, 0, "glass_pane"]], [0, 0, 0], [3, 0, 0], { x: [3.4375, 3.5625], y: 0, z: [0.4375, 0.5625] });
@@ -320,10 +323,15 @@ function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
   // what no player can jump is not offered
   refuses("no gap of 5 on the level", [...row(-9, 0), ...far(6)], [0, 0, 0], [6, 0, 0]);
   refuses("no gap of 4 and up 1", [...row(-9, 0), ...far(5, 0)], [0, 0, 0], [5, 1, 0]);
+  {
+    const beyond = (cells: Cell[], from: [number, number, number], to: [number, number, number]) => new JumpSolver(botIn(cells, from) as never, { x: 0, y: 64, z: 0 }).outOfReach({ x: from[0], y: from[1] + 64.001, z: from[2] }, { x: to[0], y: to[1] + 64, z: to[2] });
+    assert("a gap of 5, and one of 4 up 1, is out of any player's reach", beyond([...row(-9, 0), ...far(6)], [0.5, 0, 0.5], [6, 0, 0]) && beyond([...row(-9, 0), ...far(5, 0)], [0.5, 0, 0.5], [5, 1, 0]));
+    assert("a gap of 4, of 5 down 1, and of 5 on ice are not", !beyond([...row(-9, 0), ...far(5)], [0.5, 0, 0.5], [5, 0, 0]) && !beyond([...row(-9, 0), ...far(6, -2)], [0.5, 0, 0.5], [6, -1, 0]) && !beyond([...row(-9, 0, -1, 0, "packed_ice"), ...far(6)], [0.5, 0, 0.5], [6, 0, 0]));
+  }
   refuses("no neo round 4 blocks", [...row(-9, 0), ...wall(1), ...wall(2), ...wall(3), ...wall(4), ...far(5)], [0, 0, 0], [5, 0, 0]);
   refuses("nothing 2 up", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0]);
   refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
-  refuses("a ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...row(-9, 10, 2)], [0, 0, 0], [4, 0, 0]);
+  refuses("a wide ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...[-2, -1, 0, 1, 2].flatMap((z) => row(-9, 10, 2, z))], [0, 0, 0], [4, 0, 0]);
 
 }
 

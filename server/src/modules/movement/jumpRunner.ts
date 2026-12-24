@@ -338,6 +338,13 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   return r === "landed";
 }
 
+/** Is this landing farther away than any player can jump? */
+export function outOfReach(bot: Bot, landing: Point): boolean {
+  if (!bot.entity?.onGround) return false;
+  const p = bot.entity.position;
+  return new JumpSolver(bot, p).outOfReach({ x: p.x, y: p.y + 1e-3, z: p.z }, { x: Math.floor(landing.x), y: Math.floor(landing.y), z: Math.floor(landing.z) });
+}
+
 /**
  * Pathfinder counts a cell as reached while still flying over it, so a jump out of a fast run may
  * carry past a narrow landing. Called in the tick it presses jump, or lets go of the keys in the

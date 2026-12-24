@@ -637,8 +637,27 @@ interface Stride {
   last: number;
   /** speed carried into the next tick */
   speed: number;
+  /** the first step goes this many degrees to the side, to fit a run-up between two whole ticks of running */
+  lead?: number;
+  /** how far that shifts the end to the side */
+  side?: number;
 }
 
+/**
+ * The widest gap between two edges, by how much higher (+) or lower (-) the landing is at least:
+ * worked out in the game's physics with an endless run of hops, the best phase at both edges and
+ * the strongest keys (W+A turned 45 degrees between the jumps), rounded up.
+ */
+const WIDEST: ReadonlyArray<readonly [number, number]> = [
+  [1, 3.96],
+  [0.5, 4.29],
+  [0, 4.93],
+  [-0.5, 5.25],
+  [-1, 5.56],
+  [-2, 5.88],
+  [-3, 6.5],
+  [-4, 6.8]
+];
 const STILL: Stride = { ticks: 0, hops: 0, dist: 0, last: 0, speed: 0 };
 const NODE = 9; // x y z vx vy vz yaw flags parent
 const FLAG_WALK = 1; // touched a wall: a player stops sprinting
@@ -768,6 +787,7 @@ export class JumpSolver {
     };
     const s = this.st;
     let last = 0;
+    const ahead: JumpInput = { yaw: Math.PI, forward: true, back: false, sprint: true, jump: false, sneak: false };
     const step = (jump: boolean) => {
       const vy = s.vel.y;
       last = s.pos.z;
@@ -777,11 +797,14 @@ export class JumpSolver {
       last = s.pos.z - last;
     };
     const out: Stride[] = [];
-    const begin = (n: number) => {
+    const begin = (n: number, lead = 0) => {
       this.rest({ x: 0.5, y: stand, z: 0 }, false, (soft & Kind.Slime) !== 0);
-      this.keys({ yaw: Math.PI, forward: true, back: false, sprint: true, jump: false, sneak: false });
       last = 0;
-      for (let i = 0; i < n; i++) step(false);
+      for (let i = 0; i < n; i++) {
+        this.keys(i ? ahead : { ...ahead, yaw: Math.PI + (lead * Math.PI) / 180 });
+        step(false);
+      }
+      this.keys(ahead);
     };
     for (const n of soft & Kind.Ice ? [0, 2, 5, 9, 14, 20, 28] : [0, 1, 2, 3, 4, 6, 9]) {
       begin(n);
@@ -798,6 +821,14 @@ export class JumpSolver {
         out.push({ ticks: n, hops: k, dist: s.pos.z, last, speed: s.vel.z });
       }
     }
+    for (const lead of [60, 75])
+      for (const sign of [1, -1]) {
+        begin(1, lead * sign);
+        if (!s.onGround) continue;
+        step(true);
+        for (let t = 0; !s.onGround && t < 30; t++) step(false);
+        out.push({ ticks: 1, hops: 1, dist: s.pos.z, last, speed: s.vel.z, lead: lead * sign, side: s.pos.x - 0.5 });
+      }
     this.strideCache.set(key, out);
     return out;
   }
@@ -825,6 +856,23 @@ export class JumpSolver {
       if (s.pos.y < to.y - 3) return null;
     }
     return null;
+  }
+
+  /**
+   * True when no player makes this jump: the platforms are farther apart than the longest sprint
+   * jump there is, whatever the run-up. Never claimed on ice or with a speed or jump effect.
+   */
+  outOfReach(from: Point, to: Point): boolean {
+    const land = this.landing(to);
+    const near = this.terrain.platform(from, 4).filter((s) => Math.abs(s.h - from.y) < 1.1);
+    if (!land.length || !near.length) return false;
+    if (this.st.jumpBoost > 0 || this.groundPush(0.6 * 0.91) > 0.128 || near.some((s) => this.floorKind(s) & Kind.Ice)) return false;
+    for (const a of near)
+      for (const b of land) {
+        const gap = Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.z0 - b.z1, b.z0 - a.z1));
+        if (gap <= (WIDEST.find(([dy]) => b.h - a.h >= dy - 1e-6)?.[1] ?? Infinity)) return false;
+      }
+    return true;
   }
 
   /** A jump out of the run the bot is in, or the rest of a flight, that lands on the platform around `to`. Not in slices. */
@@ -1117,7 +1165,7 @@ export class JumpSolver {
     const way = new WayField(this.terrain, x0, z0, x1, z1, Math.min(h, hTake), peak, land);
     yield;
     const aim: Aim = { land, h, box: landBounds(land), way, rungs };
-    const runs = hang ? this.climbs(hang, aim) : this.runs(options.near ?? { x: from.x + 0.5, y: from.y, z: from.z + 0.5 }, near, way, h, options.runUp ?? 9, effort, options.from);
+    const runs = hang ? this.climbs(hang, aim) : this.runs(options.near ?? { x: from.x + 0.5, y: from.y, z: from.z + 0.5 }, near, way, h, options.runUp ?? 9, effort, options.yaw ?? 0, options.from);
     yield;
     let best: JumpPlan | null = null;
     let tried = 0;
@@ -1137,7 +1185,7 @@ export class JumpSolver {
             best = plan;
             this.target = { aim, strict, run };
           }
-          if (best.margin > 0.12 || solved >= 6) return best;
+          if (best.margin > 0.12 || solved >= (best.margin > 0.05 ? 6 : 16)) return best;
         }
         yield;
       }
@@ -1219,8 +1267,34 @@ export class JumpSolver {
    * each kind, and the kinds take turns, so one bad guess about a ceiling does not eat
    * all the tries. With `at` the run starts exactly there.
    */
-  private runs(from: Point, near: Surface[], way: WayField, h: number, maxRun: number, effort: number, at?: Point): RunUp[] {
+  private runs(from: Point, near: Surface[], way: WayField, h: number, maxRun: number, effort: number, yaw0: number, at?: Point): RunUp[] {
     const kinds = new Map<string, RunUp[]>();
+    const add = (kind: string, run: RunUp) => {
+      const list = kinds.get(kind);
+      if (list) list.push(run);
+      else kinds.set(kind, [run]);
+    };
+    /** What is left over (or missing) at the far side after `n` ticks in the air, flying the way that leads round the walls. */
+    const spareFrom = (head: { x: number; z: number }, n: number) => (x: number, z: number, vx: number, vz: number, step: boolean): number => {
+      let hd = way.heading(x, z, 1.0) ?? head;
+      if (step) {
+        vx += hd.x * 0.1274;
+        vz += hd.z * 0.1274;
+        x += vx;
+        z += vz;
+        vx *= 0.546;
+        vz *= 0.546;
+        hd = way.heading(x, z, 1.0) ?? hd;
+      }
+      vx += hd.x * 0.3274;
+      vz += hd.z * 0.3274;
+      x += vx;
+      z += vz;
+      const left = way.at(x, z);
+      if (left === Infinity) return -9;
+      hd = way.heading(x, z, 1.0) ?? hd;
+      return (vx * hd.x + vz * hd.z) * 0.546 * S_SUM[n - 1]! + SPRINT_AIR * W_SUM[n - 1]! - left;
+    };
     const consider = (px: number, pz: number, s: Surface, dMin: number) => {
       const d = way.at(px, pz);
       if (d === Infinity || d > dMin + 1.7) return;
@@ -1234,29 +1308,9 @@ export class JumpSolver {
       const degs = new Set<number>();
       for (const off of [0, 12, -12, 25, -25, 45, -45]) degs.add(Math.round((base * 180) / Math.PI + off));
       for (let a = -180; a < 180; a += 45) if (Math.abs(wrap((a * Math.PI) / 180 - base)) < 1.0) degs.add(a);
-      // what is left over (or missing) at the far side, flying the way that leads round the walls
-      const spare = (x: number, z: number, vx: number, vz: number, step: boolean): number => {
-        let hd = way.heading(x, z, 1.0) ?? head;
-        if (step) {
-          vx += hd.x * 0.1274;
-          vz += hd.z * 0.1274;
-          x += vx;
-          z += vz;
-          vx *= 0.546;
-          vz *= 0.546;
-          hd = way.heading(x, z, 1.0) ?? hd;
-        }
-        vx += hd.x * 0.3274;
-        vz += hd.z * 0.3274;
-        x += vx;
-        z += vz;
-        const left = way.at(x, z);
-        if (left === Infinity) return -9;
-        hd = way.heading(x, z, 1.0) ?? hd;
-        return (vx * hd.x + vz * hd.z) * 0.546 * S_SUM[n - 1]! + SPRINT_AIR * W_SUM[n - 1]! - left;
-      };
+      const spare = spareFrom(head, n);
       for (const st of this.strides(cell.kind, cell.block, room)) {
-        if (st.dist > maxRun) continue;
+        if (st.dist > maxRun || st.lead) continue;
         for (const deg of st.ticks || st.hops ? degs : [Math.round((base * 180) / Math.PI)]) {
           const a = (deg * Math.PI) / 180;
           const ux = Math.sin(a);
@@ -1270,11 +1324,50 @@ export class JumpSolver {
           const slow = st.hops ? far : spare(ex, ez, ux * st.speed, uz * st.speed, false);
           const start = { x: ex - ux * st.dist, y: s.h, z: ez - uz * st.dist };
           const score = Math.max(0, 0.3 - far) * 12 + Math.max(0, slow - 0.8) * 0.6 + (st.ticks + st.hops * 8) * 0.03 + 0.12 * Math.hypot(start.x - from.x, start.z - from.z);
-          const kind = `${Math.min(3, Math.ceil(st.ticks / 3))}:${st.hops}`;
-          const list = kinds.get(kind);
-          const run: RunUp = { start, yaw: Math.atan2(-ux, -uz), stride: st, lip: { x: px, z: pz }, score };
-          if (list) list.push(run);
-          else kinds.set(kind, [run]);
+          add(`${Math.min(3, Math.ceil(st.ticks / 3))}:${st.hops}`, { start, yaw: Math.atan2(-ux, -uz), stride: st, lip: { x: px, z: pz }, score });
+        }
+      }
+    };
+    // Round a wall the last step before the jump leads off the side of the platform, to a spot just
+    // clear of the wall. Runs that end there exactly, along the edge and outwards.
+    const alongEdge = (s: Surface, dMin: number) => {
+      const cell = this.floorCell(s);
+      if (!cell.block) return;
+      const out = HALF + WALL_GAP + 0.006;
+      for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const edge = nx ? (nx > 0 ? s.x1 : -s.x0) : nz > 0 ? s.z1 : -s.z0;
+        const [q0, q1] = nx ? [s.z0, s.z1] : [s.x0, s.x1];
+        for (let q = q0 - HALF - 0.2; q <= q1 + HALF + 0.2; q += 0.07) {
+          const x = nx ? nx * (edge + out) : q;
+          const z = nx ? q : nz * (edge + out);
+          const d = way.at(x, z);
+          if (d === Infinity || d > dMin + 0.7 || !this.terrain.bodyFree(x, s.h, z, WALL_GAP)) continue;
+          const room = this.headroom(x, s.h, z);
+          const n = flightTicks(this.jumpSpeed, this.gravity, h - s.h, room - BODY);
+          const head = way.heading(x, z, 1.2);
+          if (n < 1 || !head) continue;
+          const sign = Math.sign(nx ? head.z : head.x) || 1; // which way along the edge
+          const spare = spareFrom(head, n);
+          for (const st of this.strides(cell.kind, cell.block, this.headroom(x - nx * 0.1, s.h, z - nz * 0.1))) {
+            if (st.dist > maxRun || st.last < 0.03) continue;
+            const least = Math.asin(Math.min(0.9, 0.032 / st.last));
+            for (const more of [0, 0.09, 0.26]) {
+              const a = least + more;
+              const along = Math.cos(a) * sign;
+              const aside = Math.sin(a);
+              const yaw = snapYaw(snapYaw(yaw0, Math.atan2(-(nx * aside + (nx ? 0 : along)), -(nz * aside + (nx ? along : 0))) + ((st.lead ?? 0) * Math.PI) / 180), Math.atan2(-(nx * aside + (nx ? 0 : along)), -(nz * aside + (nx ? along : 0))));
+              const ux = -Math.sin(yaw);
+              const uz = -Math.cos(yaw);
+              const lip = { x: x - ux * st.last, z: z - uz * st.last };
+              if (!this.terrain.carries(lip.x, s.h, lip.z, 0.004) || !this.terrain.bodyFree(lip.x, s.h, lip.z, WALL_GAP)) continue;
+              const far = spare(x, z, ux * st.speed, uz * st.speed, false);
+              if (far < -0.3) continue;
+              const side = st.side ?? 0;
+              const start = { x: x - ux * st.dist - uz * side, y: s.h, z: z - uz * st.dist + ux * side };
+              const score = Math.max(0, 0.3 - far) * 12 + Math.max(0, far - 0.8) * 0.6 + (st.ticks + st.hops * 8) * 0.03 + 0.12 * Math.hypot(start.x - from.x, start.z - from.z);
+              add(`edge:${st.hops}`, { start, yaw, stride: st, lip, score });
+            }
+          }
         }
       }
     };
@@ -1286,7 +1379,7 @@ export class JumpSolver {
       const head = way.heading(at.x, at.z, 1.2) ?? { x: 0, z: 1 };
       const base = Math.atan2(head.x, head.z);
       for (const st of this.strides(cell.kind, cell.block, this.headroom(at.x, at.y, at.z)))
-        for (let off = -60; off <= 60; off += 5) {
+        for (let off = -60; off <= 60 && !st.lead; off += 5) {
           const a = base + (off * Math.PI) / 180;
           const over = st.hops ? st.last : 0;
           const px = at.x + Math.sin(a) * (st.dist - over);
@@ -1317,6 +1410,7 @@ export class JumpSolver {
           }
       }
       for (const p of spots) consider(p.x, p.z, p.s, dMin);
+      if (effort > 1) for (const s of near) alongEdge(s, dMin);
     }
     for (const list of kinds.values()) list.sort((a, b) => a.score - b.score);
     // the floor under each run-up is only checked for the ones worth flying
@@ -1362,7 +1456,7 @@ export class JumpSolver {
   private tryRun(run: RunUp, yaw0: number, aim: Aim, strict: boolean, effort: number): JumpPlan | null {
     const s = this.st;
     const inputs: JumpInput[] = [];
-    const yaw = snapYaw(yaw0, run.yaw);
+    let yaw = snapYaw(yaw0, run.yaw + ((run.stride.lead ?? 0) * Math.PI) / 180);
     this.rest(run.start, run.hanging);
     const press = (jump: boolean): boolean => {
       const k: JumpInput = { yaw, forward: true, back: false, sprint: true, jump, sneak: false };
@@ -1375,7 +1469,10 @@ export class JumpSolver {
       for (let t = 0; this.terrain.hangs(s.pos.x, s.pos.y, s.pos.z); t++) if (t > 24 || !press(true) || s.onGround) return null;
       return this.bestOf(this.flight(aim, strict, effort, true), run, yaw0, inputs, yaw, aim, strict);
     }
-    for (let i = 0; i < run.stride.ticks; i++) if (!press(false) || (!s.onGround && !this.bouncing())) return null;
+    for (let i = 0; i < run.stride.ticks; i++) {
+      if (!press(false) || (!s.onGround && !this.bouncing())) return null;
+      yaw = snapYaw(yaw, run.yaw);
+    }
     for (let k = 0; k < run.stride.hops; k++) {
       if (!s.onGround || !press(true)) return null;
       for (let t = 0; !s.onGround; t++) if (t > 30 || !press(false)) return null;

@@ -5,7 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
-import { saveJump, takePlannedJump } from "./jumpRunner";
+import { outOfReach, saveJump, takePlannedJump } from "./jumpRunner";
 import { Vec3 } from "vec3";
 
 /**
@@ -1592,6 +1592,11 @@ export async function executeGapJump(
       const planned = await takePlannedJump(instance, landing, token);
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
       if (planned !== null) return planned;
+      if (outOfReach(bot, landing)) {
+        clearControls(bot);
+        instance.getLogger().debug("Parkour jump skipped", `${landing.x},${landing.y},${landing.z} is farther than any player can jump`);
+        return false;
+      }
     }
     // A long jump a few centimetres short is fixed by the run-up shift below; anything
     // else that does not land (a ceiling, a pillar overshot) is not attempted at all.
