@@ -519,6 +519,14 @@ async function shown() {
     })(),
     (async () => {
       const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 } });
+      w.order(wall);
+      await w.finish(20_000, () => runtime(w).phase === "cleanup");
+      for (const y of [64, 65]) w.set(3, y, 0, "air");
+      await w.finish(20_000);
+      assert("a hole the bot broke on its way out at the end is closed", runtime(w).phase === "done" && !w.wrong(wall).length, `${runtime(w).phase}: ${runtime(w).label}, ${w.wrong(wall).join()}`);
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 64 } });
       let gone = 0;
       const melts = setInterval(() => {
         if (w.get(0, 64, 0).name === "stone_bricks") w.set(0, 64, 0, "air"), gone++;

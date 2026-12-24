@@ -89,6 +89,8 @@ interface BuildSession {
 }
 
 const jobKey = (job: BuildJob) => `${job.wx},${job.wy},${job.wz}`;
+/** The cell holds the planned block, or what becomes it with one more click (dirt for a field, a pot without its flower). */
+const stands = (now: Block, name: string) => holds(now, name) || itemNameForBlock(name).some((n) => namesMatch(now.name, n));
 
 /** Everything the placement loop needs (also reused by the verify pass). */
 interface LoopCtx {
@@ -1229,9 +1231,24 @@ export class BuildService {
       if (!team) await finishAll(this.instance, finishing, token, this.scaffolds, { skip: /_(door|fence_gate)$/ });
 
       // ---- scaffold cleanup (honest accounting) ----
-      this.flushEmit();
-      this.setPhase("cleanup", "removing temporary blocks…");
-      this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
+      const cleanupRes = { cleared: session.reclaimed, left: 0 };
+      const cleanup = async () => {
+        this.flushEmit();
+        this.setPhase("cleanup", "removing temporary blocks…");
+        this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
+        const { cleared, left } = await cleanupScaffolds(this.instance, this.scaffolds, token, {
+          onProgress: (cleared, left, total) => {
+            this.runtime.scaffoldsCleared = cleanupRes.cleared + cleared;
+            this.runtime.scaffoldsLeft = left;
+            this.runtime.label = `cleanup ${cleared}/${total}${left ? ` · ${left} stuck` : ""}`;
+            report({ done: jobs.length, total: jobs.length, label: `scaffold ${cleared}/${total}` });
+            this.emit();
+          },
+          onDigged: () => this.sweepUp(token)
+        });
+        cleanupRes.cleared += cleared;
+        cleanupRes.left += left + (await putSlabsBack(this.instance, token, this.scaffolds));
+      };
       if (team) {
         // also those of a bot that is busy with something else for long
         const away = team.memberIds.filter((id) => team.isAway(id)).flatMap((id) => services.get(id)?.scaffolds.drain() ?? []);
@@ -1242,22 +1259,21 @@ export class BuildService {
           if (b && holds(b, j.name)) this.scaffolds.protectStructure(j.wx, j.wy, j.wz);
         }
       }
-      const cleanupRes = await cleanupScaffolds(this.instance, this.scaffolds, token, {
-        onProgress: (cleared, left, total) => {
-          this.runtime.scaffoldsCleared = cleared;
-          this.runtime.scaffoldsLeft = left;
-          this.runtime.label = `cleanup ${cleared}/${total}${left ? ` · ${left} stuck` : ""}`;
-          report({ done: jobs.length, total: jobs.length, label: `scaffold ${cleared}/${total}` });
-          this.emit();
-        },
-        onDigged: () => this.sweepUp(token)
-      });
-      cleanupRes.left += await putSlabsBack(this.instance, token, this.scaffolds);
-      cleanupRes.cleared += session.reclaimed;
+      await cleanup();
+      // in a team the last one looks once more and shuts the doors
+      const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
+      // out of a room it had closed the bot may have had to break a wall
+      for (let pass = 0; last && pass < 2 && !token.cancelled; pass++) {
+        const holes = this.missing(ctx, team, jobs);
+        if (!holes) break;
+        const n = holes.board.openCount;
+        this.log().warn("Verify found damage", `${n} block(s) gone after the cleanup`);
+        this.setPhase("building", `repairing: ${n} blocks`);
+        await this.placementLoop(holes);
+        await cleanup();
+      }
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
-      // in a team the last one shuts the doors
-      const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
       if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token, this.scaffolds);
       if (last && !token.cancelled) {
         const unfinished = await finishAll(this.instance, finishing, token, this.scaffolds, { clean: true });
@@ -1270,11 +1286,14 @@ export class BuildService {
       }
 
       // put back twice and gone again: that is not built
-      if (!team && this.verifyAll(ctx)) {
-        const gone = board.openJobs();
-        for (const job of gone) board.complete(job, "failed");
-        this.runtime.failed += gone.length;
-        this.log().warn("Blocks that do not stay", `${gone.length} block(s) are missing at the end`);
+      const lost = last ? this.missing(ctx, team, jobs)?.board.openJobs() : null;
+      if (lost?.length) {
+        for (const job of lost) {
+          if (team) team.cells[job.ord]!.state = "failed";
+          else board.complete(job, "failed");
+        }
+        this.runtime.failed += lost.length;
+        this.log().warn("Blocks that do not stay", `${lost.length} block(s) are missing at the end`);
       }
 
       const placed = this.runtime.placed;
@@ -1489,21 +1508,20 @@ export class BuildService {
         const damaged: number[] = [];
         team.cells.forEach((c, i) => {
           const b = c.state === "done" ? bot.blockAt(v3(c.x, c.y, c.z)) : null;
-          if (b && !holds(b, c.name) && !itemNameForBlock(c.name).some((n) => namesMatch(b.name, n))) damaged.push(i);
+          if (b && !stands(b, c.name)) damaged.push(i);
         });
         if (damaged.length) this.log().warn("Verify found damage", `${damaged.length} block(s) re-queued`);
         team.verified(id, damaged);
         continue;
       }
 
-      const mine: BuildJob[] = step.cells.map((i) => ({ ...jobs[i]!, done: false, status: undefined, attempts: 0, retryAt: 0, unreachable: 0, reopened: team.cells[i]!.fails > 0, owed: [] }));
-      const board = new JobBoard(mine);
-      const needLedger = new Map<string, number>();
-      for (const j of mine) this.expect(needLedger, j);
+      const part = this.partOf(ctx, team, step.cells.map((i) => jobs[i]!), step.forced);
+      const { board } = part;
+      const mine = board.all;
       this.setPhase("building", `build: ${ctx.schematicName}`);
       const result = { failed: [] as number[], progress: false, stuck: false, noMaterial: [] as string[] };
       try {
-        await this.placementLoop({ ...ctx, board, needLedger, team: { team, forced: step.forced } });
+        await this.placementLoop(part);
       } catch (e) {
         if (token.cancelled || !this.instance.bot || this.instance.status !== "online") throw e;
         if (e instanceof OutOfMaterial) result.noMaterial = [...new Set(board.openJobs().map((j) => j.name))].filter((n) => !this.hasItemForBlock(n));
@@ -1517,6 +1535,25 @@ export class BuildService {
       team.handBack(id, result);
       if (!result.progress) await sleep(700);
     }
+  }
+
+  /** Some of the team's blocks as work for this bot alone. */
+  private partOf(ctx: LoopCtx, team: BuildTeam, jobs: BuildJob[], forced: boolean): LoopCtx {
+    const board = new JobBoard(jobs.map((j) => ({ ...j, done: false, status: undefined, attempts: 0, retryAt: 0, unreachable: 0, reopened: team.cells[j.ord]!.fails > 0, owed: [] })));
+    const needLedger = new Map<string, number>();
+    for (const j of board.all) this.expect(needLedger, j);
+    return { ...ctx, board, needLedger, team: { team, forced } };
+  }
+
+  /** What was built and is gone, as open work; null when everything stands. */
+  private missing(ctx: LoopCtx, team: BuildTeam | null, jobs: BuildJob[]): LoopCtx | null {
+    if (!team) return this.verifyAll(ctx) ? ctx : null;
+    const gone = jobs.filter((j) => {
+      const b = team.cells[j.ord]!.state === "done" ? this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
+      return b && !stands(b, j.name);
+    });
+    for (const j of gone) team.mark(this.instance.config.id, j.ord, false, false);
+    return gone.length ? this.partOf(ctx, team, gone, true) : null;
   }
 
   /** Out of the way of the others: a bot in a cell keeps it from being filled. */
@@ -1933,9 +1970,7 @@ export class BuildService {
         checked++;
         const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
         if (!b) continue; // chunk not loaded
-        const itemNames = itemNameForBlock(job.name);
-        const ok = holds(b, job.name) || itemNames.some((n) => namesMatch(b.name, n));
-        if (!ok) {
+        if (!stands(b, job.name)) {
           team?.mark(myId, job.ord, false, job.status === "placed");
           this.takeBack(board, needLedger, job);
           solidKeys.delete(keyOf(job.wx, job.wy, job.wz));
@@ -2240,9 +2275,7 @@ export class BuildService {
       if (!job.done || job.status === "failed") continue;
       const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
       if (!b) continue; // chunk not loaded — was confirmed at placement time
-      const itemNames = itemNameForBlock(job.name);
-      const ok = holds(b, job.name) || itemNames.some((n) => namesMatch(b.name, n));
-      if (!ok) {
+      if (!stands(b, job.name)) {
         this.takeBack(ctx.board, ctx.needLedger, job);
         reopened++;
       }
