@@ -44,6 +44,3 @@ export function isHostileMob(name: string): boolean {
 export function isPlayerEntity(entity: { type?: string; username?: string }): boolean {
   return entity.type === "player" || Boolean(entity.username);
 }
-
-/** Creeper preferred standoff distance (explosion radius ~3, keep ~5) */
-export const CREEPER_SAFE_RANGE = 5.5;
