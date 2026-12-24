@@ -10,7 +10,7 @@ The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation
 
 ## 3.1.0 — 2026-12-24
 
-A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading and enchanting.
+A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading, enchanting and digging out areas. Under it, a long round of trying every job in the real game, on a plain server, on one with an anti-cheat and on old versions, and mending what failed.
 
 ### Added
 - **Several bots share one build.** Choose helpers in the Build tab (bots online on the same server). Each takes a part, helps with the rest when it is done, and takes over when another one leaves, is stopped or has to fight. They use what is in their inventories and in the chests nearby, and clean up their temporary blocks. A 447-block house took three bots 105 seconds; one bot needs 150 to 200. *Stop for all bots* ends it for everyone. Agent tools: `build_schematic` with `helpers`, `stop_build` with `team`.
@@ -20,15 +20,30 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Breeding.** Feeds pairs of grown animals with food it carries, up to a herd size you set, and closes the gates it opens.
 - **Villager trading.** Lists what the villagers nearby offer and trades one offer, or everything that gives or takes an item, up to a price.
 - **Enchanting.** The best offer at a table nearby that experience and lapis lazuli allow, or only from a level you set.
+- **Dig out an area.** Everything between two corners, from the top down, or a tunnel of any width and height in front of the bot. Chests, beds and blocks next to lava stay and are named at the end, a full inventory goes to a chest first, and an interrupted job goes on where it stopped. In the Work tab, in rules and as the agent tool `dig_area`.
+- **Clay and sand from the bottom of lakes and rivers.** When there is none on land the bot dives for it, minds its air and comes up in time.
 - **Map.** The loaded area from above with players, mobs and waypoints; press a place to send the bot there.
 - **Driving by hand.** Take over a bot with W A S D and the mouse, or with buttons on a phone, over the map or from its eyes. Work in progress waits and goes on afterwards.
 - **Rules at a time of day,** on chosen weekdays, also for bots that are offline, with new actions to connect and disconnect a bot. Fishing, breeding, trading and enchanting can be used in rules too.
-- Five more agent tools (99 in all): `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item`.
+- Six more agent tools (100 in all): `dig_area`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item`.
 
 ### Changed
 - **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
+- **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run.
+- **The game's own movement rules** from 1.13 on: water, soul sand, honey, slime, bushes, vines, ladders and sneaking move the bot exactly as they move a player.
 
 ### Fixes
+- **Servers with an anti-cheat.** Movement, digging, placing, clicks and blows are sent in the order and at the moment the game sends them, blocks are dug from a side the bot can see, and there is the game's pause between two blocks. The bot notices when a server pulls it back or puts a dug block back, and is more careful from then on; other servers keep the full speed. Before, gathering and building on such a server mostly failed.
+- **Gathering** left many drops lying, went to farther blocks first and gave up early. It takes the nearest block, picks up what it dug, makes a tool when it needs one, empties a full inventory into a chest, and gets out of the hole it dug.
+- **Mining** brought too little home: raw ore, ore next to lava, ore in the wall of a cave and drops in low holes are all dealt with.
+- **Jobs survive a lost connection.** Gathering, mining, farming, hunting, crafting and storing go on where they stopped after the bot is back. After a death the bot does not gather again what it already had.
+- **Rivers and lakes.** A bot that had to cross deep water floated on the spot for ever; it now swims across at the surface.
+- **Under ice** the bot drowned. It now swims to the hole, or digs one.
+- **Fire, lava, falling.** A burning bot goes into water or pours some, gets out of lava, and puts out a bucket under itself when it falls.
+- **Banned items** were still used for digging and could be put on as armour. They now stay unused in every job.
+- **The best tool** was not chosen on 1.20.5 and newer when it was enchanted.
+- **Old versions.** Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
+- **Log.** The Logs tab was empty after the page was loaded again; it shows the last 1000 entries.
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
