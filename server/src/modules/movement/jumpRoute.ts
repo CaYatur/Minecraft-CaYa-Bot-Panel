@@ -139,7 +139,8 @@ export class Floors {
     const y0 = this.oy + sy * 16;
     for (let by = y0; by < y0 + 16; by++) {
       const boxes = this.terrain.cell(x, by, z).boxes;
-      if (!boxes) continue;
+      // the top of a ladder is no place to stand, only one to climb past
+      if (!boxes || this.terrain.hangs(x, by, z)) continue;
       const tops: number[] = [];
       for (let k = 0; k < boxes.length; k += 6) {
         const h = boxes[k + 4]!;

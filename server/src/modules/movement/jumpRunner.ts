@@ -311,20 +311,23 @@ async function stepOntoFloor(bot: Bot, terrain: Terrain, f: Floor, cancelled: ()
 }
 
 /**
- * One planned jump to a landing the straight sprint jump does not reach. Null when there
- * is none from this platform (nothing was done then), else whether the bot landed.
+ * One planned jump to a landing the straight sprint jump does not reach, also from a ladder
+ * the bot hangs on. Null when there is none from here (nothing was done then), else whether
+ * the bot landed. On a ladder it stays crouched afterwards, holding on.
  */
 export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | null> {
   const bot = instance.bot;
-  if (!bot?.entity?.onGround || instance.status !== "online") return null;
+  if (!bot?.entity || instance.status !== "online") return null;
   if (instance.config.movement.allowSprint === false || !parkourFromMovement(instance.config.movement).sprintJumps) return null;
   const floors = new Floors(bot);
-  const from = floors.floorUnder(bot.entity.position);
-  const to = floors.floorAt(Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z));
+  const from = bot.entity.onGround ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
+  const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
+  // from a ladder also onto the next one; pathfinder means the cell above its top rung at times
+  const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
   if (!from || !to) return null;
   const r = await leap(instance, from, to, floors.terrain, token, null);
   if (r === "none") return null;
-  if (r === "landed") await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
+  if (r === "landed" && !to.rungs) await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
   return r === "landed";
 }
 

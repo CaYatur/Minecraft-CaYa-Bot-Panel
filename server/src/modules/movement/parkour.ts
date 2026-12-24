@@ -2684,8 +2684,11 @@ export function installParkourKick(instance: BotInstance): void {
       }
       const n = path[0]!;
       const v = bot.entity.velocity;
+      // Hanging on a ladder pathfinder cannot jump at all: it lets go of the keys and slides down.
+      const feet = bot.entity.position;
+      const hanging = !bot.entity.onGround && isLadder(bot, Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z));
       // never cut into a jump pathfinder has already started (it fell short into lava)
-      if (!n.parkour || !bot.entity.onGround || bot.getControlState("jump")) {
+      if (!n.parkour || !(bot.entity.onGround || (hanging && !bot.getControlState("forward"))) || bot.getControlState("jump")) {
         still = 0;
         return;
       }
@@ -2699,14 +2702,14 @@ export function installParkourKick(instance: BotInstance): void {
       // the braked run-up took 5 s each time and left it at the edge of a 1-wide strip. From a
       // standstill (a pillar or ladder top) it cannot jump at all.
       const running = Math.hypot(v.x, v.z) > 0.06;
-      const takeOver = narrowLanding && (!running || !path[1]);
+      const takeOver = !hanging && narrowLanding && (!running || !path[1]);
       if (!takeOver && Math.hypot(v.x, v.z) > 0.03) {
         still = 0;
         return;
       }
       const nodeKey = `${Math.floor(n.x)},${Math.floor(n.y)},${Math.floor(n.z)}`;
       if (declined && declined.key === nodeKey && Date.now() < declined.until) return;
-      if (++still < (takeOver ? 1 : 12)) return;
+      if (++still < (takeOver ? 1 : hanging ? 3 : 12)) return;
       still = 0;
       const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
       if (!goal) return;
@@ -2734,8 +2737,11 @@ export function installParkourKick(instance: BotInstance): void {
       busy = true;
       const kickEpoch = instance.controlEpoch;
       const kickTeleports = teleportCount;
-      instance.getLogger().info("Parkour assist", `pathfinder stopped at a ${gap}-gap lip — taking the jump with a run-up`);
-      void executeGapJump(instance, landing, gap, { cancelled: false })
+      instance.getLogger().info("Parkour assist", hanging ? `taking the jump from the ladder → ${landing.x},${landing.y},${landing.z}` : `pathfinder stopped at a ${gap}-gap lip — taking the jump with a run-up`);
+      const jump = hanging
+        ? takePlannedJump(instance, landing, { cancelled: false }).then((r) => r === true)
+        : executeGapJump(instance, landing, gap, { cancelled: false });
+      void jump
         .catch(() => false)
         .then((ok) => {
           if (!ok) declined = { key: nodeKey, until: Date.now() + 5000 };
@@ -2744,6 +2750,7 @@ export function installParkourKick(instance: BotInstance): void {
           busy = false;
           path = null;
           try {
+            if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
             // a stop or a teleport meanwhile: the old goal is not ours to restore
             if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
               bot.pathfinder.setGoal(goal, dynamic);
