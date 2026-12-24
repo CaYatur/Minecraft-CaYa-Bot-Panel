@@ -346,8 +346,11 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
 
 }
 
-/** Take a jump with the runner, tick by tick as the game does it. `hit` may move the bot after a tick. */
-async function take(cells: Cell[], from: [number, number, number], to: [number, number, number], hit: (bot: ReturnType<typeof botIn>, tick: number, plan: JumpPlan) => void = () => {}) {
+/**
+ * Take a jump with the runner, tick by tick as the game does it. `hit` may move the bot after a tick.
+ * `burst`: ticks that come at once now and then, as on a busy computer; `idle`: ticks of standing there first.
+ */
+async function take(cells: Cell[], from: [number, number, number], to: [number, number, number], hit: (bot: ReturnType<typeof botIn>, tick: number, plan: JumpPlan) => void = () => {}, burst = 1, idle = 2) {
   const { bot, plan } = solve(cells, from, to);
   const keys: Record<string, boolean> = {};
   const live = bot as unknown as EventEmitter & { entity: { yaw: number; onGround: boolean; velocity: Vec3 }; physics: { simulatePlayer(s: unknown, w: unknown): void } };
@@ -358,15 +361,14 @@ async function take(cells: Cell[], from: [number, number, number], to: [number, 
     live.physics.simulatePlayer(s, bot.world);
     s.apply(bot);
   };
-  tick(); // stand still first
-  tick();
+  for (let i = 0; i < idle; i++) tick();
   let result: { landed: boolean } | null = null;
   const run = playPlan(bot as never, plan!, new JumpSolver(bot as never, plan!.start), { cancelled: () => false }).then((r) => (result = r));
   for (let t = 0; t < 200 && !result; t++) {
     tick();
     hit(bot, t, plan!);
     live.emit("physicsTick");
-    await Promise.resolve();
+    if (t % burst === burst - 1) await new Promise((next) => setImmediate(next));
   }
   await run;
   return result!;
@@ -425,6 +427,9 @@ async function main() {
     const stop = (bot: ReturnType<typeof botIn>) => (bot as unknown as { entity: { velocity: Vec3 } }).entity.velocity.set(0, -0.0784, 0);
     assert("a planned jump lands", (await take(lower, [0, 0, 0], [3, -8, 0])).landed);
     assert("and also when the fall hurts and the server stops the bot", (await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.landTick + 1 && stop(bot))).landed);
+    const slime = [...row(-4, 0, -1, 0, "slime_block"), ...far(4)];
+    const offSlime = await Promise.all([1, 2, 3].flatMap((burst) => [2, 3].map((idle) => take(slime, [0, 0, 0], [4, 0, 0], undefined, burst, idle))));
+    assert("off slime, whichever tick it begins in and however the ticks come", offSlime.every((r) => r.landed), offSlime.map((r) => r.landed).join());
     assert("but not when it is stopped in the air", !(await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.jumpTick + 4 && stop(bot))).landed);
   }
 

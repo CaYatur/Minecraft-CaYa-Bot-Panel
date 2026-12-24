@@ -63,6 +63,15 @@ function groundHelper(bot: Bot, terrain: Terrain): () => void {
 const now = (bot: Bot) => ({ pos: bot.entity.position, vel: bot.entity.velocity, yaw: bot.entity.yaw });
 const slow = (bot: Bot) => Math.abs(bot.entity.velocity.x) < 0.003 && Math.abs(bot.entity.velocity.z) < 0.003;
 
+/** Does the bot stand? On slime its feet touch the ground only every other tick. */
+function stands(bot: Bot): boolean {
+  const { onGround, position, velocity } = bot.entity;
+  if (onGround) return true;
+  if (Math.abs(velocity.y) > 0.1) return false;
+  const body = [-0.3, 0, 0.3];
+  return body.some((x) => body.some((z) => bot.blockAt(position.offset(x, -0.2, z), false)?.name === "slime_block"));
+}
+
 /** Walk to a spot on this platform and stand there, `close` enough. Returns how far off it ended. */
 export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: RunnerHooks, close = 0.004): Promise<number> {
   press(bot, null);
@@ -125,13 +134,18 @@ export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hoo
   let at = 0;
   let off = false;
   const help = groundHelper(bot, solver.terrain);
-  // on slime the feet touch the ground every other tick: the plan begins with one of those
-  if (!bot.entity.onGround && bot.blockAt(bot.entity.position.offset(0, -0.2, 0), false)?.name === "slime_block") await onTicks(bot, hooks, 3, () => bot.entity.onGround);
-  if (!bot.entity) return { landed: false, drift, tick: 0 };
-  press(bot, plan.inputs[0]!);
-  const why = await onTicks(bot, hooks, plan.inputs.length + 2, (t) => {
-    at = t;
+  // On slime the plan begins with a tick on the ground. The key goes down in that very tick:
+  // on a busy computer the game's ticks come in bursts, and after a wait it is the next one.
+  let begun = bot.entity.onGround || !stands(bot);
+  if (begun) press(bot, plan.inputs[0]!);
+  const why = await onTicks(bot, hooks, plan.inputs.length + 4, () => {
     help();
+    if (!begun) {
+      begun = bot.entity.onGround;
+      if (begun) press(bot, plan.inputs[0]!);
+      return false;
+    }
+    const t = at;
     const want = plan.path[t]!;
     const p = bot.entity.position;
     drift = Math.max(drift, Math.hypot(p.x - want.x, p.y - want.y, p.z - want.z));
@@ -143,6 +157,7 @@ export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hoo
     const next = plan.inputs[t + 1];
     if (!next) return true;
     press(bot, next);
+    at++;
     return false;
   });
   const landed = why === "done" && !off;
@@ -342,7 +357,7 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   if (!bot?.entity || instance.status !== "online") return null;
   if (instance.config.movement.allowSprint === false || !parkourFromMovement(instance.config.movement).sprintJumps) return null;
   const floors = new Floors(bot);
-  const from = bot.entity.onGround ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
+  const from = stands(bot) ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
   // from a ladder also onto the next one; pathfinder means the cell above its top rung at times
   const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
@@ -355,7 +370,7 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
 
 /** Is this landing farther away than any player can jump? */
 export function outOfReach(bot: Bot, landing: Point): boolean {
-  if (!bot.entity?.onGround) return false;
+  if (!bot.entity || !stands(bot)) return false;
   const p = bot.entity.position;
   return new JumpSolver(bot, p).outOfReach({ x: p.x, y: p.y + 1e-3, z: p.z }, { x: Math.floor(landing.x), y: Math.floor(landing.y), z: Math.floor(landing.z) });
 }
