@@ -24,7 +24,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isShutIn, standsAround, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
+import { cellKey, findStand, isShutIn, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 
@@ -706,6 +706,7 @@ async function comeToClick(
   const { target } = want;
   const on = walk.clean ? { clearGoal: true, movement: NO_TRACES } : { clearGoal: true, onTick: walk.onTick };
   const tried = new Set<string>();
+  const useless = new Set<string>();
   let near = false;
   let tower = false;
   for (let i = 0; i < 8; i++) {
@@ -724,13 +725,16 @@ async function comeToClick(
     }
     const world = towerWorld(instance, scaffolds);
     if (canJump(bot, world) && sees(lifted(bot.entity.position))) return "jump";
+    const from = bot.entity.position.offset(0, 0.2, 0).floored();
+    // a hand's breadth off the middle can be enough to lose sight of it: not here again
+    if (Math.hypot(bot.entity.position.x - from.x - 0.5, bot.entity.position.z - from.z - 0.5) < 0.3) useless.add(cellKey(from));
     const effort: Sees = (c) => {
+      if (useless.has(cellKey(c))) return null;
       const feet = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 };
       return sees(feet) ? 0 : world.passable(c.x, c.y + 2, c.z) && sees(lifted(feet)) ? 3 : null;
     };
     const missed = missedStands.get(instance)?.get(cellKey(target));
     const avoid = new Set([...tried, ...(missed && missed.until > Date.now() ? missed.cells : [])]);
-    const from = bot.entity.position.offset(0, 0.2, 0).floored();
     let stand = far > 16 ? "unknown" : findStand(world, target, from, avoid, effort);
     if (stand === "unknown" && !near) {
       if (far > 12) {
@@ -742,7 +746,9 @@ async function comeToClick(
       stand = standsAround(world, target, from, avoid, effort)[0] ?? "none";
     }
     if (typeof stand === "string" || tried.size >= 3) {
-      if (!tower && !walk.clean && (await towerNear(instance, target, token, scaffolds, effort))) {
+      // a roof block that is clicked from above: up beside the roof and one step onto it
+      const orOnto: Sees = (c) => effort(c) ?? (c.y === target.y ? stepsOnto(world, c).map(effort).find((e) => e !== null) ?? null : null);
+      if (!tower && !walk.clean && (await towerNear(instance, target, token, scaffolds, orOnto))) {
         tower = true;
         continue;
       }

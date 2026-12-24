@@ -73,6 +73,14 @@ function* walkSteps(world: TowerWorld, c: Cell): Generator<Cell | null> {
   }
 }
 
+/** Places one step up from the top of a tower. */
+export function stepsOnto(world: TowerWorld, top: Cell): Cell[] {
+  if (!world.passable(top.x, top.y + 2, top.z)) return [];
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dz]) => ({ x: top.x + dx!, y: top.y + 1, z: top.z + dz! }))
+    .filter((c) => world.solid(c.x, top.y, c.z) && world.passable(c.x, c.y, c.z) && world.passable(c.x, c.y + 1, c.z));
+}
+
 /** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
 export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
   const key = (c: Cell) => `${c.x},${c.y},${c.z}`;

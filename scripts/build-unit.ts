@@ -5,7 +5,7 @@
 import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
-import { findStand, isShutIn, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { findStand, isShutIn, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import * as path from "path";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
@@ -144,6 +144,9 @@ function towers() {
   const lid: Array<[number, number, number]> = [];
   for (let x = -6; x <= 14; x++) for (let z = -9; z <= 9; z++) lid.push([x, 4, z]);
   assert("a tower starts on top of a roof, not under it", towerSpots(world(lid), target, me).every((s) => s.groundY === 5));
+  const onto = stepsOnto(world(roof), { x: 2, y: 9, z: 0 });
+  assert("from a tower beside the roof it steps onto the roof", onto.length === 1 && onto[0]!.x === 3 && onto[0]!.y === 10, JSON.stringify(onto));
+  assert("not with something over its head", !stepsOnto(world([...roof, [2, 11, 0]]), { x: 2, y: 9, z: 0 }).length);
 }
 
 /** Which sides of the blocks around it a player can click, and what it has to look at for that. */
