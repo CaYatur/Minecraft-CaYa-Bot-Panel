@@ -16,6 +16,7 @@ import {
   isUnbreakable,
   namesMatch,
   sleep,
+  isDeepSnow,
   waitForBlockMatch
 } from "./maneuver";
 import { bestClick, blindClick, CLICKABLE, clickBy, eyesAt, shapesOf, waysOn, waysTo, type Click, type ClickRules, type Way } from "./aim";
@@ -441,7 +442,7 @@ async function placeBlockAtOnce(
   }
 
   // wrong block in the cell → break it, then place the right one
-  if (existing && !isReplaceableBlock(existing.name) && !namesMatch(existing.name, name)) {
+  if (existing && (!isReplaceableBlock(existing.name) || isDeepSnow(existing)) && !namesMatch(existing.name, name)) {
     if (opts?.softSettle || (opts?.skipPath && placeDist(bot, tx, ty, tz) > PLACE_REACH)) {
       return "outofreach";
     }
@@ -679,7 +680,7 @@ const isSolidName = (bot: Bot, name: string) => bot.registry?.blocksByName[name]
 
 function isFree(bot: Bot, cell: Cell): boolean {
   const now = bot.blockAt(v3(cell.x, cell.y, cell.z));
-  return Boolean(now) && isReplaceableBlock(now!.name);
+  return Boolean(now) && isReplaceableBlock(now!.name) && !isDeepSnow(now!);
 }
 
 /** The best click with the feet at that place; null when there is none, or when the bot itself is in the way. */
@@ -1251,7 +1252,7 @@ export async function clearBlockAt(
   const bot = instance.bot;
   if (!bot) return false;
   const b = bot.blockAt(target);
-  if (!b || isReplaceableBlock(b.name)) return true;
+  if (!b || (isReplaceableBlock(b.name) && !isDeepSnow(b))) return true;
   if (isUnbreakable(b.name)) return false;
 
   const feet = bot.entity.position;
@@ -1282,7 +1283,7 @@ export async function clearBlockAt(
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
   const live = bot.blockAt(target);
-  if (!live || isReplaceableBlock(live.name)) return true;
+  if (!live || (isReplaceableBlock(live.name) && !isDeepSnow(live))) return true;
   if (!bot.canDigBlock(live)) return false;
 
   const done = await takeHand(bot, "build");

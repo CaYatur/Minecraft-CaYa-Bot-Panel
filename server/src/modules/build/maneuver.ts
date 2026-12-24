@@ -20,10 +20,15 @@ export function dist3(bot: Bot, x: number, y: number, z: number): number {
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+/** With and without "_block" these are two different blocks. */
+const TWO_BLOCKS = /^(snow|grass|bamboo|nether_wart|(brown|red)_mushroom|(dead_)?(tube|brain|bubble|fire|horn)_coral)$/;
+
 export function namesMatch(a: string, b: string): boolean {
   const x = a.replace(/^minecraft:/, "");
   const y = b.replace(/^minecraft:/, "");
-  return x === y || x.replace(/_block$/, "") === y.replace(/_block$/, "");
+  if (x === y) return true;
+  const base = x.replace(/_block$/, "");
+  return base === y.replace(/_block$/, "") && !TWO_BLOCKS.test(base);
 }
 
 /** Blocks a placement may overwrite without digging. */
@@ -48,8 +53,14 @@ export function isReplaceableBlock(name: string): boolean {
     n === "tall_seagrass" ||
     n === "snow" ||
     n === "vine" ||
-    n.includes("fire")
+    n === "fire" ||
+    n === "soul_fire"
   );
+}
+
+/** Snow of more than one layer has to go first: a block placed there would end up beside it. */
+export function isDeepSnow(block: { name: string; getProperties?(): object }): boolean {
+  return block.name === "snow" && Number((block.getProperties?.() as { layers?: number | string } | undefined)?.layers ?? 1) > 1;
 }
 
 export function isAirLike(name: string): boolean {

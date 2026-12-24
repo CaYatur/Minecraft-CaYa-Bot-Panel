@@ -15,6 +15,7 @@ import {
   isAirLike,
   isGravityBlock,
   isLiquid,
+  isDeepSnow,
   isReplaceableBlock,
   isUnbreakable,
   namesMatch,
@@ -855,6 +856,14 @@ async function main() {
   assert("sand and concrete powder fall", isGravityBlock("sand") && isGravityBlock("white_concrete_powder") && isGravityBlock("powder_snow"));
   assert("dirt does not fall", !isGravityBlock("dirt"));
   assert("block suffix still matches the item", namesMatch("minecraft:dirt_block", "dirt"));
+  for (const v of ["1.12.2", "1.16.5", "1.20.1", "1.21.11"]) {
+    const names = new Set((require("minecraft-data")(v).blocksArray as Array<{ name: string }>).map((b) => b.name));
+    const mixed = [...names].filter((n) => n.endsWith("_block") && names.has(n.replace(/_block$/, "")) && namesMatch(n, n.replace(/_block$/, "")));
+    assert(`${v}: a snow layer is no snow block, bamboo no bamboo block`, mixed.length === 0, mixed.join(" "));
+    const burning = [...names].filter((n) => n.includes("fire") && isReplaceableBlock(n));
+    assert(`${v}: a campfire is not overwritten like fire`, burning.every((n) => n === "fire" || n === "soul_fire") && burning.length > 0, burning.join(" "));
+  }
+  assert("deep snow is dug away first", isDeepSnow({ name: "snow", getProperties: () => ({ layers: 3 }) }) && !isDeepSnow({ name: "snow", getProperties: () => ({ layers: 1 }) }) && !isDeepSnow({ name: "snow_block" }));
 
   // mineflayer looks along (-sin yaw, -cos yaw)
   const along = (f: string) => [-Math.sin(yawOfCardinal(f)), -Math.cos(yawOfCardinal(f))].map((v) => Math.round(v) + 0).join();
@@ -899,6 +908,8 @@ async function main() {
   assert("every item of a block is counted, water is not", JSON.stringify(materialsOf("candle", { candles: "3" })) === '[["candle",3]]' && JSON.stringify(materialsOf("potted_poppy")) === '[["potted_poppy",1],["poppy",1]]' && materialsOf("oak_stairs", { waterlogged: "true" }).length === 1 && materialsOf("stone")[0]![1] === 1);
   assert("only blocks with more clicks make the bot stand still", takesMore("candle", { candles: "2" }) && !takesMore("candle", { candles: "1" }) && !takesMore("campfire", { lit: "true" }) && !takesMore("oak_planks") && !takesMore("oak_stairs", { facing: "north", waterlogged: "false" }));
   assert("renamed blocks are found", nameOnServer("chain", (n) => n === "iron_chain") === "iron_chain" && nameOnServer("short_grass", (n) => n === "grass") === "grass" && nameOnServer("stone", () => false) === "stone");
+  const old = (n: string) => ["grass", "tallgrass", "snow", "snow_layer"].includes(n);
+  assert("grass and snow blocks are found before 1.13", nameOnServer("grass_block", old) === "grass" && nameOnServer("snow_block", old) === "snow" && nameOnServer("short_grass", old) === "tallgrass" && nameOnServer("grass", (n) => n === "grass" || n === "grass_block") === "grass");
   assert("a crop is sown with its seeds", itemNameForBlock("wheat").join() === "wheat_seeds" && itemNameForBlock("potted_poppy").join() === "flower_pot");
   assert("opposite of north is south", oppositeFacing("north") === "south" && oppositeFacing("east") === "west");
 
