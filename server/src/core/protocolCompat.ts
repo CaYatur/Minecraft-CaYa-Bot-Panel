@@ -601,7 +601,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
         clear();
         const e = bot.entity;
         if (!handle.stats.careful || !e?.position) return;
-        snap = { x: e.position.x, z: e.position.z, vx: e.velocity.x, vz: e.velocity.z };
+        // a second stop in the same step must not take the moved place for the real one
+        snap ??= { x: e.position.x, z: e.position.z, vx: e.velocity.x, vz: e.velocity.z };
         queueMicrotask(undoSnap);
       };
     }
