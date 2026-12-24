@@ -422,12 +422,14 @@ export class BuildService {
   // ---------------------------------------------------------------- public API
 
   async previewMaterials(schematicId: string, versionHint?: string, transform?: BuildTransform) {
-    const parsed = await loadParsedSchematic(schematicId, versionHint, transform);
+    const parsed = await loadParsedSchematic(schematicId, this.gameVersion(versionHint), transform);
     this.seedStockFromWorldMemory();
     const blocks = this.placeable(parsed.blocks);
     return {
       meta: parsed.meta,
       materials: this.materialsFor(blocks),
+      /** left out: the server's version has no such block */
+      unknown: Object.entries(parsed.unknown ?? {}).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       blockCount: blocks.length,
       size: { w: parsed.width, h: parsed.height, l: parsed.length },
       creative: isCreativeMode(this.instance.bot),
@@ -438,6 +440,11 @@ export class BuildService {
         mirrorZ: Boolean(transform?.mirrorZ)
       }
     };
+  }
+
+  /** What the bot plays with, not what the server entry says ("auto"). */
+  private gameVersion(hint?: string): string {
+    return this.instance.bot?.version || hint || "1.20.4";
   }
 
   /** Scan & mark nearby containers into the stock ledger (no withdrawing). */
@@ -478,7 +485,6 @@ export class BuildService {
   enqueueCollectMissing(opts: { schematicId: string; versionHint?: string; transform?: BuildTransform }) {
     const sid = opts.schematicId.trim();
     if (!sid) throw new Error("Schematic id required");
-    const version = opts.versionHint || "1.20.4";
 
     return this.instance.tasks.enqueue(
       {
@@ -497,7 +503,7 @@ export class BuildService {
         this.setActivity("Preparing material list…");
         this.setPhase("acquiring", "material list…");
         report({ done: 0, total: 1, label: "material list…" });
-        const parsed = await loadParsedSchematic(sid, version, opts.transform);
+        const parsed = await loadParsedSchematic(sid, this.gameVersion(opts.versionHint), opts.transform);
         const blocks = this.placeable(parsed.blocks);
         const refresh = () => {
           this.runtime.materials = this.materialsFor(blocks);
@@ -900,7 +906,7 @@ export class BuildService {
     let backSoon = false;
     let stopTracking = () => {};
 
-    const version = opts.versionHint || "1.20.4";
+    const version = this.gameVersion(opts.versionHint);
     const placeOrder = normalizePlaceOrder(opts.placeOrder);
     const transform: BuildTransform = {
       rotateY: normalizeRotateY(opts.rotateY),
@@ -921,6 +927,9 @@ export class BuildService {
       this.setPhase("preparing", "loading schematic…");
       const parsed = await loadParsedSchematic(opts.schematicId, version, transform);
       this.runtime.schematicName = parsed.meta.name;
+      const unknown = new Map(Object.entries(parsed.unknown ?? {}));
+      const leftOut = [...unknown.values()].reduce((a, b) => a + b, 0);
+      if (leftOut) this.log().warn(`${leftOut} block(s) left out`, `Minecraft ${version} does not have: ${amounts(unknown)}`);
       const blocks = orderBlocksPrinter(this.placeable(parsed.blocks));
 
       // Origin FIRST — the old code resolved it AFTER material gathering, so a
@@ -1134,7 +1143,7 @@ export class BuildService {
         this.runtime.repaired ? `, ${this.runtime.repaired} repaired` : ""
       }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}, scaffold ${cleanupRes.cleared}${
         cleanupRes.left ? ` (+${cleanupRes.left} left)` : ""
-      }`;
+      }${leftOut ? `, ${leftOut} not in this version` : ""}`;
       this.runtime.materials = this.materialsFromNeedMap(ctx.needLedger);
       this.emit(true);
       this.setActivity(null, null);

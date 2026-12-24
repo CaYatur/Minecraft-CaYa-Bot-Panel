@@ -85,6 +85,7 @@ export function BuildPanel({ botId }: { botId: string }) {
     materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
     blockCount: number;
     size: { w: number; h: number; l: number };
+    unknown?: Array<{ name: string; count: number }>;
   } | null>(null);
 
   /** other bots that can build along: connected to the same server */
@@ -146,6 +147,7 @@ export function BuildPanel({ botId }: { botId: string }) {
         materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
         blockCount: number;
         size: { w: number; h: number; l: number };
+        unknown?: Array<{ name: string; count: number }>;
       }>(`/api/bots/${botId}/build/preview?${q}`);
       setPreview(r);
     } catch (e) {
@@ -322,6 +324,14 @@ export function BuildPanel({ botId }: { botId: string }) {
           </span>
         )}
       </div>
+
+      {(preview?.unknown?.length ?? 0) > 0 && (
+        <p className="text-xs text-amber-500">
+          {t("build.unknownBlocks", {
+            list: preview!.unknown!.slice(0, 8).map((u) => `${u.name} ×${u.count}`).join(", ") + (preview!.unknown!.length > 8 ? " …" : "")
+          })}
+        </p>
+      )}
 
       {originMode === "coords" && (
         <div className="flex flex-wrap gap-2">

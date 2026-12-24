@@ -1,9 +1,11 @@
 import * as fs from "fs";
 import * as path from "path";
 import { SCHEMATICS_DIR, SCHEMATICS_FILES_DIR } from "../../config/paths";
+import { PanelError } from "../../core/errors";
 import { newId } from "../../types";
 import { looksLikeLitematic, parseLitematicBuffer, MAX_LITEMATIC_BLOCKS } from "./litematic";
 import { assertSchematicId, resolveSchematicFile } from "./pathSafe";
+import { fitToVersion, parseSchem } from "./schem";
 import type { ParsedSchematic, SchematicBlock, SchematicFormat, SchematicMeta } from "./types";
 import { materialsOf } from "./finish";
 import { applyTransform, normalizeRotateY, type BuildTransform } from "./transform";
@@ -198,7 +200,7 @@ export async function addSchematicFromBase64(opts: {
     const idx = readIndex();
     idx.items.push(meta);
     writeIndex(idx);
-    const parsed = await loadParsedSchematic(id, "1.20.4");
+    const parsed = await loadParsedSchematic(id);
     meta.width = parsed.width;
     meta.height = parsed.height;
     meta.length = parsed.length;
@@ -229,8 +231,9 @@ export function addCayaJsonSchematic(opts: {
   blocks: SchematicBlock[];
   note?: string;
 }): SchematicMeta {
-  if (!opts.blocks?.length) throw new Error("En az bir blok required");
-  if (opts.blocks.length > MAX_BLOCKS) throw new Error(`En fazla ${MAX_BLOCKS} blok`);
+  if (!opts.blocks?.length) throw new PanelError("At least one block is required");
+  if (opts.blocks.length > MAX_BLOCKS) throw new PanelError(`At most ${MAX_BLOCKS} blocks`);
+  checkBlocks(opts.blocks);
   const body = JSON.stringify({ name: opts.name, note: opts.note, blocks: opts.blocks }, null, 2);
   // sync path for simple json
   const name = opts.name.trim() || "Schematic";
@@ -281,11 +284,19 @@ export function materialCounts(blocks: SchematicBlock[]): Record<string, number>
   return m;
 }
 
+/** Without a whole number for each of dx, dy, dz the bot would look for a place that does not exist. */
+function checkBlocks(blocks: SchematicBlock[]) {
+  const i = blocks.findIndex((b) => !b || typeof b.name !== "string" || !b.name.trim() || ![b.dx, b.dy, b.dz].every(Number.isInteger));
+  if (i >= 0) throw new PanelError(`Block ${i + 1} (${blocks[i]?.name || "no name"}) needs a name and whole numbers dx, dy and dz`);
+}
+
 function parseCayaJson(meta: SchematicMeta): ParsedSchematic {
   const filePath = resolveSchematicFile(meta.filename);
   if (!fs.existsSync(filePath)) throw new Error(`Schematic file missing: ${meta.filename}`);
   const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as { blocks?: SchematicBlock[] };
-  const blocks = (raw.blocks ?? []).filter((b) => b && b.name && b.name !== "air");
+  if (!Array.isArray(raw.blocks)) throw new Error('The file has no list "blocks"');
+  checkBlocks(raw.blocks);
+  const blocks = raw.blocks.map((b) => ({ ...b, name: b.name.trim().replace(/^minecraft:/, "") })).filter((b) => b.name !== "air");
   if (blocks.length > MAX_BLOCKS) throw new Error(`Block limit exceeded (${MAX_BLOCKS})`);
   let minX = 0,
     minY = 0,
@@ -316,16 +327,17 @@ function parseCayaJson(meta: SchematicMeta): ParsedSchematic {
   };
 }
 
-/** Async load — schem / litematic / caya-json */
+/** Async load — schem / litematic / caya-json. With a version, blocks it does not know are left out and counted. */
 export async function loadParsedSchematic(
   id: string,
-  versionHint = "1.20.4",
+  version?: string,
   transform?: BuildTransform
 ): Promise<ParsedSchematic> {
   const meta = getSchematicMeta(id);
   if (!meta) throw new Error("Schematic not found");
 
   let base: ParsedSchematic;
+  let dataVersion: number | null = null;
 
   if (meta.format === "caya-json") {
     base = parseCayaJson(meta);
@@ -333,6 +345,7 @@ export async function loadParsedSchematic(
     const filePath = resolveSchematicFile(meta.filename);
     const buf = fs.readFileSync(filePath);
     const lit = await parseLitematicBuffer(buf);
+    dataVersion = lit.dataVersion;
     base = {
       meta: {
         ...meta,
@@ -352,10 +365,13 @@ export async function loadParsedSchematic(
     const filePath = resolveSchematicFile(meta.filename);
     const buf = fs.readFileSync(filePath);
     try {
-      base = await loadSchemBuffer(meta, buf, versionHint);
+      const { blocks, dataVersion: saved, ...size } = parseSchem(buf, MAX_BLOCKS);
+      dataVersion = saved;
+      base = { meta: { ...meta, ...size, blockCount: blocks.length }, blocks, ...size };
     } catch (schemErr) {
       try {
         const lit = await parseLitematicBuffer(buf);
+        dataVersion = lit.dataVersion;
         base = {
           meta: { ...meta, format: "litematic", width: lit.width, height: lit.height, length: lit.length, blockCount: lit.blocks.length },
           blocks: lit.blocks,
@@ -374,6 +390,12 @@ export async function loadParsedSchematic(
         throw schemErr;
       }
     }
+  }
+
+  const knows = version ? blockNamesOf(version) : null;
+  if (knows) {
+    const { blocks, unknown } = fitToVersion(base.blocks, knows, dataVersion);
+    base = { ...base, blocks, unknown };
   }
 
   if (transform && (transform.rotateY || transform.mirrorX || transform.mirrorZ)) {
@@ -396,7 +418,7 @@ export async function loadParsedSchematic(
   try {
     const idx = readIndex();
     const m = idx.items.find((i) => i.id === id);
-    if (m && !transform) {
+    if (m && !transform && !version) {
       m.width = base.width;
       m.height = base.height;
       m.length = base.length;
@@ -411,47 +433,11 @@ export async function loadParsedSchematic(
   return base;
 }
 
-async function loadSchemBuffer(meta: SchematicMeta, buf: Buffer, versionHint: string): Promise<ParsedSchematic> {
+/** Does this game version know a block (or an item) of that name? null = no data about the version. */
+function blockNamesOf(version: string): ((name: string) => boolean) | null {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { Schematic } = require("prismarine-schematic") as {
-    Schematic: {
-      read: (
-        b: Buffer,
-        v?: string
-      ) => Promise<{
-        start: () => { x: number; y: number; z: number };
-        end: () => { x: number; y: number; z: number };
-        forEach: (
-          cb: (block: { name?: string }, pos: { x: number; y: number; z: number }) => void | Promise<void>
-        ) => Promise<void>;
-      }>;
-    };
-  };
-  let schematic: Awaited<ReturnType<typeof Schematic.read>>;
-  try {
-    schematic = await Schematic.read(buf, versionHint);
-  } catch {
-    schematic = await Schematic.read(buf);
-  }
-
-  const start = schematic.start();
-  const end = schematic.end();
-  const width = end.x - start.x + 1;
-  const height = end.y - start.y + 1;
-  const length = end.z - start.z + 1;
-  const blocks: SchematicBlock[] = [];
-  await schematic.forEach((block, pos) => {
-    const name = String(block?.name ?? "air").replace(/^minecraft:/, "");
-    if (!name || name === "air" || name === "cave_air" || name === "void_air") return;
-    blocks.push({
-      dx: pos.x - start.x,
-      dy: pos.y - start.y,
-      dz: pos.z - start.z,
-      name
-    });
-    if (blocks.length > MAX_BLOCKS) throw new Error(`Block limit exceeded (${MAX_BLOCKS})`);
-  });
-  return { meta: { ...meta, width, height, length, blockCount: blocks.length }, blocks, width, height, length };
+  const data = (require("minecraft-data") as (v: string) => { blocksByName: Record<string, unknown>; itemsByName: Record<string, unknown> } | null)(version);
+  return data ? (name) => name in data.blocksByName || name in data.itemsByName : null;
 }
 
 export function filePathFor(meta: SchematicMeta): string {

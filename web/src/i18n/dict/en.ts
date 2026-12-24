@@ -1025,6 +1025,7 @@ export const en: MessageTree = {
     mirrorX: "Mirror X",
     mirrorZ: "Mirror Z",
     previewLabel: "preview {w}×{h}×{l} · {count} blocks",
+    unknownBlocks: "Left out, the server's Minecraft version does not have: {list}",
     playerNameHint: "Player name (must be nearby & visible)",
     collectFirstOption: "Collect missing materials first (nearby → wider search)",
     partialOption: "Try with missing materials (partial build)",

@@ -3,6 +3,7 @@
  * These are the current skip, facing, scaffold, and schematic rules.
  */
 import { fakeWorld, type PlannedBlock } from "./build-world";
+import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { findStand, isShutIn, towerSpots } from "../server/src/modules/build/tower";
 import * as path from "path";
@@ -21,6 +22,7 @@ import { attachOffset, cardinalOfYaw, doorSides, goesAfterDoor, hingeBeside, hin
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { isScaffoldFamily } from "../server/src/modules/build/tools";
+import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
 import { itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
@@ -251,6 +253,85 @@ async function wholeBuilds() {
   ]);
 }
 
+async function schematicFiles() {
+  const cells: files.Cell[] = [
+    { x: 0, y: 0, z: 0, state: "minecraft:stone" },
+    { x: 2, y: 0, z: 1, state: "minecraft:oak_stairs[facing=east,half=top,shape=straight,waterlogged=false]" },
+    { x: 1, y: 1, z: 2, state: "minecraft:oak_door[facing=south,half=lower,hinge=left,open=false,powered=false]" },
+    { x: 1, y: 2, z: 2, state: "minecraft:oak_door[facing=south,half=upper,hinge=left,open=false,powered=false]" },
+    { x: 3, y: 0, z: 0, state: "minecraft:pale_oak_planks" },
+    { x: 3, y: 1, z: 0, state: "minecraft:structure_void" }
+  ];
+  const text = (b: { dx: number; dy: number; dz: number; name: string; properties?: Record<string, unknown> }) => `${b.dx},${b.dy},${b.dz} ${b.name} ${JSON.stringify(b.properties ?? {})}`;
+  const same = (got: Array<Parameters<typeof text>[0]>, from = cells) => {
+    const want = from.filter((c) => !c.state.endsWith("_void")).map((c) => text({ dx: c.x, dy: c.y, dz: c.z, ...parseState(c.state) }));
+    return got.map(text).sort().join("\n") === want.sort().join("\n");
+  };
+  for (const v of [1, 2, 3] as const) {
+    const r = parseSchem(files.schem(v, cells, 4189), 1000);
+    assert(`.schem version ${v}: every block with its place and its state`, same(r.blocks) && r.width === 4 && r.height === 3 && r.length === 3 && r.dataVersion === (v === 1 ? null : 4189), r.blocks.map(text).join(" / "));
+  }
+  assert("a cut off file is refused", throws(() => parseSchem(files.schem(2, cells, 4189).subarray(0, 60), 1000)) && throws(() => parseSchem(Buffer.from("no schematic at all"), 1000)));
+  assert("too many blocks are refused", throws(() => parseSchem(files.schem(2, cells, 4189), 3)));
+
+  // from before 1.13: numbers. The two halves of a door, a tall plant and a chest each know a part only
+  const old = [
+    { x: 0, y: 0, z: 0, id: 5, data: 1 },
+    { x: 1, y: 0, z: 0, id: 53, data: 7 },
+    { x: 2, y: 0, z: 0, id: 193, data: 1 },
+    { x: 2, y: 1, z: 0, id: 193, data: 9 },
+    { x: 3, y: 0, z: 0, id: 175, data: 4 },
+    { x: 3, y: 1, z: 0, id: 175, data: 8 },
+    { x: 4, y: 0, z: 0, id: 54, data: 2 },
+    { x: 5, y: 0, z: 0, id: 54, data: 2 },
+    { x: 6, y: 0, z: 0, id: 54, data: 3 },
+    { x: 7, y: 0, z: 0, id: 26, data: 0, extra: { id: files.number.text("minecraft:bed"), color: files.number.int(11) } },
+    { x: 7, y: 1, z: 0, id: 144, data: 1, extra: { id: files.number.text("minecraft:skull"), SkullType: files.number.byte(4), Rot: files.number.byte(5) } },
+    { x: 8, y: 0, z: 0, id: 300, data: 2 },
+    { x: 9, y: 0, z: 0, id: 251, data: 14 },
+    { x: 10, y: 0, z: 0, id: 140, extra: { id: files.number.text("minecraft:flower_pot"), Item: files.number.text("minecraft:sapling"), Data: files.number.int(2) } },
+    { x: 11, y: 0, z: 0, id: 31, data: 1 },
+    { x: 12, y: 0, z: 0, id: 43 }
+  ];
+  const now = fitToVersion(parseSchem(files.numbered(old), 1000).blocks, (n) => !["block number 300", "grass"].includes(n), 0);
+  const at = (x: number, y = 0) => {
+    const b = now.blocks.find((o) => o.dx === x && o.dy === y);
+    return `${b?.name} ${["facing", "half", "hinge", "type", "rotation"].flatMap((k) => (b?.properties?.[k] === undefined ? [] : [b.properties[k]])).join(" ")}`.trim();
+  };
+  const expected: Array<[number, number, string]> = [
+    [0, 0, "spruce_planks"], [1, 0, "oak_stairs north top"], [2, 0, "spruce_door south lower right"], [2, 1, "spruce_door south upper right"], [3, 0, "rose_bush lower"], [3, 1, "rose_bush upper"],
+    [4, 0, "chest north left"], [5, 0, "chest north right"], [6, 0, "chest south single"], [7, 0, "blue_bed south"], [7, 1, "creeper_head 5"], [9, 0, "red_concrete"], [10, 0, "potted_birch_sapling"], [11, 0, "short_grass"], [12, 0, "smooth_stone_slab double"]
+  ];
+  for (const [x, y, want] of expected) assert(`old block number at ${x},${y} is ${want}`, at(x, y) === want, at(x, y));
+  assert("a number nobody knows is reported", now.unknown["block number 300"] === 1 && Object.keys(now.unknown).length === 1);
+  assert("an old file that is not zipped", parseSchem(files.numbered(old, false), 1000).blocks.length === old.length);
+
+  const knows = (n: string) => ["stone", "chain", "oak_sign", "cauldron", "water_cauldron", "stone_slab"].includes(n);
+  const renamed = fitToVersion(["stone", "iron_chain", "sign", "cauldron", "stone_slab", "pale_oak_planks"].map((name, dx) => ({ dx, dy: 0, dz: 0, name, properties: name === "cauldron" ? { level: "2" } : undefined })), knows, 4189);
+  assert("a block that has another name in this version", renamed.blocks.map((b) => b.name).join() === "stone,chain,oak_sign,water_cauldron,stone_slab" && renamed.unknown.pale_oak_planks === 1, renamed.blocks.map((b) => b.name).join());
+
+  const { parseLitematicBuffer } = require("../server/src/modules/build/litematic") as typeof import("../server/src/modules/build/litematic");
+  const lit = await parseLitematicBuffer(files.litematic(cells, 4189));
+  assert(".litematic: every block with its place and its state", same(lit.blocks) && lit.dataVersion === 4189 && lit.name === "hut", lit.blocks.map(text).join(" / "));
+  const tall = [...cells, { x: 99, y: 99, z: 99, state: "minecraft:stone" }];
+  assert("a large region with few blocks in it", same((await parseLitematicBuffer(files.litematic(tall, 4189))).blocks, tall));
+
+  const library = require("../server/src/modules/build/library") as typeof import("../server/src/modules/build/library");
+  const names = (p: { blocks: Array<{ name: string }> }) => p.blocks.map((b) => b.name).sort().join();
+  for (const [file, data] of [["hut.schem", files.schem(3, cells, 4189)], ["hut.litematic", files.litematic(cells, 4189)], ["hut.schematic", files.numbered(old)], ["old.schem", files.numbered(old)]] as const) {
+    const meta = await library.addSchematicFromBase64({ name: file, filename: file, dataBase64: data.toString("base64") });
+    const [older, newer] = [await library.loadParsedSchematic(meta.id, "1.20.4"), await library.loadParsedSchematic(meta.id, "1.21.11")];
+    const lost = data.equals(files.numbered(old)) ? "block number 300" : "pale_oak_planks";
+    assert(`${file}: what 1.20.4 does not have is left out and named`, older.unknown?.[lost] === 1 && !names(older).includes(lost), JSON.stringify(older.unknown));
+    if (lost === "pale_oak_planks") assert(`${file}: 1.21.11 has it`, names(newer).includes(lost) && !Object.keys(newer.unknown ?? {}).length);
+  }
+  const bad = [[{ x: 1, y: 2, z: 3, name: "stone" }], [{ dx: 0, dy: 0, dz: Number.NaN, name: "stone" }], [{ dx: 0, dy: 0, dz: 0.5, name: "stone" }], [{ dx: 0, dy: 0, dz: 0 }]];
+  assert("blocks without a place or a name are refused", bad.every((blocks) => throws(() => library.addCayaJsonSchematic({ name: "bad", blocks: blocks as never }))));
+  const json = library.addCayaJsonSchematic({ name: "own", blocks: [{ dx: -1, dy: 0, dz: 0, name: "minecraft:stone" }, { dx: 0, dy: 0, dz: 0, name: "redstone" }, { dx: 1, dy: 0, dz: 0, name: "nonsense" }] });
+  const own = await library.loadParsedSchematic(json.id, "1.21.11");
+  assert("own blocks: item names stay, nonsense is reported", names(own) === "redstone,stone" && own.unknown?.nonsense === 1 && own.width === 3, names(own));
+}
+
 async function main() {
   console.log("— build rules —\n");
 
@@ -355,6 +436,7 @@ async function main() {
   assert("the best weapon ignores a banned sword", pickBestWeaponName(["diamond_sword", "iron_pickaxe", "dirt"], ["diamond_sword"]) === "iron_pickaxe");
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
+  await schematicFiles();
   towers();
   doors();
   moves();

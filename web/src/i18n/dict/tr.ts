@@ -1025,6 +1025,7 @@ export const tr: MessageTree = {
     mirrorX: "Ayna X",
     mirrorZ: "Ayna Z",
     previewLabel: "önizleme {w}×{h}×{l} · {count} blok",
+    unknownBlocks: "Atlanacak, sunucunun Minecraft sürümünde yok: {list}",
     playerNameHint: "Oyuncu adı (yakında entity görünür olmalı)",
     collectFirstOption: "Önce eksik malzemeleri topla (yakın → çevre ara)",
     partialOption: "Eksik malzemeyle de dene (kısmi inşaat)",

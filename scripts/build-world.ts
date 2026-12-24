@@ -4,8 +4,16 @@
  * Walking is a jump to the nearest place that fits. Import this before anything of the build module.
  */
 import { EventEmitter } from "events";
+import * as fs from "fs";
 import Module from "module";
+import * as os from "os";
+import * as path from "path";
 import { Vec3 } from "vec3";
+
+// schematics of the tests do not belong in the real data folder
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "caya-build-"));
+process.env.CAYA_DATA_DIR = dataDir;
+process.on("exit", () => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 type Props = Record<string, string | number | boolean>;
 export interface PlannedBlock {
