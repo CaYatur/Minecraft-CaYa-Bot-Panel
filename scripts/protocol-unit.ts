@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
-import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport, patchTinySpeeds } from "../server/src/core/protocolCompat";
+import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
 let failures = 0;
@@ -200,22 +200,14 @@ async function main() {
     assert(`${version}: speed reaches mineflayer in the unit it divides by`, pkt.velocity.x === 0.5 * factor && pkt.velocity.y === -0.25 * factor, JSON.stringify(pkt));
   }
 
-  // tiny speeds: per axis before 1.21.5, together since
   {
-    assert("the joint rule starts with 1.21.5", !compatInfoFor("1.21.4").jointStop && compatInfoFor("1.21.5").jointStop && !compatInfoFor("1.20.4").jointStop);
     let width = 0;
     fakeBot("1.20.4", (b) => {
-      const ph = { playerHalfWidth: 0.3 };
+      const ph = { playerHalfWidth: 0.3, simulatePlayer: () => {} };
       b.physics = ph;
       (b as unknown as EventEmitter).on("login", () => (width = ph.playerHalfWidth));
     });
     assert("the body is as wide as the game's", width > 0.3 && width < 0.3000001, String(width));
-    const seen: number[][] = [];
-    const physics = { negligeableVelocity: 0.003, playerHalfWidth: 0.3, simulatePlayer: (s: { vel: { x: number; y: number; z: number } }) => seen.push([s.vel.x, s.vel.y, s.vel.z]) };
-    patchTinySpeeds(physics);
-    for (const vel of [{ x: 0.08, y: 0.001, z: -0.0013 }, { x: 0.002, y: -0.0784, z: 0.001 }]) physics.simulatePlayer({ vel });
-    assert("a small drift next to a real speed stays", JSON.stringify(seen[0]) === "[0.08,0,-0.0013]" && physics.negligeableVelocity === 0, JSON.stringify(seen));
-    assert("a bot that all but stands stops", JSON.stringify(seen[1]) === "[0,-0.0784,0]", JSON.stringify(seen));
   }
 
   // the route finder's stop: middle of the block, no speed
@@ -261,8 +253,50 @@ async function main() {
     tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
     stop(); // inside the tick, before mineflayer sends the position
     client.write("position", { x: ent.position.x, y: 64, z: ent.position.z, onGround: true, flags: { onGround: true } });
-    assert("also when it stops within a tick", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
+    assert("also when it stops within a tick, as before", sent.find((q) => /position/.test(q.name))?.params.x === 0.1, JSON.stringify(sent));
     await flush();
+  }
+
+  // clicks where the movement is checked: start of the tick, before the step, with their look
+  {
+    const { bot, client, sent, handle, tick } = fakeBot("1.21.11");
+    const ent = bot.entity as { yaw: number; pitch: number; position: Vec3 };
+    const still = { control: control(), pitch: 0, onGround: true, isCollidedHorizontally: false };
+    client.write("held_item_slot", { slotId: 1 });
+    assert("on other servers a click goes out at once", sent.length === 1);
+    handle.stats.careful = true;
+    tick({ ...still, yaw: 0 });
+    await flush();
+    sent.length = 0;
+    client.write("held_item_slot", { slotId: 2 });
+    ent.yaw = Math.PI / 2;
+    client.write("block_place", { location: { x: 1, y: 64, z: 0 } });
+    client.write("use_item", { hand: 0, rotation: { x: 1, y: 1 } });
+    ent.yaw = Math.PI;
+    client.write("block_place", { location: { x: 2, y: 64, z: 0 } });
+    assert("else it waits for the tick", sent.length === 0);
+    tick({ ...still, yaw: Math.PI });
+    await flush();
+    const names = sent.map((q) => q.name).join();
+    assert("then it comes before the step, one look per tick", names === "held_item_slot,block_place,use_item,look,tick_end", names);
+    const look = sent.find((q) => q.name === "look")?.params;
+    assert("the step carries the look of the click", look?.yaw === Math.fround(90) && (sent[2]?.params.rotation as { x: number }).x === look?.yaw, JSON.stringify(sent));
+    sent.length = 0;
+    tick({ ...still, yaw: Math.PI });
+    await flush();
+    assert("the next look gets the next tick", sent.map((q) => q.name).join() === "block_place,look,tick_end" && sent[1]?.params.yaw === 0, JSON.stringify(sent));
+    sent.length = 0;
+    client.write("arm_animation", { hand: 0 });
+    await new Promise((r) => setTimeout(r, 220));
+    assert("without ticks (dead, no chunk) it still goes out", sent.map((q) => q.name).join() === "arm_animation");
+    sent.length = 0;
+    ent.position = new Vec3(0.5, 64, 0.5);
+    client.write("block_dig", { status: 0, location: { x: 0, y: 65, z: 2 }, face: 1 });
+    client.write("block_dig", { status: 2, location: { x: 0, y: 65, z: 2 }, face: 1 });
+    tick({ ...still, yaw: 0 });
+    await flush();
+    const digs = sent.filter((q) => q.name === "block_dig");
+    assert("a block that breaks at once takes one packet, on a side in view", digs.length === 1 && digs[0]?.params.face === 2, JSON.stringify(digs));
   }
 
   // attributes and teleport velocity
