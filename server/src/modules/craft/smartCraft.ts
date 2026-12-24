@@ -1,8 +1,10 @@
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { runGoto } from "../movement";
 import { withdrawBuildMaterials } from "../build/storage";
+import { equipBestToolForBlock } from "../build/tools";
 import { digCancelable, partOfBuild } from "../build/place";
 import { isNaturalGround } from "../gather/smartGather";
 import { portableSpots } from "./portable";
@@ -402,6 +404,18 @@ export async function runSmartCraftInline(
     await cleanupPortableBlock(ctx, "crafting_table", ctx.portableTable);
     await cleanupPortableBlock(ctx, "furnace", ctx.portableFurnace);
   }
+}
+
+/** A furnace of the bot's own, put down here: the one it carries, or one made of cobblestone it has. */
+export async function borrowFurnace(instance: BotInstance, token: TaskToken, report: ProgressFn): Promise<{ block: Block; takeBack(): Promise<void> }> {
+  const bot = requireBot(instance);
+  if (!countItem(bot, "furnace")) {
+    if (countItem(bot, "cobblestone") < 8 && countItem(bot, "cobbled_deepslate") < 8 && countItem(bot, "blackstone") < 8) throw new Error("No furnace nearby and not enough cobblestone");
+    await runSmartCraftInline(instance, "furnace", 1, token, report);
+  }
+  const ctx: SmartCraftContext = { instance, bot, token, report, stack: new Set(), stepsDone: 0, reserved: new Map() };
+  const placed = await placePortableBlock(ctx, "furnace");
+  return { block: placed.block as Block, takeBack: () => cleanupPortableBlock(ctx, "furnace", placed.position) };
 }
 
 async function ensureItem(
@@ -846,6 +860,12 @@ async function cleanupPortableBlock(
     bot.pathfinder?.setGoal(null);
     bot.clearControlStates();
     await sleep(80);
+    await equipBestToolForBlock(bot, block);
+    if (!block.canHarvest(bot.heldItem?.type ?? null)) {
+      // broken by hand a furnace is gone: standing here it is still of use
+      ctx.instance.getLogger().info(`The ${expectedName} stays at ${position.x}, ${position.y}, ${position.z}`, "no pickaxe to take it along");
+      return;
+    }
     await bot.dig(block);
     await sleep(120);
     await ctx.instance.gather.runCollectDrops(expectedName, 7, { cancelled: false }, () => {});

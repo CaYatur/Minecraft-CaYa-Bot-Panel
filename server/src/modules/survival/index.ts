@@ -1,12 +1,12 @@
 import type { Bot } from "mineflayer";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
-import { ensureMovement, runGoto } from "../movement";
-import { tryRealisticAttack, inMeleeRange, distanceEyeToEntity } from "../combat/realism";
 import { BucketScoopService } from "./bucketScoop";
 import { FallGuardService, type FallGuardState } from "./fallGuard";
-import { foodScore, isFood, isRawMeat, HUNTABLE, RAW_TO_COOKED, FUEL_PRIORITY } from "./foods";
+import { runCook } from "./cook";
+import { foodScore, isFood } from "./foods";
 import { HazardGuardService, type HazardGuardState } from "./hazardGuard";
+import { runHunt } from "./hunt";
 import { WaterGuardService, type WaterGuardState } from "./waterGuard";
 
 /**
@@ -191,147 +191,12 @@ export class SurvivalService {
     );
   }
 
-  private async runHunt(radius: number, token: TaskToken, report: ProgressFn) {
-    const bot = this.requireBot();
-    await this.instance.combat.equipBestWeapon();
-    const started = Date.now();
-    let kills = 0;
-
-    while (!token.cancelled && Date.now() - started < 5 * 60_000 && kills < 3) {
-      const animal = this.nearestAnimal(radius);
-      if (!animal) {
-        report({ done: kills, total: 3, label: "no animals nearby" });
-        if (kills === 0) throw new Error("No hunt animals nearby");
-        break;
-      }
-      const name = String(animal.name ?? "animal").replace(/^minecraft:/, "");
-      report({ done: kills, total: 3, label: `av: ${name}` });
-
-      if (!inMeleeRange(bot, animal, this.instance.config.combat.reach)) {
-        try {
-          ensureMovement(this.instance);
-          const { goals } = await import("mineflayer-pathfinder");
-          bot.pathfinder.setGoal(new goals.GoalFollow(animal, 2), true);
-          const t0 = Date.now();
-          while (!token.cancelled && Date.now() - t0 < 20_000 && animal.isValid) {
-            if (inMeleeRange(bot, animal, this.instance.config.combat.reach)) break;
-            await sleep(200);
-          }
-          bot.pathfinder.setGoal(null);
-        } catch {
-          /* approach fail */
-        }
-      }
-
-      if (!animal.isValid) continue;
-      const res = await tryRealisticAttack(bot, animal, this.instance.config.combat, this.lastSwing, token);
-      if (res.ok && (!animal.isValid || (animal.health !== undefined && animal.health <= 0))) {
-        kills++;
-        await sleep(800); // loot drop
-      } else if (!res.ok && res.reason === "cancelled") throw new Error(token.reason ?? "cancelled");
-      await sleep(100);
-    }
-
-    // pickup nearby drops briefly by standing
-    await sleep(1500);
-    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    this.log().success(`Av bitti (${kills} hayvan)`);
+  private runHunt(radius: number, token: TaskToken, report: ProgressFn) {
+    return runHunt(this.instance, radius, token, report, this.lastSwing);
   }
 
-  async runCook(token: TaskToken, report: ProgressFn) {
-    const bot = this.requireBot();
-    const raw = bot.inventory.items().find((i) => isRawMeat(i.name) && RAW_TO_COOKED[i.name]);
-    if (!raw) throw new Error("No raw meat to cook");
-
-    report({ done: 0, total: 1, label: "looking for furnace" });
-    const furnace = bot.findBlock({
-      matching: (b) => ["furnace", "smoker", "blast_furnace"].includes(b.name),
-      maxDistance: 32
-    });
-
-    if (!furnace) {
-      // try craft+place furnace if we have materials
-      const hasCobble = bot.inventory.items().filter((i) => i.name === "cobblestone").reduce((s, i) => s + i.count, 0);
-      if (hasCobble >= 8) {
-        try {
-          await this.craftSimple(bot, "furnace", 1);
-          const block = bot.blockAt(bot.entity.position.offset(0, -1, 1).floored());
-          if (block) {
-            const furnItem = bot.inventory.items().find((i) => i.name === "furnace");
-            if (furnItem) {
-              await bot.equip(furnItem, "hand");
-              // eslint-disable-next-line @typescript-eslint/no-var-requires
-              const Vec3 = require("vec3");
-              await bot.placeBlock(block, new Vec3(0, 1, 0));
-            }
-          }
-        } catch (e) {
-          throw new Error(`No furnace and could not place one: ${e instanceof Error ? e.message : e}`);
-        }
-      } else {
-        throw new Error("No furnace nearby and not enough cobblestone");
-      }
-    }
-
-    const furn = bot.findBlock({
-      matching: (b) => ["furnace", "smoker", "blast_furnace"].includes(b.name),
-      maxDistance: 32
-    });
-    if (!furn) throw new Error("Furnace not found");
-
-    await runGoto(this.instance, furn.position.x, furn.position.y, furn.position.z, 2, token, report);
-    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-
-    report({ done: 0, total: 1, label: "smelting" });
-    try {
-      const win = await bot.openFurnace(furn);
-      const fuel =
-        bot.inventory.items().find((i) => FUEL_PRIORITY.includes(i.name)) ??
-        bot.inventory.items().find((i) => i.name.includes("log") || i.name.includes("planks"));
-      const rawNow = bot.inventory.items().find((i) => isRawMeat(i.name));
-      if (rawNow) await win.putInput(rawNow.type, null, Math.min(8, rawNow.count));
-      if (fuel) await win.putFuel(fuel.type, null, Math.min(4, fuel.count));
-      // wait for cook
-      const t0 = Date.now();
-      while (Date.now() - t0 < 60_000 && !token.cancelled) {
-        await sleep(1000);
-        try {
-          await win.takeOutput();
-        } catch {
-          /* not ready */
-        }
-        if (!bot.inventory.items().some((i) => isRawMeat(i.name))) break;
-      }
-      win.close();
-    } catch (e) {
-      throw new Error(`Furnace use failed: ${e instanceof Error ? e.message : e}`);
-    }
-    this.log().success("Cook attempt done");
-  }
-
-  private async craftSimple(bot: Bot, name: string, count: number) {
-    const recipes = bot.recipesFor(bot.registry.itemsByName[name]?.id, null, 1, null);
-    if (!recipes.length) throw new Error(`Tarif yok: ${name}`);
-    await bot.craft(recipes[0]!, count, undefined);
-  }
-
-  private nearestAnimal(radius: number) {
-    const bot = this.bot;
-    if (!bot) return null;
-    let best: import("prismarine-entity").Entity | null = null;
-    let bestD = radius;
-    for (const id in bot.entities) {
-      const e = bot.entities[id];
-      if (!e || e === bot.entity) continue;
-      const n = String(e.name ?? "").replace(/^minecraft:/, "");
-      if (!HUNTABLE.has(n)) continue;
-      const d = bot.entity.position.distanceTo(e.position);
-      if (d <= bestD) {
-        bestD = d;
-        best = e;
-      }
-    }
-    return best;
+  runCook(token: TaskToken, report: ProgressFn) {
+    return runCook(this.instance, token, report);
   }
 
   private requireBot(): Bot {
@@ -349,6 +214,7 @@ export class SurvivalService {
   tickFoodWatch() {
     const bot = this.bot;
     if (!bot || !this.cfg().autoEat) return;
+    void this.maybeAutoEat(); // food that came into the inventory of a hungry bot changes no bar
     const hasFood = bot.inventory.items().some((i) => isFood(i.name) && !(this.cfg().foodBlacklist ?? []).includes(i.name));
     if ((bot.food ?? 20) > 6 || hasFood) {
       this.foodRetryMs = 15_000; // fed again: back to normal
