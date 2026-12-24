@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { installGamePhysics, type GamePhysics, type GameRules } from "./gamePhysics";
 
 /**
  * Movement packet fixes for mineflayer on 1.21.2+ servers (issue #34).
@@ -25,13 +26,17 @@ import type { Bot } from "mineflayer";
  *    near 0,0 or facing the wrong way. Fixed upstream in mineflayer 4.39.1.
  * 9. 1.21.9+ sends speeds in blocks per tick; mineflayer still divides them by 8000,
  *    so knockback, and the speed a server gives back after a teleport, did nothing.
- * 10. Since 1.21.5 a player's sideways speed is dropped below 0.003 in all, no longer
- *    per axis: walking almost straight along an axis drifted by up to 0.003 per tick.
+ * 10. The physics follow old rules in water, on soul sand, honey and slime, in bushes and
+ *    on vines, and drop tiny speeds per axis: see gamePhysics.
  * 11. The game's body is 0.6 wide as a float, a hair more than the physics' 0.6: a bot
  *    leaning on a wall stood that hair inside it, and Paper servers sent it back on
  *    every step along the wall.
- * 12. The route finder ends a walk by moving the bot to the middle of the block and
- *    dropping its speed. Only undone where the server keeps pulling the bot back.
+ * 12. Clicks and item changes went out whenever the code made them. In the game they come
+ *    first in a tick, before the step, with the look that belongs to them.
+ * 13. The route finder ends a walk by moving the bot to the middle of the block and
+ *    dropping its speed.
+ *
+ * 12 and 13 only change where the server keeps pulling the bot back.
  *
  * Every packet below describes exactly the state the physics simulated in that
  * tick, in vanilla order: input → sprint → movement → tick_end.
@@ -123,32 +128,26 @@ export interface CompatInfo {
   attributeFix: Map<string, string> | null;
   /** speeds arrive in blocks per tick (1.21.9+) */
   plainVelocity: boolean;
-  /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+) */
-  jointStop: boolean;
+  /** movement by the game's own rules (1.16+), see gamePhysics */
+  rules: GameRules | null;
 }
 
-interface PhysicsLike {
-  negligeableVelocity: number;
-  playerHalfWidth: number;
-  simulatePlayer(state: { vel: { x: number; y: number; z: number } }, world: unknown): unknown;
+
+type Cell3 = { x: number; y: number; z: number };
+/** The wanted side of a block when the bot can see it, else the one it sees best. Exported for unit tests. */
+export function visibleFace(bot: Pick<Bot, "entity">, cell: Cell3, wanted: number): number {
+  const p = bot.entity?.position;
+  if (!p || !cell) return wanted;
+  const eye = { x: p.x, y: p.y + 1.62, z: p.z };
+  // how far the eye is in front of each side: down, up, north, south, west, east
+  const front = [cell.y - eye.y, eye.y - cell.y - 1, cell.z - eye.z, eye.z - cell.z - 1, cell.x - eye.x, eye.x - cell.x - 1];
+  if (!(front[wanted]! <= 0)) return wanted;
+  const best = front.indexOf(Math.max(...front));
+  return front[best]! > 0 ? best : wanted;
 }
 
 const HALF_WIDTH = Math.fround(0.6) / 2;
 
-/** The game's rule for tiny speeds since 1.21.5. Exported for unit tests. */
-export function patchTinySpeeds(physics: PhysicsLike): void {
-  const simulate = physics.simulatePlayer;
-  physics.negligeableVelocity = 0;
-  physics.simulatePlayer = function (state, world) {
-    const v = state.vel;
-    if (Math.abs(v.y) < 0.003) v.y = 0;
-    if (v.x * v.x + v.z * v.z < 9e-6) {
-      v.x = 0;
-      v.z = 0;
-    }
-    return simulate.call(physics, state, world);
-  };
-}
 
 /** What this version needs. Exported for unit tests. */
 export function compatInfoFor(version: string): CompatInfo {
@@ -159,7 +158,7 @@ export function compatInfoFor(version: string): CompatInfo {
     supportFeature(name: string): boolean;
     version: { ">="(v: string): boolean };
   } | null;
-  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, attributeFix: null, plainVelocity: false, jointStop: false };
+  if (!mcData) return { tickEnd: false, fullInput: false, entityActionNames: null, attributeFix: null, plainVelocity: false, rules: null };
   const tickEnd = mcData.supportFeature("sendsClientTickEndPacket");
   const fullInput = mcData.supportFeature("newPlayerInputPacket");
 
@@ -192,7 +191,7 @@ export function compatInfoFor(version: string): CompatInfo {
     entityActionNames,
     attributeFix,
     plainVelocity: mcData.supportFeature("entityVelocityIsLpVec3"),
-    jointStop: mcData.version[">="]("1.21.5")
+    rules: mcData.version[">="]("1.16") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5") } : null
   };
 }
 
@@ -250,6 +249,17 @@ function mineflayerReadsEntityTeleport(): boolean {
 export interface ProtocolCompatHandle {
   info: CompatInfo | null;
   stats: { setbacks: number; lastSetbackAt: number; careful: boolean };
+}
+
+/** What a player does by hand: goes out at the start of a tick, before the step. */
+const ACTIONS = new Set(["held_item_slot", "block_dig", "block_place", "use_item", "use_entity", "attack", "arm_animation", "entity_action", "set_creative_slot", "window_click", "close_window"]);
+/** Of those, the ones that depend on where the player looks. */
+const AIMED = new Set(["block_place", "use_item", "use_entity", "attack"]);
+interface Waiting {
+  name: string;
+  params: Params;
+  /** where the bot looked when it acted */
+  look: { yaw: number; pitch: number } | null;
 }
 
 /** Two pull-backs over a short way within this time: something checks the movement. */
@@ -321,8 +331,60 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     if (info.tickEnd) writeOwn("tick_end", {});
   };
 
+  let waiting: Waiting[] = [];
+  let lateTimer: ReturnType<typeof setTimeout> | null = null;
+  let digStart = { key: "", at: 0 };
+  /** The look as the server gets it. Vanilla yaw is continuous: never jump a full turn against what it last saw. */
+  const degrees = (yaw: number, pitch: number) => {
+    let deg = toNotchianYaw(yaw);
+    if (sentYaw !== null) deg -= Math.round((deg - sentYaw) / 360) * 360;
+    return { yaw: Math.fround(deg), pitch: Math.fround(toNotchianPitch(pitch)) };
+  };
+  /**
+   * Send what waits, at the start of a tick (`held` is where it looks) or late. A bot that stands still
+   * keeps the look of its action for that tick, and one aimed somewhere else waits for the next.
+   */
+  const sendWaiting = (held: { yaw: number; pitch: number } | null, still = false): Waiting["look"] => {
+    if (lateTimer) clearTimeout(lateTimer);
+    lateTimer = null;
+    let look: Waiting["look"] = null;
+    let i = 0;
+    for (; i < waiting.length; i++) {
+      const next = waiting[i]!.look;
+      if (still && look && next && waiting.length < 40 && (Math.abs(next.yaw - look.yaw) > 1e-4 || Math.abs(next.pitch - look.pitch) > 1e-4)) break;
+      if (still) look ??= next;
+    }
+    const now = waiting.slice(0, i);
+    waiting = waiting.slice(i);
+    for (const a of now) {
+      if (a.name === "use_item" && a.params.rotation && held !== null) {
+        const seen = degrees(look?.yaw ?? held.yaw, look?.pitch ?? held.pitch);
+        a.params.rotation = { x: seen.yaw, y: seen.pitch };
+      }
+      if (playing()) writeOwn(a.name, a.params);
+    }
+    if (waiting.length) waitForTick();
+    return still ? look : null;
+  };
+  /** The physics rest while the bot is dead or its chunk is missing. */
+  const waitForTick = () => {
+    lateTimer ??= setTimeout(() => {
+      lateTimer = null;
+      sendWaiting(null);
+    }, 150);
+  };
+
   client.write = (name: string, params: Params) => {
     if (own || !info) return rawWrite(name, params);
+    if (name === "block_dig" && params.status === 5) params = { ...params, face: 0 }; // letting go of an item has no side
+    else if (handle.stats.careful && name === "block_dig" && Number(params.status) < 3) {
+      // a block that breaks at once takes one packet, and only a side the player can see is hit
+      const key = JSON.stringify(params.location);
+      if (params.status === 0) digStart = { key, at: Date.now() };
+      else if (params.status === 2 && digStart.key === key && Date.now() - digStart.at < 40) return;
+      const face = visibleFace(bot, params.location as Cell3, params.face as number);
+      params = { ...params, face };
+    }
     if (info.fullInput && name === "player_input") return; // the full key state goes out each tick instead
     if (info.tickEnd && name === "tick_end") return; // mineflayer 4.39.1+ sends its own; one per tick is enough
     if (name === "entity_action" && params && typeof params.actionId === "number" && info.entityActionNames) {
@@ -335,6 +397,11 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       return;
     }
     if (name === "use_entity" || name === "attack") hitSince = true;
+    if (handle.stats.careful && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
+      waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
+      waitForTick();
+      return;
+    }
     if (MOVE_PACKETS.has(name) && params) {
       if (snap && undoSnap() && typeof params.x === "number") {
         // mineflayer's own record of what it sent last
@@ -376,6 +443,11 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     onTick(state) {
       endTick(); // catch-up loop: the previous tick closes first
       if (!info || !playing()) return;
+      let look: Waiting["look"] = null;
+      if (waiting.length) {
+        const c = state.control;
+        look = sendWaiting(state, !(c.forward || c.back || c.left || c.right));
+      }
       if (info.fullInput) {
         const c = state.control;
         const inputs = {
@@ -406,12 +478,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       // Yaw sync and tick_end were measured on 1.21.2+ only; older servers keep
       // mineflayer's packets (their anti-cheats were not tested).
       if (!info.tickEnd) return;
-      // vanilla yaw is continuous: never jump a full turn against what the server last saw
-      let yawDeg = toNotchianYaw(state.yaw);
-      if (sentYaw !== null) yawDeg -= Math.round((yawDeg - sentYaw) / 360) * 360;
       sim = {
-        yaw: Math.fround(yawDeg),
-        pitch: Math.fround(toNotchianPitch(state.pitch)),
+        ...degrees(look?.yaw ?? state.yaw, look?.pitch ?? state.pitch),
         onGround: !!state.onGround,
         hcol: !!state.isCollidedHorizontally
       };
@@ -512,9 +580,9 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     client.on("position", afterTeleport);
     client.prependListener("entity_velocity", scaleVelocity);
     client.prependListener("spawn_entity", scaleVelocity);
-    const physics = (bot as unknown as { physics?: PhysicsLike }).physics;
+    const physics = (bot as unknown as { physics?: GamePhysics }).physics;
     if (physics) physics.playerHalfWidth = HALF_WIDTH;
-    if (info?.jointStop && physics) patchTinySpeeds(physics);
+    if (info?.rules && physics) installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules);
     if (typeof bot.clearControlStates === "function") {
       const clear = bot.clearControlStates.bind(bot);
       bot.clearControlStates = () => {
