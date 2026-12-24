@@ -30,7 +30,7 @@ export interface TowerWorld {
   passable(x: number, y: number, z: number): boolean;
   /** a way only the pathfinder knows: ladder, vine, water, trapdoor */
   special(x: number, y: number, z: number): boolean;
-  /** a door or gate the pathfinder opens on the way; `passable` too, but no place to stand */
+  /** a door or gate the pathfinder opens on the way, shallow water; `passable` too, but no place to stand */
   door?(x: number, y: number, z: number): boolean;
   /** the finished build has a block here */
   planned(x: number, y: number, z: number): boolean;
@@ -238,6 +238,11 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
     if (block === undefined) known.set(key, (block = bot.blockAt(v3(x, y, z), false)));
     return block;
   };
+  // knee-deep: the bot wades through, but the current moves it while it clicks
+  const shallow = (x: number, y: number, z: number) => {
+    const above = at(x, y + 1, z);
+    return at(x, y, z)?.name === "water" && at(x, y - 1, z)?.boundingBox === "block" && above?.boundingBox === "empty" && !isLiquid(above.name);
+  };
   return {
     solid: (x, y, z) => at(x, y, z)?.boundingBox === "block",
     free: (x, y, z) => {
@@ -246,10 +251,10 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
     },
     passable: (x, y, z) => {
       const b = at(x, y, z);
-      return Boolean(b) && ((b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name)) || DOOR.test(b!.name));
+      return Boolean(b) && ((b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name)) || DOOR.test(b!.name) || shallow(x, y, z));
     },
-    special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? ""),
-    door: (x, y, z) => DOOR.test(at(x, y, z)?.name ?? ""),
+    special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? "") && !shallow(x, y, z),
+    door: (x, y, z) => DOOR.test(at(x, y, z)?.name ?? "") || at(x, y, z)?.name === "water",
     planned: (x, y, z) => scaffolds.isPlanned(x, y, z),
     maxDrop: isCreativeMode(bot) ? 10 : 3,
     delicate: (x, y, z) => {

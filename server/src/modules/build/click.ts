@@ -148,7 +148,9 @@ async function send(bot: Bot, { way, point }: Click, swing: boolean): Promise<nu
   const spot = v3(point.x - ref.x, point.y - ref.y, point.z - ref.z);
   const client = (bot as unknown as { _client?: { write(name: string, params: unknown): void } })._client;
   if (!client || !hasNumbers(bot)) {
-    await (bot as unknown as Placing)._genericPlace(way.ref, face, { delta: spot, forceLook: "ignore", swingArm: swing ? "right" : undefined });
+    // mineflayer places with an item only
+    if (bot.heldItem) await (bot as unknown as Placing)._genericPlace(way.ref, face, { delta: spot, forceLook: "ignore", swingArm: swing ? "right" : undefined });
+    else await bot.activateBlock(way.ref, face, spot);
     return null;
   }
   const sequence = (sequences.get(bot) ?? 0) + 1;

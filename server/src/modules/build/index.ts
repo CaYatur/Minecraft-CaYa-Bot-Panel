@@ -1089,7 +1089,7 @@ export class BuildService {
 
       // trapdoors, levers and the like while the temporary blocks still lead up to them; doors come last
       const finishing = jobs.filter((j) => j.status !== "failed").map((j) => ({ wx: j.wx, wy: j.wy, wz: j.wz, name: j.name, props: j.block.properties }));
-      if (!team) await finishAll(this.instance, finishing, token, /_(door|fence_gate)$/);
+      if (!team) await finishAll(this.instance, finishing, token, this.scaffolds, { skip: /_(door|fence_gate)$/ });
 
       // ---- scaffold cleanup (honest accounting) ----
       this.flushEmit();
@@ -1126,9 +1126,9 @@ export class BuildService {
       this.runtime.scaffoldsLeft = cleanupRes.left;
       // in a team the last one shuts the doors
       const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
-      if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token);
+      if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token, this.scaffolds);
       if (last && !token.cancelled) {
-        const unfinished = await finishAll(this.instance, finishing, token);
+        const unfinished = await finishAll(this.instance, finishing, token, this.scaffolds, { clean: true });
         if (unfinished) this.log().warn("Some blocks are not finished", `${unfinished} block(s) still need water, a flower or a click`);
       }
 

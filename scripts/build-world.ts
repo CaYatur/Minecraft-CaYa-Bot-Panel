@@ -45,6 +45,7 @@ loader._load = function (request, parent, main) {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const DIR: Record<string, [number, number, number]> = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
+const isTrue = (v: unknown) => v === true || v === "true";
 const OPPOSITE: Record<string, string> = { north: "south", south: "north", west: "east", east: "west" };
 
 export interface WorldOptions {
@@ -79,7 +80,7 @@ export function fakeWorld(options: WorldOptions = {}) {
   };
   const solid = (x: number, y: number, z: number) => at(x, y, z).boundingBox === "block";
   const full = (b: { shapes: number[][] }) => b.shapes.length === 1 && b.shapes[0]!.join() === "0,0,0,1,1,1";
-  const stats = { placed: 0, refused: 0, dug: 0, /** clicks no player can make */ blind: 0 };
+  const stats = { placed: 0, refused: 0, dug: 0, /** clicks on a block that did something */ used: 0, /** clicks no player can make */ blind: 0, /** a click with food that did nothing else */ eating: false };
 
   const bag = new Map<string, number>(Object.entries(options.items ?? {}));
   const item = (name: string) => ({ name, count: bag.get(name)!, type: registry.itemsByName[name].id, slot: 9 });
@@ -203,7 +204,12 @@ export function fakeWorld(options: WorldOptions = {}) {
       this.emit("blockUpdate", old, at(x, y, z));
       this.emit(`blockUpdate:${new Vec3(x, y, z)}`, old, at(x, y, z));
     }
-    async activateBlock() {}
+    async activateBlock(ref: { position: Vec3 }, face: Vec3, delta: Vec3) {
+      await this._genericPlace(ref, face, { delta });
+    }
+    deactivateItem() {
+      stats.eating = false;
+    }
     async placeBlock(ref: { position: Vec3 }, face: Vec3) {
       const spot = new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       await this.lookAt(ref.position.plus(spot));
@@ -211,7 +217,8 @@ export function fakeWorld(options: WorldOptions = {}) {
     }
     // called without its bot
     _genericPlace = async (ref: { position: Vec3 }, face: Vec3, o: { delta: Vec3 }) => {
-      const name = held!;
+      const inBag = held ?? "";
+      const name = held === "carrot" ? "carrots" : inBag;
       const { yaw, pitch, position } = this.entity;
       const eye = position.offset(0, controls.sneak ? 1.27 : 1.62, 0);
       const cell = ref.position.plus(face);
@@ -226,12 +233,21 @@ export function fakeWorld(options: WorldOptions = {}) {
       if (!fair) stats.blind++;
       const body = Math.abs(position.x - cell.x - 0.5) < 0.8 && Math.abs(position.z - cell.z - 0.5) < 0.8 && position.y < cell.y + 1 && position.y + 1.8 > cell.y;
       setTimeout(() => {
-        if (!bag.get(name) || solid(cell.x, cell.y, cell.z) || (body && registry.blocksByName[name]?.boundingBox !== "empty") || (options.strict && !(fair && looks)) || options.refuse?.(cell, name, looks)) {
+        const used = !controls.sneak && !(options.strict && !(fair && looks)) && useOn(ref.position, bag.get(inBag) ? name : "", face);
+        if (used) {
+          stats.used++;
+          if (used.takes) bag.set(name, bag.get(name)! - (options.creative ? 0 : 1));
+          for (const p of [ref.position, cell]) this.put(p.x, p.y, p.z, p === cell ? at(p.x, p.y, p.z).stateId : used.state);
+          return;
+        }
+        const barren = name === "carrots" && at(cell.x, cell.y - 1, cell.z).name !== "farmland";
+        if (barren) stats.eating = true;
+        if (barren || !bag.get(inBag) || solid(cell.x, cell.y, cell.z) || (body && registry.blocksByName[name]?.boundingBox !== "empty") || (options.strict && !(fair && looks)) || options.refuse?.(cell, name, looks)) {
           stats.refused++;
           for (const p of [ref.position, cell]) this.put(p.x, p.y, p.z, at(p.x, p.y, p.z).stateId);
           return;
         }
-        bag.set(name, bag.get(name)! - (options.creative ? 0 : 1));
+        bag.set(inBag, bag.get(inBag)! - (options.creative ? 0 : 1));
         stats.placed++;
         for (const [dy, state] of stateFor(name, cell, face, o.delta, yaw)) this.put(cell.x, cell.y + dy, cell.z, state);
       }, options.latency ?? 5);
@@ -239,6 +255,20 @@ export function fakeWorld(options: WorldOptions = {}) {
   }
   /** something to stand on right under feet at that place */
   const onTop = (p: Vec3) => Math.abs(p.y - Math.round(p.y)) < 1e-6 && [-0.3, 0.3].some((x) => [-0.3, 0.3].some((z) => solid(Math.floor(p.x + x), Math.round(p.y) - 1, Math.floor(p.z + z))));
+
+  /** what a click makes of the block that stands there: it takes the item in, opens or switches */
+  function useOn(p: Vec3, item: string, face: Vec3): { state: number; takes?: boolean } | null {
+    const b = at(p.x, p.y, p.z);
+    const now = b.getProperties() as Props;
+    const becomes = (props: Props, takes = false) => ({ state: stateOf(b.name, { ...now, ...props }), takes });
+    if (b.name === item && item === "candle" && Number(now.candles) < 4) return becomes({ candles: Number(now.candles) + 1 }, true);
+    if (b.name === item && item === "snow" && face.y > 0 && Number(now.layers) < 8) return becomes({ layers: Number(now.layers) + 1 }, true);
+    if (b.name === item && item.endsWith("_slab") && ((now.type === "bottom" && face.y > 0) || (now.type === "top" && face.y < 0))) return becomes({ type: "double" }, true);
+    if (/^(dirt|grass_block)$/.test(b.name) && item.endsWith("_hoe") && face.y >= 0 && at(p.x, p.y + 1, p.z).name === "air") return { state: stateOf("farmland") };
+    if (b.name === "repeater") return becomes({ delay: (Number(now.delay) % 4) + 1 });
+    if (/_(trapdoor|fence_gate)$/.test(b.name)) return becomes({ open: !isTrue(now.open) });
+    return b.name === "lever" ? becomes({ powered: !isTrue(now.powered) }) : null;
+  }
 
   /** the state the game gives a block, with its height above the clicked cell (a door is two of them) */
   function stateFor(name: string, cell: Vec3, face: Vec3, cursor: Vec3, yaw: number): Array<[number, number]> {
@@ -260,8 +290,11 @@ export function fakeWorld(options: WorldOptions = {}) {
     const props: Props = {};
     if (names.includes("axis")) props.axis = face.x ? "x" : face.z ? "z" : "y";
     if (name.endsWith("_slab")) props.type = half;
+    const wall = Object.keys(DIR).find((d) => DIR[d]![0] === face.x && DIR[d]![2] === face.z);
     if (name.endsWith("_stairs")) Object.assign(props, { half, facing: front });
-    else if (names.includes("facing")) props.facing = OPPOSITE[front]!;
+    else if (name.endsWith("_trapdoor")) Object.assign(props, { half, facing: wall ?? OPPOSITE[front]! });
+    else if (name === "lever") Object.assign(props, { face: wall ? "wall" : "floor", facing: wall ?? front });
+    else if (names.includes("facing")) props.facing = name.endsWith("_fence_gate") ? front : OPPOSITE[front]!;
     return [[0, stateOf(name, props)]];
   }
 

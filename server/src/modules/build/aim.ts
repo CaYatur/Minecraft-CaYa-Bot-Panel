@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
 import { clickOffsets, lookFits, lookFor, sidePart, type BlockProps, type Look, type Offset, type SidePart } from "./attach";
+import { read, takesIn } from "./finish";
 import { isLiquid } from "./maneuver";
 import { v3 } from "./vec3util";
 
@@ -93,9 +94,28 @@ export function lookTo(eye: Spot, point: Spot): { yaw: number; pitch: number } {
   return { yaw: Math.atan2(-x, -z), pitch: Math.atan2(y, Math.hypot(x, z)) };
 }
 
-/** The shapes of the world the bot knows; looked up once per cell, so use it for one moment only. */
-export function shapesOf(bot: Bot): ShapesAt {
-  const known = new Map<string, ReadonlyArray<readonly number[]>>();
+type Boxes = ReadonlyArray<readonly number[]>;
+
+/** What feet walk through and a click still hits: levers, open gates, flat things on the floor. */
+function outline(b: Block): Boxes {
+  const { facing, face } = b.getProperties() as { facing?: string; face?: string };
+  const alongX = facing === "north" || facing === "south";
+  if (b.name.endsWith("_fence_gate")) return alongX ? [[0, 0, 0.375, 1, 1, 0.625]] : [[0.375, 0, 0, 0.625, 1, 1]];
+  if (b.name === "lever") {
+    if (face === "wall") return [{ north: [0.3, 0.25, 0.63, 0.7, 0.75, 1], south: [0.3, 0.25, 0, 0.7, 0.75, 0.37], west: [0.63, 0.25, 0.3, 1, 0.75, 0.7], east: [0, 0.25, 0.3, 0.37, 0.75, 0.7] }[facing ?? "north"] ?? CUBE[0]!];
+    const [x, z] = alongX ? [0.32, 0.25] : [0.25, 0.32];
+    return [face === "ceiling" ? [x, 0.63, z, 1 - x, 1, 1 - z] : [x, 0, z, 1 - x, 0.37, 1 - z]];
+  }
+  return [[0, 0, 0, 1, 0.12, 1]];
+}
+
+/** The shapes of the world the bot knows; looked up once per cell, so use it for one moment only. `clicked` = the block there is what the click is for. */
+export function shapesOf(bot: Bot, clicked?: Spot): ShapesAt {
+  const known = new Map<string, Boxes>();
+  if (clicked) {
+    const b = bot.blockAt(v3(clicked.x, clicked.y, clicked.z)) as (Block & { shapes?: number[][] }) | null;
+    if (b) known.set(`${clicked.x},${clicked.y},${clicked.z}`, b.shapes?.length ? b.shapes : outline(b));
+  }
   return (x, y, z) => {
     const key = `${x},${y},${z}`;
     let shapes = known.get(key);
@@ -133,6 +153,15 @@ const FACES: Offset[] = [
   [0, 0, -1]
 ];
 
+const isAir = (name: string) => /^(cave_|void_)?air$/.test(name);
+
+/** The ways to click the block that stands in the cell, one for each of these sides. */
+export function waysOn(bot: Bot, target: Spot, sides: readonly Offset[], look: Look | null = null): Way[] {
+  const ref = bot.blockAt(v3(target.x, target.y, target.z));
+  if (!ref || isAir(ref.name)) return [];
+  return sides.map(([x, y, z]): Way => ({ ref, at: [0 - x, 0 - y, 0 - z], wanted: true, sneak: false, part: null, look }));
+}
+
 /** All neighbours the block can be clicked against, the ones that give the wanted result first. */
 export function waysTo(bot: Bot, target: Spot, name: string, props?: BlockProps): Way[] {
   const right = clickOffsets(name, props);
@@ -140,7 +169,9 @@ export function waysTo(bot: Bot, target: Spot, name: string, props?: BlockProps)
   const out: Way[] = [];
   for (const at of right ? [...right, ...FACES.filter((f) => !isRight(f))] : FACES) {
     const ref = bot.blockAt(v3(target.x + at[0], target.y + at[1], target.z + at[2]));
-    if (!ref || ref.boundingBox === "empty" || /^(cave_|void_)?air$/.test(ref.name) || isLiquid(ref.name)) continue;
+    if (!ref || ref.boundingBox === "empty" || isAir(ref.name) || isLiquid(ref.name)) continue;
+    // a slab on a slab makes a double one, a candle beside a candle goes in with it
+    if (takesIn(name, read(ref)!, [0 - at[0], 0 - at[1], 0 - at[2]])) continue;
     out.push({ ref, at, wanted: isRight(at), sneak: CLICKABLE.test(ref.name), part: sidePart(name, props, at), look: lookFor(name, props, at) });
   }
   return out;

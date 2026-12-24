@@ -5,7 +5,7 @@
 import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
-import { findStand, isShutIn, towerSpots } from "../server/src/modules/build/tower";
+import { findStand, isShutIn, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import * as path from "path";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
@@ -46,7 +46,7 @@ import { isScaffoldFamily } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -215,6 +215,21 @@ async function placing() {
   assert("the top of a wall is reached with a jump", y2.join() === "placed,oak_planks" && jump.w.stats.refused === 0 && jump.w.stats.placed === 1, `${y2} ${JSON.stringify(jump.w.stats)}`);
   assert("a higher one from a tower beside it", y3.join() === "placed,oak_planks" && high.w.stats.refused === 0 && high.w.stats.placed > 1, `${y3} ${JSON.stringify(high.w.stats)}`);
 
+  // a server that refuses what is clicked while walking gets only clicks from a bot that stands
+  const strider = fakeWorld({ items: { oak_planks: 16 }, refuse: () => true });
+  await strider.bot.equip({ name: "oak_planks" });
+  const passing = (x: number) => placeBlockAt(strider.instance as never, x, 64, 1, "oak_planks", token, new ScaffoldTracker(), { skipPath: true, softSettle: true });
+  const mayPlace = (walking: boolean) => canPlaceFromHere(strider.instance as never, { x: -4, y: 64, z: 1 }, "oak_planks", undefined, walking);
+  const first = mayPlace(true);
+  await passing(0);
+  await passing(-1);
+  assert("clicks while walking stop where they are refused", first && !mayPlace(true) && mayPlace(false) && strider.stats.refused === 2, `${first} ${mayPlace(true)} ${JSON.stringify(strider.stats)}`);
+
+  const wet = fakeWorld({});
+  for (const [x, z] of [[-4, 0], [-2, 0], [-3, -1], [-3, 1]]) wet.set(x!, 64, z!, "water");
+  const dry = findStand(towerWorld(wet.instance as never, new ScaffoldTracker()), { x: 5, y: 64, z: 0 }, { x: -3, y: 64, z: 0 });
+  assert("shallow water is waded through, but no place to stand", typeof dry === "object" && wet.get(dry.x, dry.y, dry.z).name === "air", JSON.stringify(dry));
+
   // the answer is late, not missing
   const slow = server({ latency: 900 });
   const late = [await slow.put(0, 2, ways[0]!), await slow.put(1, 2, ways[1]!), await slow.put(2, 2, ways[2]!)];
@@ -275,6 +290,20 @@ async function wholeBuilds() {
     return { w, r, ended, wrong: w.wrong(blocks), text: `${ended ? r.phase : "still running"}: ${r.label} / ${w.wrong(blocks).join("; ")}` };
   };
 
+  const one = (dx: number, dy: number, dz: number, name: string, properties: PlannedBlock["properties"] = {}): PlannedBlock => ({ dx, dy, dz, name, properties });
+  // one click is not enough for these; the lever, the trapdoor and the top of the snow are above the eyes
+  const clicks = [
+    one(0, 0, 0, "candle", { candles: 3 }),
+    one(2, 0, 0, "repeater", { facing: "north", delay: 3 }),
+    ...wall([[4, 0, 0], [4, 1, 0], [4, 2, 0], [4, 3, 0], [6, 0, 0], [8, 0, 0]], "stone_bricks"),
+    one(4, 2, 1, "lever", { face: "wall", facing: "south", powered: true }),
+    one(3, 3, 0, "oak_trapdoor", { facing: "west", half: "bottom", open: true }),
+    one(6, 1, 0, "snow", { layers: 8 }),
+    one(8, 1, 0, "oak_slab", { type: "double" }),
+    one(0, 0, 3, "oak_fence_gate", { facing: "south", open: true }),
+    one(3, 0, 3, "farmland"),
+    one(3, 1, 3, "carrots")
+  ];
   const upright = (name: string, cells: Array<[number, number, number]>) => wall(cells, name).map((b) => ({ ...b, properties: { axis: "y" } }));
   const beam = upright("deepslate", [[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]]);
   const stairs = ["north", "east", "south", "west"].map((facing, i) => ({ dx: i * 2, dy: 0, dz: 0, name: "oak_stairs", properties: { facing, half: "bottom" } }));
@@ -291,6 +320,8 @@ async function wholeBuilds() {
     run(doors, { items: { oak_door: 6, oak_planks: 24, dirt: 8 } }).then((t) => assert("double doors go in with their hinges as planned", t.r.phase === "done" && !t.wrong.length, t.text)),
     run(doors, { creative: true }).then((t) => assert("in creative too", t.r.phase === "done" && !t.wrong.length, t.text)),
     run(wall([[0, 0, 0], [0, 2, 0]], "stone_bricks"), { creative: true }).then((t) => assert("a block in the air gets a temporary one below it in creative", t.r.phase === "done" && !t.wrong.length && t.w.get(0, 65, 0).name === "air", t.text)),
+    run(clicks, { creative: true, strict: true }).then((t) => assert("candles, snow, levers and gates are finished with clicks a player can make", t.r.phase === "done" && !t.wrong.length && !t.w.stats.blind && t.w.stats.refused < 3, `${JSON.stringify(t.w.stats)} ${t.text}`)),
+    run([one(0, 0, 0, "oak_slab", { type: "bottom" }), one(0, 1, 0, "oak_slab", { type: "bottom" })], { creative: true }).then((t) => assert("a slab above a slab does not make a double one", t.r.phase === "done" && !t.wrong.length && !t.w.stats.used, t.text)),
     // stone for the walls is nowhere to be found: the roof with its material still goes up, then the reason is named
     run(
       [...wall([[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0]], "stone_bricks"), ...wall([[1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0], [2, 3, 0], [2, 4, 0], [1, 4, 0]])],
