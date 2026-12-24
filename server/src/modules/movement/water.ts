@@ -35,7 +35,7 @@ function blockAt(bot: Bot, x: number, y: number, z: number) {
   }
 }
 
-function isWaterName(name: string): boolean {
+export function isWaterName(name: string): boolean {
   return (
     name === "water" ||
     name === "bubble_column" ||
@@ -122,6 +122,38 @@ function needsBankClimb(bot: Bot): boolean {
   const frontSolid = Boolean(front && !isWaterName(front.name) && front.boundingBox !== "empty");
   const clear = (b: ReturnType<typeof blockAt>) => !b || b.boundingBox === "empty" || isWaterName(b.name);
   return frontSolid && clear(above) && clear(above2);
+}
+
+interface StepLike {
+  x: number;
+  y: number;
+  z: number;
+  toBreak?: unknown[];
+  toPlace?: unknown[];
+}
+
+/**
+ * The planner walks along the ground, on the bottom of a river too. A bot in water swims at the surface and
+ * never came near those steps. Each one that has nothing but water and then air above it moves up there.
+ */
+export function liftToSurface<T extends StepLike>(
+  path: T[],
+  at: (x: number, y: number, z: number) => { name: string; boundingBox?: string } | null | undefined
+): void {
+  const cell = (x: number, y: number, z: number) => at(Math.floor(x), y, Math.floor(z));
+  for (let i = 0; i < path.length; i++) {
+    const step = path[i]!;
+    if (step.toBreak?.length || step.toPlace?.length) continue;
+    const from = Math.floor(step.y);
+    let y = from;
+    if (!isWaterName(cell(step.x, y, step.z)?.name ?? "")) continue;
+    while (y - from < 64 && isWaterName(cell(step.x, y + 1, step.z)?.name ?? "")) y++;
+    if (y === from) continue;
+    const open = cell(step.x, y + 1, step.z);
+    if (open?.boundingBox !== "empty" || open.name === "lava") continue;
+    // a copy: the search goes on with its own nodes
+    path[i] = Object.assign(Object.create(Object.getPrototypeOf(step)) as T, step, { y });
+  }
 }
 
 /** Bot başına yalnızca bir kez kurulur. */
@@ -217,6 +249,7 @@ export function installWaterMovementAssist(bot: Bot): void {
     releaseJump();
     try {
       bot.removeListener("physicsTick", onPhysicsTick);
+      bot.removeListener("path_update" as never, onPathUpdate as never);
       bot.removeListener("end", cleanup);
       bot.removeListener("kicked", cleanup);
     } catch {
@@ -224,7 +257,12 @@ export function installWaterMovementAssist(bot: Bot): void {
     }
   };
 
+  const onPathUpdate = (result: { path?: StepLike[] }) => {
+    if (result.path) liftToSurface(result.path, (x, y, z) => blockAt(bot, x, y, z));
+  };
+
   bot.on("physicsTick", onPhysicsTick);
+  bot.on("path_update" as never, onPathUpdate as never);
   bot.once("end", cleanup);
   bot.once("kicked", cleanup);
 }

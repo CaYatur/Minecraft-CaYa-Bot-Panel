@@ -6,6 +6,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { TaskToken } from "../../core/TaskQueue";
 import { boundedOp, digCancelable } from "../build/place";
 import { runGoto } from "../movement";
+import { roofed, swimOut } from "../survival/air";
 
 /**
  * Blocks on the bottom of a lake or a river: clay nearly always, often sand and gravel. The bot swims
@@ -57,6 +58,7 @@ function letGo(bot: Bot) {
 /** Up until the head is out and the lungs are full. */
 async function breathe(bot: Bot, token: TaskToken): Promise<void> {
   letGo(bot);
+  if (roofed(bot)) await swimOut(bot, () => token.cancelled, true);
   bot.setControlState("jump", true);
   const started = Date.now();
   while (!token.cancelled && Date.now() - started < 14_000) {
@@ -81,12 +83,14 @@ async function swimTo(bot: Bot, to: () => Vec3 | null, near: number, token: Task
         last = p.clone();
         movedAt = Date.now();
       } else if (Date.now() - movedAt > 1_000) return false; // in a hole beside the feet, for example
-      const flat = face(bot, goal);
-      if (flat <= near && Math.abs(goal.y - p.y) <= 1) return true;
+      // things come in from three quarters of a block below the feet: into the hole, through its middle
+      const hole = goal.y < p.y - 0.6 && Math.hypot(goal.x - p.x, goal.z - p.z) < 1.5;
+      const flat = face(bot, hole ? goal.floored().offset(0.5, 0, 0.5) : goal);
+      if (flat <= near && goal.y > p.y - 0.6 && goal.y < p.y + 1.8) return true;
       if (air(bot) < airNeeded(surface - p.y)) return false;
-      bot.setControlState("forward", flat > near * 0.6);
+      bot.setControlState("forward", flat > (hole ? 0.12 : near * 0.6));
       bot.setControlState("jump", goal.y > p.y + 0.4);
-      bot.setControlState("sneak", goal.y < p.y - 0.6 && !bot.entity.onGround);
+      bot.setControlState("sneak", goal.y < p.y - 0.6 && (hole || !bot.entity.onGround));
       await sleep(50);
     }
   } finally {
@@ -191,6 +195,7 @@ export async function dive(instance: BotInstance, spot: { block: Block; surface:
     // from 1.13 on things float up, before that they stay on the ground
     const since = Date.now();
     const left = new Set<number>();
+    const tries = new Map<number, number>();
     while (!token.cancelled && dug > 0 && job.have() < job.target && Date.now() - since < 25_000) {
       const p = bot.entity.position;
       if (air(bot) < airNeeded(surface - p.y)) await breathe(bot, token);
@@ -203,7 +208,13 @@ export async function dive(instance: BotInstance, spot: { block: Block; surface:
       report(`${job.item}: collecting`);
       const reached = await swimTo(bot, () => (bot.entities[drop.id] ? drop.position : null), 0.7, token, 5_000, surface);
       if (reached) await sleep(250);
-      if (bot.entities[drop.id] && (!reached || drop.position.distanceTo(bot.entity.position) > 1.6)) left.add(drop.id);
+      if (!bot.entities[drop.id]) continue;
+      // one that lies in a hole beside the feet stays out of reach however long the bot stands there
+      const n = (tries.get(drop.id) ?? 0) + 1;
+      tries.set(drop.id, n);
+      if (n >= 2) left.add(drop.id); // the first time it may just have been the air
+      const [d, b] = [drop.position, bot.entity.position];
+      instance.getLogger().debug("Gather", `drop out of reach under water (${reached ? "beside it" : "no way"}): ${d.toString()} from ${b.toString()}, air ${air(bot)}`);
     }
     if (!token.cancelled) await breathe(bot, token);
   } finally {
