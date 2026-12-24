@@ -12,12 +12,15 @@ import {
   dropLanded,
   isNaturalGround,
   stepIsSafe,
+  dropWithinReach,
   isOpenBlock,
   isWithinWalk,
   dropMatchesRequested,
   makeDirectGatherMatcher
 } from "../server/src/modules/gather/smartGather";
 import { recipeIngredients, runSmartCraftInline, selectRecipe, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
+import { portableSpots } from "../server/src/modules/craft/portable";
+import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
 import { countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
 import { planStage } from "../server/src/modules/build/stage";
@@ -320,7 +323,87 @@ async function craftChains() {
 }
 
 craftChains().then(() => {
-  if (failures > 0) {
+  console.log("a place for the crafting table");
+{
+  type B = { name: string; boundingBox: string };
+  const air: B = { name: "air", boundingBox: "empty" };
+  const stone: B = { name: "stone", boundingBox: "block" };
+  const world = (open: (x: number, y: number, z: number) => boolean, extra: Record<string, B> = {}) => (x: number, y: number, z: number) =>
+    extra[`${x},${y},${z}`] ?? (open(x, y, z) ? air : stone);
+  const at = { x: 0.5, y: 10, z: 0.5 };
+  const flat = portableSpots(at, world((_x, y) => y >= 10));
+  assert("flat ground: beside the bot, on the ground", flat[0]?.cell.y === 10 && flat[0]?.side.y === 1 && Math.abs(flat[0].cell.x) + Math.abs(flat[0].cell.z) === 1);
+  const pit = portableSpots(at, world((x, y, z) => y >= 11 || (x === 0 && z === 0 && y === 10)));
+  assert("a pit one block deep: on its edge", pit[0]?.cell.y === 11 && pit[0]?.on.y === 10);
+  assert("closed in on all sides: nothing", portableSpots(at, world((x, y, z) => x === 0 && z === 0 && y >= 10 && y < 12)).length === 0);
+  assert("never in the bot's own body", flat.concat(pit).every((s) => !(s.cell.x === 0 && s.cell.z === 0 && s.cell.y < 12)));
+  const grass = portableSpots(at, world((_x, y) => y >= 10, Object.fromEntries([-2, -1, 0, 1, 2].flatMap((x) => [-2, -1, 0, 1, 2].map((z) => [`${x},10,${z}`, { name: "short_grass", boundingBox: "empty" }])))));
+  assert("grass does not count as taken", grass[0]?.cell.y === 10);
+  const chests = portableSpots(at, world((_x, y) => y >= 10, Object.fromEntries([[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => [`${x},9,${z}`, { name: "chest", boundingBox: "block" }]))));
+  assert("not clicked on a chest", chests.every((s) => !(s.on.y === 9 && Math.abs(s.on.x) + Math.abs(s.on.z) === 1)));
+}
+
+console.log("gather: dry ground before the lake");
+{
+  const cell = (name: string) => ({ name, boundingBox: name === "water" || name === "air" ? "empty" : "block" });
+  const lake = (x: number, y: number) => cell(y > 60 ? "air" : y === 60 && x < 5 ? "water" : "dirt");
+  const sunk = { name: "dirt", position: { x: 0, y: 59, z: 0 } };
+  const shore = { name: "dirt", position: { x: 9, y: 60, z: 0 } };
+  assert("under water is open, but not dry", isWithinWalk(sunk, 61, lake) && !isWithinWalk(sunk, 61, lake, "dry") && isWithinWalk(sunk, 61, lake, "shallow"));
+  const deep = (x: number, y: number) => cell(y > 60 ? "air" : y >= 58 && x < 5 ? "water" : "dirt");
+  assert("three deep is not shallow", isOpenBlock({ name: "dirt", position: { x: 0, y: 57, z: 0 } }, deep) && !isOpenBlock({ name: "dirt", position: { x: 0, y: 57, z: 0 } }, deep, "shallow"));
+  assert("the shore is dry", isWithinWalk(shore, 61, lake, "dry") && isOpenBlock(shore, lake, "dry"));
+}
+
+console.log("gather: a drop the bot can get");
+{
+  const solid = { name: "stone", boundingBox: "block" };
+  const air = { name: "air", boundingBox: "empty" };
+  // ground up to 9, a wall from x = 5 on up to 14
+  const wall = (x: number, y: number) => (y < 10 || (x >= 5 && y < 15) ? solid : air);
+  const of = (x: number, y: number, z = 0) => ({ name: "stone", position: { x, y, z } });
+  assert("ground, and the wall at foot and head height", dropWithinReach(of(0, 9), wall) && dropWithinReach(of(5, 10), wall) && dropWithinReach(of(5, 11), wall));
+  assert("high up in the wall it falls down to the hole above the foot: no", !dropWithinReach(of(5, 13), wall));
+  const undercut = (x: number, y: number, z: number) => (z === 0 && y === 10 && (x === 5 || x === 6) ? air : wall(x, y));
+  assert("behind a hole one block high: no", !dropWithinReach(of(7, 10), undercut));
+  const cliff = (x: number, y: number) => (x < 3 && y < 10 ? solid : air);
+  assert("over a cliff: no", !dropWithinReach(of(8, 9), cliff));
+}
+
+console.log("library fixes: recipes per bot, dropped items, old entity names");
+{
+  const botOf = (version: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const registry = require("prismarine-registry")(version);
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const R = require("prismarine-recipe")(registry).Recipe;
+    const bot = { registry, recipesFor: () => [], recipesAll: (id: number) => R.find(id, null), on: () => undefined, once: () => undefined };
+    installLibraryFixes(bot as never);
+    return bot;
+  };
+  const olds = botOf("1.15.2");
+  const news = botOf("1.21.11");
+  const names = (b: ReturnType<typeof botOf>) => {
+    const list = b.recipesAll(b.registry.itemsByName.crafting_table.id) as Array<{ delta: Array<{ id: number; count: number }> }>;
+    return list.length > 0 && list.every((r) => r.delta.some((d) => d.count < 0 && /_planks$/.test(b.registry.items[d.id]?.name ?? "")));
+  };
+  assert("two versions in one panel keep their own recipes", names(olds) && names(news) && names(olds));
+
+  assert(
+    "names of 1.8 become the ones used since",
+    ["Villager", "PigZombie", "CaveSpider", "EntityHorse", "Item", "zombie", "Fishing Hook"].map(modernEntityName).join() ===
+      "villager,zombie_pigman,cave_spider,horse,item,zombie,fishing_bobber"
+  );
+  const parse = (raw: unknown) => raw;
+  const raw = { blockId: 4, itemCount: 2 };
+  assert("a dropped item is found wherever the version keeps it", readDroppedItem({ name: "Item", metadata: { 0: 0, 10: raw } }, parse) === raw && readDroppedItem({ name: "item", metadata: [0, null, { itemId: 7, itemCount: 1 }] }, parse) !== null);
+  assert(
+    "a dropped item without its data yet does not throw",
+    readDroppedItem({ name: "item" }, parse) === null && readDroppedItem({ name: "item", metadata: [] }, parse) === null && readDroppedItem({ name: "zombie", metadata: [raw] }, parse) === null
+  );
+}
+
+if (failures > 0) {
     console.error(`\ngather-craft-deposit-unit failed (${failures})`);
     process.exit(1);
   }

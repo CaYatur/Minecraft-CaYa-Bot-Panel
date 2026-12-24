@@ -727,6 +727,8 @@ export interface GotoOptions {
   timeoutMs?: number;
   /** Pathfinder yalnızca bu blokları kırabilir (ağaç yürüyüşünde yaprak). */
   breakOnly?: (name: string) => boolean;
+  /** Only a direct way counts. Without one it gives up at once instead of searching the whole area: there are other targets. */
+  nearOnly?: boolean;
 }
 
 /** How a planned jump route walks from one jump to the next. */
@@ -776,7 +778,7 @@ export async function runGoto(
     try {
       await pathfinderGoal(instance, new goals.GoalNear(x, y, z, Math.max(1, range)), token, {
         timeoutMs: options?.timeoutMs,
-        maxBudget: bounded ? SEARCH_BUDGETS.length - 2 : undefined,
+        maxBudget: options?.nearOnly ? 0 : bounded ? SEARCH_BUDGETS.length - 2 : undefined,
         onStuckRetry: () => report({ done: 0, total: dist, label: "stuck — recalculating path" })
       });
       break;
@@ -784,7 +786,7 @@ export async function runGoto(
       const msg = err instanceof Error ? err.message : String(err);
       const canJump = options?.parkour !== false && moveCfg(instance).allowParkour !== false;
       const searchFailed = /noPath|No progress|timed out/.test(msg);
-      if (isTokenAborted(token) || !searchFailed) throw err;
+      if (isTokenAborted(token) || !searchFailed || options?.nearOnly) throw err;
       if (jumps >= 3 || !canJump) {
         if (!bounded) throw err;
         bounded = false;

@@ -124,6 +124,14 @@ export class WaterGuardService {
     }
 
     this.state.active = true;
+    // A task on its way through water, or digging there, holds its own course while there is air enough:
+    // swimming up and looking elsewhere ten times a second kept it from ever arriving.
+    const atWork = oxygen >= cfg.surfaceOxygenBelow && this.isWorking(bot);
+    if (atWork) {
+      this.releaseSwimControls();
+      this.state.action = "a task is swimming";
+      return;
+    }
     const needAir = submerged || oxygen < cfg.surfaceOxygenBelow;
     // combat/MLG sırasında sadece boğulma engelle; karaya path + jump spam yok
     const yieldToCombat = combatBusy && oxygen >= 8 && !submerged;
@@ -189,6 +197,12 @@ export class WaterGuardService {
     }
   }
 
+  /** A task moves the bot along a route or digs right now. */
+  private isWorking(bot: Bot): boolean {
+    if (this.busyLand || !this.instance.tasks.currentSummary) return false;
+    return Boolean(bot.pathfinder?.goal) || Boolean((bot as unknown as { targetDigBlock?: unknown }).targetDigBlock);
+  }
+
   /** Dövüş / savunma / fleeing aktif mi? */
   private isCombatBusy(): boolean {
     try {
@@ -207,6 +221,9 @@ export class WaterGuardService {
   private async trySeekLand(bot: Bot, cfg: WaterGuardConfig) {
     if (this.busyLand) return;
     if (this.isCombatBusy()) return;
+
+    const task = this.instance.tasks.currentSummary;
+    if (task && !["water-escape", "flee"].includes(task.type) && readOxygen(bot) > 8) return;
 
     const land = findNearbyLand(bot, cfg.landSearchRadius);
     if (!land) {

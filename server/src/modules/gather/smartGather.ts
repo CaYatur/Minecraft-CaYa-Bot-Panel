@@ -236,7 +236,9 @@ export async function runSmartCollectDrops(
   report: ProgressFn,
   maxDurationMs = 45_000,
   /** right after a dig: one walk to the drop, no parkour, and no second try when there is no way to it */
-  quick = false
+  quick = false,
+  /** drops this task could not get before: they lie where the bot does not fit, and stay there */
+  hopeless?: Set<number>
 ): Promise<number> {
   const bot = requireBot(instance);
   const normalizedFilter = filter?.replace(/^minecraft:/, "").toLowerCase();
@@ -251,6 +253,7 @@ export async function runSmartCollectDrops(
       if (bot.entity.position.distanceTo(entity.position) > radius) return false;
       const name = droppedItemName(entity, bot);
       if (!dropMatchesRequested(name, normalizedFilter)) return false;
+      if (hopeless?.has(entity.id)) return false;
       if ((failures.get(entity.id) ?? 0) >= (quick ? 2 : 3)) return false;
       return true;
     });
@@ -297,10 +300,11 @@ export async function runSmartCollectDrops(
         1,
         token,
         () => {},
-        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false, ...(quick ? { parkour: false } : {}) }
+        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false, ...(quick ? { parkour: false, nearOnly: true } : {}) }
       );
     } catch {
       failures.set(target.id, (failures.get(target.id) ?? 0) + (quick ? 3 : 1));
+      if (!token.cancelled) hopeless?.add(target.id);
       await sleep(120);
       continue;
     }
@@ -323,6 +327,7 @@ export async function runSmartCollectDrops(
       failures.delete(target.id);
     } else {
       failures.set(target.id, (failures.get(target.id) ?? 0) + 1);
+      if ((failures.get(target.id) ?? 0) >= (quick ? 2 : 3)) hopeless?.add(target.id);
       // Akıntıda veya blok forde remaining item for biraz farklı açıdan tekrar yaklaş.
       try {
         await runGoto(
@@ -333,7 +338,7 @@ export async function runSmartCollectDrops(
           2,
           token,
           () => {},
-          { timeoutMs: 3_500, canDig: false, allowPlace: false }
+          { timeoutMs: quick ? 1_500 : 3_500, canDig: false, allowPlace: false, nearOnly: quick }
         );
       } catch {
         // best effort
@@ -351,11 +356,12 @@ export async function collectDropsAfterDig(
   instance: BotInstance,
   filter: string | undefined,
   token: TaskToken,
-  quick = false
+  quick = false,
+  hopeless?: Set<number>
 ): Promise<void> {
   await sleep(120);
   try {
-    await runSmartCollectDrops(instance, filter, 8, token, () => {}, quick ? 9_000 : 14_000, quick);
+    await runSmartCollectDrops(instance, filter, 8, token, () => {}, quick ? 9_000 : 14_000, quick, hopeless);
   } catch {
     // Kazma işlemini yalnızca pickup best-effort hatası yüzünden failed sayma.
   }
@@ -495,11 +501,25 @@ interface GatherBlockLike {
  */
 export function isOpenBlock(
   block: GatherBlockLike | null | undefined,
-  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+  blockAt: LookAt,
+  wet: Wet = "any"
 ): boolean {
   const p = block?.position;
   if (!p) return false;
-  return OPEN_CELLS.some(([dx, dy, dz]) => blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox === "empty");
+  return OPEN_CELLS.some(([dx, dy, dz]) => isOpenCell(blockAt, p.x + dx, p.y + dy, p.z + dz, wet));
+}
+
+type LookAt = (x: number, y: number, z: number) => GatherBlockLike | null | undefined;
+/** How much water may be in front of a block: none, a layer the bot can stand in, or a whole lake. */
+type Wet = "dry" | "shallow" | "any";
+const isWet = (b: GatherBlockLike | null | undefined) => /water|lava|kelp|seagrass|bubble_column/.test(b?.name ?? "");
+
+/** Water counts as open too, but digging in it takes five times as long, and a swimming bot does not get down to the drop. */
+function isOpenCell(blockAt: LookAt, x: number, y: number, z: number, wet: Wet): boolean {
+  const b = blockAt(x, y, z);
+  if (b?.boundingBox !== "empty") return false;
+  if (wet === "any" || !isWet(b)) return true;
+  return wet === "shallow" && !/lava/.test(b.name ?? "") && !isWet(blockAt(x, y + 1, z));
 }
 
 const OPEN_CELLS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
@@ -511,18 +531,44 @@ const OPEN_CELLS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as 
 export function isWithinWalk(
   block: GatherBlockLike | null | undefined,
   feetY: number,
-  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined,
+  wet: Wet = "any"
 ): boolean {
   const p = block?.position;
-  if (!p || !isOpenBlock(block, blockAt)) return false;
+  if (!p || !isOpenBlock(block, blockAt, wet)) return false;
   if (Math.abs(p.y - feetY) <= 3) return true;
   const covers = (b: GatherBlockLike | null | undefined) =>
     b?.boundingBox === "block" && !/(_leaves|_log|_wood|_stem)$/.test(b.name ?? "");
   return OPEN_CELLS.some(([dx, dy, dz]) => {
-    if (blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox !== "empty") return false;
+    if (!isOpenCell(blockAt, p.x + dx, p.y + dy, p.z + dz, wet)) return false;
     for (let up = 1; up <= 24; up++) if (covers(blockAt(p.x + dx, p.y + dy + up, p.z + dz))) return false;
     return true;
   });
+}
+
+/**
+ * What falls out of this block ends up where the bot can pick it up: beside or on a place it can
+ * stand on. Dug out of the foot of a wall, the drop lies in a hole one block high, out of reach.
+ */
+export function dropWithinReach(
+  block: GatherBlockLike | null | undefined,
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+): boolean {
+  const p = block?.position;
+  if (!p) return false;
+  const open = (x: number, y: number, z: number) => (x === p.x && y === p.y && z === p.z) || blockAt(x, y, z)?.boundingBox === "empty";
+  const stand = (x: number, y: number, z: number) => open(x, y, z) && !HURTS.test(blockAt(x, y, z)?.name ?? "");
+  let y = p.y;
+  while (y > p.y - 4 && open(p.x, y - 1, p.z)) y--;
+  if (y === p.y - 4) return false;
+  for (let dx = -1; dx <= 1; dx++)
+    for (let dz = -1; dz <= 1; dz++)
+      // from one block above, a drop in the hole beside the feet is out of reach
+      for (const dy of [0, -1]) {
+        const [x, fy, z] = [p.x + dx, y + dy, p.z + dz];
+        if (stand(x, fy, z) && stand(x, fy + 1, z) && blockAt(x, fy - 1, z)?.boundingBox === "block" && !(x === p.x && fy - 1 === p.y && z === p.z)) return true;
+      }
+  return false;
 }
 
 /** Ground as the world makes it: what a bot stuck in its own pit may dig through to get out. */
@@ -552,12 +598,21 @@ async function runDirectWorldGather(
   const direct = makeDirectGatherMatcher(matcher, skipped);
   const matchCandidate: typeof direct = (block) => direct(block) && !partOfBuild(bot, block);
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
-  const walkable = (maxDistance: number) =>
-    bot.findBlock({
+  /** drops that could not be reached, for the whole task */
+  const hopeless = new Set<number>();
+  const reachable = (maxDistance: number, wet: Wet) => {
+    const near = bot.findBlocks({
       matching: matchCandidate,
       maxDistance,
-      useExtraInfo: (b) => isWithinWalk(b, Math.floor(bot.entity.position.y), at)
-    });
+      count: 48,
+      useExtraInfo: (b: GatherBlockLike) => isWithinWalk(b, Math.floor(bot.entity.position.y), at, wet)
+    } as never);
+    // nearest first; one whose drop the bot can get may lie a little farther away
+    const best = near.find((p) => dropWithinReach({ position: p }, at)) ?? near[0];
+    return best ? bot.blockAt(best) : null;
+  };
+  // the bottom of a lake comes only after a look around, see lastResort
+  const walkable = (maxDistance: number) => reachable(maxDistance, "dry") ?? reachable(maxDistance, "shallow");
   /** then any open block, and a buried one only when there is no other */
   const lastResort = () =>
     bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
@@ -594,6 +649,9 @@ async function runDirectWorldGather(
 
     const key = `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`;
     const before = got;
+    const startedAt = Date.now();
+    let walked = 0;
+    let dug = 0;
     const feetY = Math.floor(bot.entity.position.y);
     const standY =
       Math.abs(block.position.y - feetY) <= 2 || isWithinWalk(block, feetY, at) ? block.position.y : feetY;
@@ -603,10 +661,13 @@ async function runDirectWorldGather(
         allowPlace: false,
         parkour: true,
         timeoutMs: 30_000,
+        // many blocks to choose from: the next one is cheaper than a long search for this one
+        nearOnly: noWay < 3,
         // no way to three in a row: the bot sits in a pit it dug, let it dig itself out
         ...(noWay >= 3 && instance.config.movement.canDig !== false ? { breakOnly: isNaturalGround } : {})
       });
       noWay = 0;
+      walked = Date.now() - startedAt;
     } catch {
       noWay++;
       skipAround(block.position);
@@ -646,8 +707,10 @@ async function runDirectWorldGather(
           /* */
         }
       });
-      await collectDropsAfterDig(instance, requested, token, true);
+      dug = Date.now() - startedAt - walked;
+      await collectDropsAfterDig(instance, requested, token, true, hopeless);
     } catch (error) {
+      instance.getLogger().debug("Gather", `${live.name} ${key} not dug — walk ${walked} ms, ${error instanceof Error ? error.message : String(error)}`);
       skipped.add(key);
       noProgress++;
       if (noProgress >= 8) {
@@ -659,6 +722,9 @@ async function runDirectWorldGather(
     }
 
     got = countHave();
+    instance
+      .getLogger()
+      .debug("Gather", `${live.name} ${key} ${got > before ? `+${got - before}` : "no drop"} — walk ${walked}, dig ${dug}, pick up ${Date.now() - startedAt - walked - dug} ms`);
     noProgress = got > before ? 0 : noProgress + 1;
     // the drop fell where the bot cannot get it, down a slope for example: dig somewhere else
     if (got <= before) skipAround(block.position);

@@ -60,10 +60,25 @@ export async function approach(inst: BotInstance, target: () => Vec3 | null, rea
   return Boolean(at) && online(inst).entity.position.distanceTo(at!) <= reach;
 }
 
+/** Where versions without names for the entity data (up to 1.18) keep the age of animals and villagers. */
+function ageIndex(bot: Bot): number {
+  const from = (v: string) => (bot.registry as { version?: { ">="?: (v: string) => boolean } }).version?.[">="]?.(v) ?? false;
+  if (from("1.19")) return -1;
+  if (from("1.17")) return 16;
+  if (from("1.15")) return 15;
+  if (from("1.14")) return 14;
+  if (from("1.10")) return 12;
+  if (from("1.9")) return 11;
+  return from("1.8") ? 12 : -1;
+}
+
 export function isBaby(bot: Bot, e: Entity): boolean {
   const keys = (bot.registry.entitiesByName[e.name ?? ""] as { metadataKeys?: string[] } | undefined)?.metadataKeys;
-  const at = keys?.indexOf("baby") ?? -1;
-  return at >= 0 ? (e.metadata as unknown[] | undefined)?.[at] === true : e.height > 0 && e.height < 0.6 * (bot.registry.entitiesByName[e.name ?? ""]?.height ?? 0);
+  const at = keys ? keys.indexOf("baby") : ageIndex(bot);
+  const value = (e.metadata as unknown[] | undefined)?.[at];
+  // 1.8 counts the age: below zero until it is grown up
+  if (!keys && at >= 0) return value === true || (typeof value === "number" && value < 0);
+  return at >= 0 ? value === true : e.height > 0 && e.height < 0.6 * (bot.registry.entitiesByName[e.name ?? ""]?.height ?? 0);
 }
 
 /** Closes the gates and doors the bot opened on its way, so animals stay in. */

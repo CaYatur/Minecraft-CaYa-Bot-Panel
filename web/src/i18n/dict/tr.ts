@@ -1378,6 +1378,7 @@ export const tr: MessageTree = {
       villager: "Köylü",
       none: "Mesleksiz",
       armorer: "Zırhçı",
+      blacksmith: "Demirci",
       butcher: "Kasap",
       cartographer: "Haritacı",
       cleric: "Rahip",
