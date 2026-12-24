@@ -1221,6 +1221,7 @@ async function ensureSupport(
   const ub = bot.blockAt(under);
   if (ub && ub.name !== "air" && ub.name !== "cave_air") return;
 
+  if (isCreativeMode(bot)) await creativeEnsureItem(bot, instance.config.movement.scaffoldBlocks[0] ?? "dirt", 1);
   const scaffoldName = pickScaffoldItem(bot, instance.config.movement.scaffoldBlocks);
   if (!scaffoldName) return;
 

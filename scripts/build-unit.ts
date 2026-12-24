@@ -244,6 +244,7 @@ async function wholeBuilds() {
     run(stairs, { items: { oak_stairs: 4 }, refuse: (_cell, _item, look) => !look }).then((t) => assert("nothing is dug up where the server refuses the kept look", t.r.phase === "done" && t.w.stats.dug === 0 && t.w.stats.placed === 4, `${t.w.stats.dug} dug, ${t.text}`)),
     run(doors, { items: { oak_door: 6, oak_planks: 24, dirt: 8 } }).then((t) => assert("double doors go in with their hinges as planned", t.r.phase === "done" && !t.wrong.length, t.text)),
     run(doors, { creative: true }).then((t) => assert("in creative too", t.r.phase === "done" && !t.wrong.length, t.text)),
+    run(wall([[0, 0, 0], [0, 2, 0]], "stone_bricks"), { creative: true }).then((t) => assert("a block in the air gets a temporary one below it in creative", t.r.phase === "done" && !t.wrong.length && t.w.get(0, 65, 0).name === "air", t.text)),
     // stone for the walls is nowhere to be found: the roof with its material still goes up, then the reason is named
     run(
       [...wall([[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0]], "stone_bricks"), ...wall([[1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0], [2, 3, 0], [2, 4, 0], [1, 4, 0]])],
