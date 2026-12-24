@@ -11,6 +11,7 @@ import { isFullCube, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { standStill } from "./click";
 import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
+import { comesBack } from "./tools";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
@@ -80,6 +81,10 @@ interface BuildSession {
   begun: boolean;
   /** cells that are done, and whether this build placed the block */
   done: Map<string, "placed" | "skipped">;
+  /** temporary blocks taken down before the end because their material was needed, and how many blocks stood then */
+  reclaimed: number;
+  reclaimedAt: number;
+  saidNoTemp: boolean;
 }
 
 const jobKey = (job: BuildJob) => `${job.wx},${job.wy},${job.wz}`;
@@ -425,6 +430,36 @@ export class BuildService {
       out.push({ name, need, have, stored, missing });
     }
     return out.sort((a, b) => b.missing - a.missing || b.need - a.need || a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Takes the temporary blocks down before the end, to build with them or to climb somewhere else. Not twice
+   * without a block placed in between: what is needed again at once would come and go forever.
+   */
+  private async reclaim(token: TaskToken): Promise<boolean> {
+    const { session, instance } = this;
+    const { placed } = this.runtime;
+    if (!session || session.reclaimedAt === placed || !this.scaffolds.records.some((r) => instance.bot && comesBack(instance.bot, r.name))) return false;
+    session.reclaimedAt = placed;
+    this.setActivity("Taking temporary blocks down, they are needed elsewhere…", null);
+    const { cleared, stuck } = await cleanupScaffolds(instance, this.scaffolds, token, { onDigged: () => this.sweepUp(token) });
+    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+    for (const r of stuck) this.scaffolds.record(r.x, r.y, r.z, r.name);
+    session.reclaimed += cleared;
+    return cleared > 0;
+  }
+
+  /** Picks up what temporary blocks left behind. */
+  private async sweepUp(token: TaskToken): Promise<void> {
+    try {
+      await runSmartCollectDrops(this.instance, undefined, 8, token, () => {}, 6_000);
+    } catch {
+      /* what is out of reach stays */
+    }
+  }
+
+  private temporaryNames(): string {
+    return this.instance.config.movement.scaffoldBlocks.join(", ") || "dirt";
   }
 
   private lastMaterialsAt = 0;
@@ -985,16 +1020,20 @@ export class BuildService {
         this.session.opts.placeOrder === opts.placeOrder;
       const origin = sameSession ? this.session!.origin : this.resolveOrigin(opts.origin);
       this.runtime.origin = origin;
-      this.session = {
+      const session: BuildSession = {
+        startedAt: Date.now(),
+        begun: false,
+        done: new Map(),
+        reclaimed: 0,
+        reclaimedAt: -1,
+        saidNoTemp: false,
+        ...(sameSession ? this.session : {}),
         schematicId: opts.schematicId,
         origin,
         opts: { ...opts },
-        resumeOnReconnect: opts.resumeOnReconnect !== false,
-        startedAt: this.session?.startedAt ?? Date.now(),
-        begun: sameSession ? this.session!.begun : false,
-        done: sameSession ? this.session!.done : new Map()
+        resumeOnReconnect: opts.resumeOnReconnect !== false
       };
-      const session = this.session;
+      this.session = session;
 
       const creative = isCreativeMode(this.instance.bot);
       this.runtime.creative = creative;
@@ -1034,6 +1073,8 @@ export class BuildService {
         placeOrder,
         schematicName: parsed.meta.name
       };
+
+      this.scaffolds.needs = (item) => [...needLedger].reduce((sum, [name, n]) => (n > 0 && itemNameForBlock(name).includes(item) ? sum + n : sum), 0);
 
       if (!creative && !session.begun) {
         // mark nearby storage so chest stock counts as available material
@@ -1163,15 +1204,10 @@ export class BuildService {
           report({ done: jobs.length, total: jobs.length, label: `scaffold ${cleared}/${total}` });
           this.emit();
         },
-        onDigged: async () => {
-          try {
-            await runSmartCollectDrops(this.instance, undefined, 8, token, () => {}, 6_000);
-          } catch {
-            /* vacuum is best-effort */
-          }
-        }
+        onDigged: () => this.sweepUp(token)
       });
       cleanupRes.left += await putSlabsBack(this.instance, token, this.scaffolds);
+      cleanupRes.cleared += session.reclaimed;
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
       // in a team the last one shuts the doors
@@ -1207,8 +1243,10 @@ export class BuildService {
         this.log().success(`Build complete: ${parsed.meta.name}`, label);
         report({ done: jobs.length, total: jobs.length, label });
       } else {
-        this.setPhase("failed", label, `${failed} block(s) could not be placed${lacking}`);
-        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label + lacking);
+        const noTemp = jobs.filter((j) => j.status === "failed" && j.noTemp).length;
+        const why = lacking + (noTemp ? ` — ${noTemp} of them out of reach without temporary blocks (${this.temporaryNames()})` : "");
+        this.setPhase("failed", label, `${failed} block(s) could not be placed${why}`);
+        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label + why);
         report({ done: jobs.length, total: jobs.length, label });
         throw new Error(label);
       }
@@ -1920,12 +1958,24 @@ export class BuildService {
     let guard = 0;
     const guardMax = board.all.length * 40 + 4_000;
 
-    while (board.openCount > 0 && guard < guardMax) {
+    /** What failed gets one more try once the rest stands: there may be something beside it now, or the way is free. */
+    const secondTry = (): boolean => {
+      const jobs = team ? [] : board.all.filter((j) => j.status === "failed" && !j.again && hasItemFor(j) && hasNeighbor(j) && (conjureFails.get(j.name) ?? 0) < 3);
+      for (const job of jobs) {
+        board.reopen(job);
+        Object.assign(job, { again: true, reopened: false, attempts: 3, unreachable: 4 });
+        owe(needLedger, job);
+        this.runtime.failed = Math.max(0, this.runtime.failed - 1);
+      }
+      return jobs.length > 0;
+    };
+
+    while ((board.openCount > 0 || secondTry()) && guard < guardMax) {
       guard++;
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
       await placeCluster({ stopFirst: true, maxCluster: 12 });
-      if (board.openCount === 0) break;
+      if (board.openCount === 0) continue;
 
       if (pendingFixSweep) {
         pendingFixSweep = false;
@@ -1967,7 +2017,8 @@ export class BuildService {
           }
           const lacking = new Map<string, number>();
           for (const j of open) for (const [n, c] of j.owed ?? []) lacking.set(n, (lacking.get(n) ?? 0) + c);
-          throw new Error(`Materials exhausted: ${amounts(lacking)} (enable partial build or collect materials)`);
+          const inUse = this.scaffolds.count ? `; ${this.scaffolds.count} blocks are in use as temporary blocks, some dirt would do for that` : "";
+          throw new Error(`Materials exhausted: ${amounts(lacking)} (enable partial build or collect materials${inUse})`);
         }
         next = move.kind === "place" ? bestOf(move.from) : null;
         if (!next) {
@@ -2012,6 +2063,7 @@ export class BuildService {
       });
       this.emit();
 
+      const lacked = this.scaffolds.lacked;
       const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
         retries: 3,
         skipPath: false,
@@ -2025,6 +2077,17 @@ export class BuildService {
           await placeCluster({ stopFirst: false, maxCluster: 3 });
         }
       });
+      next.noTemp = !next.done && this.scaffolds.lacked > lacked;
+      if (next.noTemp) {
+        if (await this.reclaim(token)) continue;
+        if (this.session && !this.session.saidNoTemp) {
+          this.session.saidNoTemp = true;
+          this.log().warn("No temporary blocks", `to climb and bridge with, the bot needs ${this.temporaryNames()}`);
+        }
+        // trying it again and again does not help, a second time is enough
+        next.attempts = Math.max(next.attempts, 3);
+        next.unreachable = Math.max(next.unreachable, 4);
+      }
       if (!next.done && board.isOpen(next)) {
         if (res === "outofreach") {
           next.unreachable++;
@@ -2289,6 +2352,9 @@ export class BuildService {
         this.refreshMaterialsFromLedger(needLedger, true);
       }
     }
+
+    // the temporary blocks are made of it
+    if (countAll() <= before && this.scaffolds.records.some((r) => allNames.has(r.name))) await this.reclaim(token);
 
     if (countAll() > before) {
       this.setActivity(`Building: ${ctx.schematicName}`, null);

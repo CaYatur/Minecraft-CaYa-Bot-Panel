@@ -17,15 +17,24 @@ export function isScaffoldFamily(name: string): boolean {
   );
 }
 
-export function pickScaffoldItem(bot: Bot, preferred: string[]): string | null {
-  const items = bot.inventory.items();
-  for (const name of preferred) {
-    if (items.some((i) => i.name === name)) return name;
-  }
-  for (const i of items) {
-    if (isScaffoldFamily(i.name)) return i.name;
-  }
-  return null;
+/** A block to climb or bridge with. What the build itself still needs (`needs` = how much of it) comes last. */
+export function pickScaffoldItem(bot: Pick<Bot, "inventory">, preferred: string[], needs: (item: string) => number = () => 0): string | null {
+  const count = new Map<string, number>();
+  for (const i of bot.inventory.items()) count.set(i.name, (count.get(i.name) ?? 0) + i.count);
+  const names = [...preferred, ...[...count.keys()].filter(isScaffoldFamily)].filter((n) => count.has(n));
+  return names.find((n) => count.get(n)! > needs(n)) ?? names[0] ?? null;
+}
+
+/** Digging it gives the block back: cobblestone does so only with a pickaxe. */
+export function comesBack(bot: Pick<Bot, "inventory" | "registry">, name: string): boolean {
+  const tools = bot.registry.blocksByName[name]?.harvestTools;
+  return !tools || bot.inventory.items().some((i) => tools[i.type]);
+}
+
+/** How many blocks there are to climb and bridge with; one of those the bot is about to place (`keep`) does not count. */
+export function countScaffoldItems(bot: Pick<Bot, "inventory">, preferred: string[], keep: readonly string[] = []): number {
+  const fit = bot.inventory.items().filter((i) => preferred.includes(i.name) || isScaffoldFamily(i.name));
+  return fit.reduce((sum, i) => sum + i.count, 0) - (fit.some((i) => keep.includes(i.name)) ? 1 : 0);
 }
 
 /**

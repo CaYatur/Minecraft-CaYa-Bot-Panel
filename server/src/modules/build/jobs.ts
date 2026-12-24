@@ -28,6 +28,10 @@ export interface BuildJob {
   owed?: ReadonlyArray<readonly [string, number]>;
   /** part of it stands, or it stands the wrong way round: work goes on there without the item */
   begun?: boolean;
+  /** out of reach the last time, and nothing in the bag to climb or bridge with */
+  noTemp?: boolean;
+  /** it failed, and has had its second try at the end */
+  again?: boolean;
   /** re-opened by a repair sweep at least once */
   reopened: boolean;
 }

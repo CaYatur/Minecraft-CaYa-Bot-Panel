@@ -3,7 +3,7 @@ import type { TaskToken } from "../../core/TaskQueue";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { isLiquid, isReplaceableBlock } from "./maneuver";
 import type { ScaffoldTracker } from "./scaffold";
-import { pickScaffoldItem } from "./tools";
+import { countScaffoldItems } from "./tools";
 import { v3 } from "./vec3util";
 
 /**
@@ -81,23 +81,40 @@ export function stepsOnto(world: TowerWorld, top: Cell): Cell[] {
     .filter((c) => world.solid(c.x, top.y, c.z) && world.passable(c.x, c.y, c.z) && world.passable(c.x, c.y + 1, c.z));
 }
 
-/** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
-export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
-  const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
+export const cellKey = (c: Cell) => `${c.x},${c.y},${c.z}`;
+
+/** The cells a shut in bot can walk to, the nearest first; null when a walk gets `range` blocks away. */
+function room(world: TowerWorld, from: Cell, range = 12): Cell[] | null {
   const queue: Cell[] = [from];
-  const seen = new Set([key(from)]);
+  const seen = new Set([cellKey(from)]);
   for (let i = 0; i < queue.length && i < 3000; i++) {
     for (const next of walkSteps(world, queue[i]!)) {
-      if (!next || Math.abs(next.x - from.x) >= range || Math.abs(next.z - from.z) >= range) return false;
-      if (seen.has(key(next))) continue;
-      seen.add(key(next));
+      if (!next || Math.abs(next.x - from.x) >= range || Math.abs(next.z - from.z) >= range) return null;
+      if (seen.has(cellKey(next))) continue;
+      seen.add(cellKey(next));
       queue.push(next);
     }
   }
-  return queue.length < 3000;
+  return queue.length < 3000 ? queue : null;
 }
 
-export const cellKey = (c: Cell) => `${c.x},${c.y},${c.z}`;
+/** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
+export const isShutIn = (world: TowerWorld, from: Cell, range?: number): boolean => room(world, from, range) !== null;
+
+/** Those of the blocks that stand around a bot that is shut in, the nearest first. */
+export function shutInBy<T extends Cell>(world: TowerWorld, from: Cell, blocks: readonly T[]): T[] {
+  const at = new Map(blocks.map((b) => [cellKey(b), b]));
+  const found = new Set<T>();
+  for (const c of room(world, from) ?? []) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      for (const dy of [1, 0]) {
+        const b = at.get(cellKey({ x: c.x + dx, y: c.y + dy, z: c.z + dz }));
+        if (b) found.add(b);
+      }
+    }
+  }
+  return [...found];
+}
 
 /** Farthest a plain walk looks, from where it starts. */
 const RANGE = 16;
@@ -124,6 +141,8 @@ function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<str
 
 /** Whether the target can be clicked from a cell: null = no, else the extra effort in steps (0 = it just can). */
 export type Sees = (feet: Cell) => number | null;
+/** Extra effort of a cell that sees the target from its very middle only: the bot rarely stands that exactly. */
+export const SHAKY = 10;
 
 /**
  * Where to walk so the target comes within reach (or can be clicked, with `sees`): the nearest cell on foot,
@@ -180,7 +199,14 @@ export function standsAround(world: TowerWorld, target: Cell, from: Cell, avoid:
       }
     }
   }
-  return found.sort((a, b) => a.far - b.far).filter((c) => sees(c) !== null);
+  found.sort((a, b) => a.far - b.far);
+  const sure: Cell[] = [];
+  const shaky: Cell[] = [];
+  for (const { far: _far, ...c } of found) {
+    const effort = sees(c);
+    if (effort !== null) (effort < SHAKY ? sure : shaky).push(c);
+  }
+  return [...sure, ...shaky];
 }
 
 /** Columns a tower can go up in, best first: low, close to the bot and out of the build's way. */
@@ -220,12 +246,16 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
   }
   found.sort((a, b) => a.score - b.score);
   const spots: TowerSpot[] = [];
+  const shaky: TowerSpot[] = [];
+  const inColumn = (list: readonly TowerSpot[], spot: TowerSpot) => list.some((s) => s.x === spot.x && s.z === spot.z);
   for (const { score: _score, ...spot } of found) {
     if (spots.length >= limit) break;
-    if (spots.some((s) => s.x === spot.x && s.z === spot.z)) continue;
-    if (!sees || sees({ x: spot.x, y: spot.footY, z: spot.z }) !== null) spots.push(spot);
+    if (inColumn(spots, spot)) continue;
+    const effort = sees ? sees({ x: spot.x, y: spot.footY, z: spot.z }) : 0;
+    if (effort !== null && effort < SHAKY) spots.push(spot);
+    else if (effort !== null && !inColumn(shaky, spot)) shaky.push(spot);
   }
-  return spots;
+  return [...spots, ...shaky.filter((s) => !inColumn(spots, s))].slice(0, limit);
 }
 
 /** How high the block fills its cell. */
@@ -280,23 +310,28 @@ export async function towerToward(
   scaffolds: ScaffoldTracker,
   walkTo: (x: number, y: number, z: number) => Promise<void>,
   climb: (footY: number) => Promise<void>,
-  sees?: Sees
+  sees?: Sees,
+  /** items for the target itself */
+  keep?: readonly string[]
 ): Promise<boolean> {
   const bot = instance.bot;
   const cfg = instance.config.movement;
   if (!bot?.entity || cfg.allowPlace === false) return false;
+  let short = false;
   for (const spot of towerSpots(towerWorld(instance, scaffolds), target, bot.entity.position.floored(), 3, sees)) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const need = spot.footY - spot.groundY;
     if (isCreativeMode(bot)) await creativeEnsureItem(bot, cfg.scaffoldBlocks[0] ?? "dirt", 1);
-    const name = pickScaffoldItem(bot, cfg.scaffoldBlocks);
-    const have = bot.inventory.items().reduce((sum, i) => (i.name === name ? sum + i.count : sum), 0);
-    if (need > 0 && !isCreativeMode(bot) && have < need) continue;
+    if (need > 0 && !isCreativeMode(bot) && countScaffoldItems(bot, cfg.scaffoldBlocks, keep) < need) {
+      short = true;
+      continue;
+    }
     await walkTo(spot.x + 0.5, spot.groundY, spot.z + 0.5);
     const p = bot.entity.position;
     if (Math.floor(p.x) !== spot.x || Math.floor(p.z) !== spot.z || Math.abs(p.y - spot.groundY) > 0.6) continue;
     await climb(spot.footY);
     if (bot.entity.position.y >= spot.footY - 0.5) return true;
   }
+  if (short) scaffolds.lacked++;
   return false;
 }

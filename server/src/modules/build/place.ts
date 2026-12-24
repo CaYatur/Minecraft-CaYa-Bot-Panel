@@ -24,8 +24,8 @@ import { clickAndHear, clickPause, landed, nextTick, noteStop, standStill, turnT
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { equipBestToolForBlock, pickScaffoldItem } from "./tools";
-import type { ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isShutIn, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
+import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
+import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 
@@ -692,6 +692,8 @@ function seesFrom(bot: Bot, want: Want, rules: ClickRules, feet: Cell = bot.enti
 /** How high the feet are in the upper half of a jump. */
 const JUMP = 1.1;
 const lifted = (feet: Cell): Cell => ({ x: feet.x, y: feet.y + JUMP, z: feet.z });
+/** As far off the middle of its cell the bot often stands. */
+const OFF = [[0.07, 0], [-0.07, 0], [0, 0.07], [0, -0.07]] as const;
 
 /** The bot can jump where it is without hitting its head. */
 function canJump(bot: Bot, world: TowerWorld): boolean {
@@ -741,7 +743,10 @@ async function comeToClick(
     const effort: Sees = (c) => {
       if (useless.has(cellKey(c))) return null;
       const feet = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 };
-      return sees(feet) ? 0 : world.passable(c.x, c.y + 2, c.z) && sees(lifted(feet)) ? 3 : null;
+      const jump = !sees(feet);
+      if (jump && !(world.passable(c.x, c.y + 2, c.z) && sees(lifted(feet)))) return null;
+      const at = jump ? lifted(feet) : feet;
+      return (jump ? 3 : 0) + (OFF.every(([x, z]) => sees({ x: at.x + x, y: at.y, z: at.z + z })) ? 0 : SHAKY);
     };
     const missed = missedStands.get(instance)?.get(cellKey(target));
     const avoid = new Set([...tried, ...(missed && missed.until > Date.now() ? missed.cells : [])]);
@@ -756,9 +761,13 @@ async function comeToClick(
       stand = standsAround(world, target, from, avoid, effort)[0] ?? "none";
     }
     if (typeof stand === "string" || tried.size >= 3) {
+      if (!walk.clean && (await openUp(instance, token, scaffolds))) {
+        tried.clear();
+        continue;
+      }
       // a roof block that is clicked from above: up beside the roof and one step onto it
       const orOnto: Sees = (c) => effort(c) ?? (c.y === target.y ? stepsOnto(world, c).map(effort).find((e) => e !== null) ?? null : null);
-      if (!tower && !walk.clean && (await towerNear(instance, target, token, scaffolds, orOnto))) {
+      if (!tower && !walk.clean && (await towerNear(instance, target, token, scaffolds, orOnto, itemNameForBlock(want.name)))) {
         tower = true;
         continue;
       }
@@ -804,16 +813,32 @@ async function lineUp(
   // clicked on any of them it would come out turned
   const prefer = clickOffsets(name, props);
   if (prefer && !ways.some((way) => way.wanted) && !attachOffset(name, props) && (needsNeighbor(name, props) || wantedHalf(name, props))) await propUp(instance, target, prefer, token, scaffolds);
-  const look = takes(trustIn(instance, "look")) ? "kept" : "honest";
-  for (const rules of [{ look }, { look: "any" }, { look: "any", anySide: true }] as ClickRules[]) {
+  // whatever any look gets to, a kept look gets to as well
+  const looks: ClickRules[] = takes(trustIn(instance, "look")) ? [{ look: "kept" }] : [{ look: "honest" }, { look: "any" }];
+  for (const rules of looks) {
     const how = await comeToClick(instance, want, rules, token, scaffolds, walk);
     if (how) return { rules, how };
   }
-  return mayClickBlind(instance, target) ? { rules: { look: "any", anySide: true }, how: "blind" } : null;
+  ways = waysTo(bot, target, name, props);
+  const rules: ClickRules = { look: "any", anySide: true };
+  // on a side it does not see it still comes out right, on any other it is turned
+  if (ways.some((way) => way.wanted) && (await comeToBlind(instance, target, token, scaffolds, walk))) return { rules, how: "blind" };
+  if (ways.every((way) => way.wanted)) return null;
+  const how = (await comeToClick(instance, want, rules, token, scaffolds, walk)) ?? ((await comeToBlind(instance, target, token, scaffolds, walk)) ? "blind" : null);
+  return how && { rules, how };
 }
 
-/** The last resort: a side it does not see, but never out of reach. */
-const mayClickBlind = (instance: BotInstance, { x, y, z }: Cell) => placeDist(instance.bot!, x + 0.5, y + 0.5, z + 0.5) <= PLACE_REACH && takes(trustIn(instance, "blind"));
+/** The last resort: a click on a side the bot does not see, but never out of reach. False when that is not possible. */
+async function comeToBlind(instance: BotInstance, target: Cell, token: TaskToken, scaffolds: ScaffoldTracker, walk: Walk = {}): Promise<boolean> {
+  const bot = instance.bot!;
+  if (!takes(trustIn(instance, "blind"))) return false;
+  const inReach = () => placeDist(bot, target.x + 0.5, target.y + 0.5, target.z + 0.5) <= PLACE_REACH;
+  if (inReach()) return true;
+  const stand = findStand(towerWorld(instance, scaffolds), target, bot.entity.position.offset(0, 0.2, 0).floored());
+  if (typeof stand === "string") return false;
+  await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.35, token, { clearGoal: true, timeoutMs: 9_000, ...(walk.clean ? { movement: NO_TRACES } : { onTick: walk.onTick }) });
+  return inReach();
+}
 
 const inHotbar = (bot: Bot, item: HeldItem) => bot.heldItem?.name === item.name || item.slot >= (bot.inventory.hotbarStart ?? 36);
 
@@ -926,7 +951,7 @@ async function placeCarefully(
 async function useBlock(instance: BotInstance, want: Want, item: HeldItem | null, token: TaskToken, scaffolds: ScaffoldTracker, walk: Walk): Promise<boolean> {
   const bot = instance.bot!;
   await standStill(bot);
-  const how = (await comeToClick(instance, want, {}, token, scaffolds, walk)) ?? (mayClickBlind(instance, want.target) ? "blind" : null);
+  const how = (await comeToClick(instance, want, {}, token, scaffolds, walk)) ?? ((await comeToBlind(instance, want.target, token, scaffolds, walk)) ? "blind" : null);
   if (!how) return false;
   const { answer, click } = await press(instance, want, item, {}, how, token);
   if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
@@ -993,13 +1018,16 @@ async function placeUnderFeet(bot: Bot, cell: Vec3, item: HeldItem, token: TaskT
 async function placeTemporary(instance: BotInstance, cell: Vec3, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
   const bot = instance.bot!;
   if (isCreativeMode(bot)) await creativeEnsureItem(bot, instance.config.movement.scaffoldBlocks[0] ?? "dirt", 1);
-  const name = pickScaffoldItem(bot, instance.config.movement.scaffoldBlocks);
+  const name = pickScaffoldItem(bot, instance.config.movement.scaffoldBlocks, scaffolds.needs);
   const item = bot.inventory.items().find((i) => i.name === name);
-  if (!item) return false;
+  if (!item) {
+    scaffolds.lacked++;
+    return false;
+  }
   const want: Want = { target: cell, name: item.name };
   for (let tries = 0; tries < 2; tries++) {
     if (!waysTo(bot, cell, item.name).length) return false;
-    const how = (await comeToClick(instance, want, {}, token, scaffolds)) ?? (mayClickBlind(instance, cell) ? "blind" : null);
+    const how = (await comeToClick(instance, want, {}, token, scaffolds)) ?? ((await comeToBlind(instance, cell, token, scaffolds)) ? "blind" : null);
     if (!how) return false;
     const { answer, click } = await press(instance, want, item, {}, how, token);
     if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
@@ -1416,7 +1444,8 @@ async function towerNear(
   target: Vec3,
   token: TaskToken,
   scaffolds: ScaffoldTracker,
-  sees?: Sees
+  sees?: Sees,
+  keep?: readonly string[]
 ): Promise<boolean> {
   return towerToward(
     instance,
@@ -1428,8 +1457,29 @@ async function towerNear(
       await stepInto(instance.bot!, x, y, z, token);
     },
     (footY) => climbWithScaffold(instance, footY, token, scaffolds),
-    sees
+    sees,
+    keep
   );
+}
+
+/** Takes one of its temporary blocks away. False when it is still there. */
+async function takeAway(instance: BotInstance, rec: ScaffoldRecord, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const bot = instance.bot!;
+  const block = bot.blockAt(v3(rec.x, rec.y, rec.z));
+  if (!block) return false;
+  await withHand(bot, "build", async () => {
+    await equipBestToolForBlock(bot, block);
+    await digCancelable(bot, block, token);
+  });
+  if (!isReplaceableBlock(bot.blockAt(block.position)?.name ?? "stone")) return false;
+  scaffolds.remove(rec);
+  return true;
+}
+
+/** The temporary block the bot stands on. */
+function ownTower(bot: Bot, scaffolds: ScaffoldTracker): ScaffoldRecord | undefined {
+  const { x, y, z } = bot.entity.position.offset(0, 0.2, 0).floored();
+  return scaffolds.records.find((r) => r.x === x && r.y === y - 1 && r.z === z);
 }
 
 /** Down from a tower of its own: the bot digs the temporary blocks away under its feet. */
@@ -1438,18 +1488,22 @@ async function climbDown(instance: BotInstance, token: TaskToken, scaffolds: Sca
   let down = 0;
   for (;;) {
     await landed(bot);
-    const { x, y, z } = bot.entity.position.offset(0, 0.2, 0).floored();
-    const rec = scaffolds.records.find((r) => r.x === x && r.y === y - 1 && r.z === z);
-    const block = rec && bot.blockAt(v3(x, y - 1, z));
-    if (!rec || !block) return down > 0;
-    await withHand(bot, "build", async () => {
-      await equipBestToolForBlock(bot, block);
-      await digCancelable(bot, block, token);
-    });
-    if (!isReplaceableBlock(bot.blockAt(block.position)?.name ?? "stone")) return down > 0;
-    scaffolds.remove(rec);
+    const rec = ownTower(bot, scaffolds);
+    if (!rec || !(await takeAway(instance, rec, token, scaffolds))) return down > 0;
     down++;
     await nextTick(bot);
+  }
+}
+
+/** A tower of its own right behind the door shuts the bot in: it takes away what stands in the way out. */
+async function openUp(instance: BotInstance, token: TaskToken, scaffolds: ScaffoldTracker): Promise<boolean> {
+  const bot = instance.bot!;
+  for (let dug = 0; ; dug++) {
+    if (!scaffolds.count || dug >= 12 || token.cancelled || ownTower(bot, scaffolds)) return dug > 0;
+    const [rec] = shutInBy(towerWorld(instance, scaffolds), bot.entity.position.offset(0, 0.2, 0).floored(), scaffolds.records);
+    if (!rec) return dug > 0;
+    if (placeDist(bot, rec.x + 0.5, rec.y + 0.5, rec.z + 0.5) > 3) await pathNear(instance, rec.x + 0.5, rec.y, rec.z + 0.5, 2, token, { clearGoal: true, movement: NO_TRACES, timeoutMs: 6_000 });
+    if (!(await takeAway(instance, rec, token, scaffolds))) return dug > 0;
   }
 }
 
@@ -1548,8 +1602,11 @@ export async function climbWithScaffold(
   let misses = 0;
   while (!token.cancelled && bot.entity.position.y < targetFootY - 0.5 && guard < 24) {
     guard++;
-    const scaffoldName = pickScaffoldItem(bot, preferred);
-    if (!scaffoldName) break;
+    const scaffoldName = pickScaffoldItem(bot, preferred, scaffolds.needs);
+    if (!scaffoldName) {
+      scaffolds.lacked++;
+      break;
+    }
     const item = bot.inventory.items().find((i) => i.name === scaffoldName);
     if (!item) break;
 

@@ -6,7 +6,7 @@ import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { ChestStockIndex } from "../server/src/modules/build/stock";
-import { findStand, isShutIn, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { findStand, isShutIn, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import * as path from "path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -48,7 +48,7 @@ import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
-import { isScaffoldFamily } from "../server/src/modules/build/tools";
+import { countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
@@ -116,7 +116,19 @@ function towers() {
   const room: Array<[number, number, number]> = [];
   for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let y = 0; y < 3; y++) if (Math.abs(x) === 3 || Math.abs(z) === 3) room.push([x, y, z]);
   assert("a closed room shuts the bot in", isShutIn(world(room), me));
-  assert("a room with a doorway does not", !isShutIn(world(room.filter(([x, , z]) => !(x === 3 && z === 0))), me));
+  const withDoor = room.filter(([x, , z]) => !(x === 3 && z === 0));
+  assert("a room with a doorway does not", !isShutIn(world(withDoor), me));
+  const ownTower: Array<[number, number, number]> = [[2, 0, 0], [2, 1, 0], [2, 2, 0]];
+  const temporary = [...ownTower, [0, 9, 0], [9, 0, 0]].map(([x, y, z]) => ({ x: x!, y: y!, z: z! }));
+  assert("a tower of its own in the doorway is what stands in the way", shutInBy(world([...withDoor, ...ownTower]), me, temporary).map((c) => `${c.x},${c.y}`).sort().join(" ") === "2,0 2,1");
+  assert("nothing is in the way of a bot that gets out", shutInBy(world(withDoor), me, temporary).length === 0);
+  // from the near cells the block shows only when the bot stands in the very middle of one
+  const shaky = (c: { x: number }) => (c.x < 5 ? SHAKY : 0);
+  const sure = findStand(world([]), { x: 5, y: 4, z: 0 }, me, undefined, shaky);
+  assert("a place that surely sees the block is worth some steps", typeof sure === "object" && sure.x >= 5, JSON.stringify(sure));
+  const only = findStand(world([]), { x: 5, y: 4, z: 0 }, me, undefined, (c) => (c.x < 5 ? SHAKY : null));
+  assert("without one the other place will do", typeof only === "object" && only.x < 5, JSON.stringify(only));
+  assert("and so it is with towers", towerSpots(world([]), target, me, 2, (c) => (c.x > target.x ? 0 : SHAKY)).every((s) => s.x > target.x) && towerSpots(world([]), target, me, 2, () => SHAKY).length === 2);
 
   {
     const col = [0, 1, 2, 3].map((y) => ({ x: 0, y, z: 0 }));
@@ -384,6 +396,51 @@ async function pausedQueue() {
 }
 
 /** A fight, a lost connection or a second start in the middle of a build. */
+/** Blocks to climb and bridge with: which ones, taken back when they are needed, and said when there are none. */
+async function temporaryBlocks() {
+  const bag = (items: Record<string, number>) => ({ inventory: { items: () => Object.entries(items).map(([name, count]) => ({ name, count })) } }) as never;
+  const order = ["dirt", "cobblestone"];
+  assert("the build's own material is the last choice to climb with", pickScaffoldItem(bag({ dirt: 10, cobblestone: 20 }), order, (n) => (n === "dirt" ? 10 : 0)) === "cobblestone");
+  assert("without a choice it is used all the same", pickScaffoldItem(bag({ cobblestone: 20 }), order, () => 64) === "cobblestone" && pickScaffoldItem(bag({ glass: 5 }), order) === null);
+  assert("the bot does not climb with the block it wants to place up there", countScaffoldItems(bag({ cobblestone: 3 }), order, ["cobblestone"]) === 2 && countScaffoldItems(bag({ cobblestone: 3, glass: 2 }), order, ["glass"]) === 3);
+  const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${w.service.getRuntime().error} / ${JSON.stringify([...w.bag])}`;
+  const hut = (name: string): PlannedBlock[] => [0, 1, 2, 3, 4].flatMap((dy) => [0, 1, 2, 3, 4].flatMap((dx) => [0, 1, 2, 3, 4].filter((dz) => dy === 4 || dx % 4 === 0 || dz % 4 === 0).map((dz) => ({ dx, dy, dz, name }))));
+  const pole = (dx: number): PlannedBlock[] => [0, 1, 2, 3, 4, 5, 6, 7, 8].map((dy) => ({ dx, dy, dz: 0, name: "stone_bricks" }));
+  await Promise.all([
+    (async () => {
+      const plan = hut("cobblestone");
+      const w = fakeWorld({ items: { cobblestone: plan.length + 4, iron_pickaxe: 1 } });
+      w.instance.config.movement.scaffoldBlocks = order;
+      w.order(plan);
+      await w.finish(60_000);
+      assert("four cobblestones more than it takes, also to climb with: the temporary blocks are taken back", w.service.getRuntime().phase === "done" && !w.wrong(plan).length, say(w));
+    })(),
+    (async () => {
+      const plan = [...pole(0), ...pole(12)];
+      const w = fakeWorld({ items: { stone_bricks: plan.length, dirt: 8 } });
+      w.order(plan);
+      await w.finish(60_000);
+      assert("a few blocks of dirt are enough for two poles", w.service.getRuntime().phase === "done" && !w.wrong(plan).length, say(w));
+    })(),
+    (async () => {
+      const w = fakeWorld({ items: { stone_bricks: 9 } });
+      w.order(pole(0));
+      await w.finish(60_000);
+      assert("without temporary blocks the build says what it needs", /out of reach without temporary blocks \(dirt\)/.test(w.service.getRuntime().error ?? ""), say(w));
+    })(),
+    // somebody stands there for a while
+    (async () => {
+      let busy = 6;
+      const plan = hut("oak_planks").filter((b) => b.dy < 2);
+      const w = fakeWorld({ items: { oak_planks: plan.length }, refuse: (cell) => cell.x === 0 && cell.y === 65 && cell.z === 2 && busy-- > 0 });
+      w.order(plan);
+      await w.finish(60_000);
+      const { phase, placed, failed } = w.service.getRuntime();
+      assert("a block that failed gets one more try at the end", phase === "done" && failed === 0 && placed === plan.length && busy < 0, say(w));
+    })()
+  ]);
+}
+
 /** What lies in chests counts as material: every chest once, and only those the bot can go to. */
 async function stock() {
   const planks = (...counts: number[]) => counts.map((count) => ({ name: "oak_planks", count }));
@@ -795,6 +852,7 @@ async function main() {
   await placing();
   await wholeBuilds();
   await stock();
+  await temporaryBlocks();
   await meals();
   await pausedQueue();
   await interrupted();

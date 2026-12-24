@@ -27,6 +27,11 @@ export class ScaffoldTracker {
   /** cells the finished build fills; towers stay out of them */
   private plannedCells = new Map<string, string>();
 
+  /** How much of an item the build itself still takes. */
+  needs: (item: string) => number = () => 0;
+  /** How often there was nothing to climb or bridge with. */
+  lacked = 0;
+
   /** slabs of the ground that made room for a tower */
   readonly putBack: Array<{ x: number; y: number; z: number; name: string; props: Record<string, string | number | boolean> }> = [];
 
@@ -108,6 +113,7 @@ export interface ScaffoldCleanupResult {
   cleared: number;
   /** could not be removed — reported honestly, not silently counted */
   left: number;
+  stuck: ScaffoldRecord[];
 }
 
 /** Which temporary block to dig next, seen from where the bot stands; null when none is in reach. */
@@ -155,7 +161,7 @@ export async function cleanupScaffolds(
   const bot = instance.bot;
   let cleared = 0;
   if (!bot || instance.status !== "online") {
-    return { cleared: 0, left: tracker.drain().length };
+    return { cleared: 0, left: tracker.drain().length, stuck: [] };
   }
   // walking to it and digging it are counted apart: one out of reach from up here may be easy from below
   const walks = new Map<ScaffoldRecord, number>();
@@ -268,7 +274,7 @@ export async function cleanupScaffolds(
       /* */
     }
   }
-  return { cleared, left: failed.length + tracker.count };
+  return { cleared, left: failed.length + tracker.count, stuck: failed };
 }
 
 // re-exports for compatibility (helpers moved to ./tools)
