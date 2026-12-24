@@ -119,6 +119,47 @@ export async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<
   clearControls(bot);
 }
 
+/**
+ * Run `fn` once the bot stands on something. pathfinder.setGoal releases every key at
+ * once; done in mid-air it cut a jump short and the bot fell into the gap (a follow
+ * re-plan while the followed player moved on).
+ */
+export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
+  // the keys of a planned jump also stop the bot on its landing: not before they are done
+  const ready = () => !bot.entity || (bot.entity.onGround && !parkourLocks.has(bot));
+  if (ready()) {
+    fn();
+    return;
+  }
+  let n = 0;
+  const onTick = () => {
+    n++;
+    if (ready() || n >= maxTicks) {
+      bot.removeListener("physicsTick", onTick);
+      fn();
+    }
+  };
+  bot.on("physicsTick", onTick);
+}
+
+/**
+ * Drops the best-guess path of a search that found no way. Its keys stay down otherwise and the bot
+ * walks on without a path, over an edge too, until something else takes over. In the air they are
+ * still needed to land.
+ */
+export function dropPath(bot: Bot, result: { path?: unknown[] }): void {
+  if (result.path) result.path.length = 0;
+  if (bot.entity?.onGround) bot.clearControlStates();
+}
+
+/** Between take-off and landing, not in water or on a ladder. */
+export function isAirborne(bot: Bot): boolean {
+  const e = bot.entity as (typeof bot.entity & { isInWater?: boolean; isInLava?: boolean }) | undefined;
+  if (!e || e.onGround || e.isInWater || e.isInLava) return false;
+  const p = e.position;
+  return !isLadder(bot, Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+}
+
 async function alignManualLookAt(bot: Bot, target: ReturnType<typeof v3>): Promise<void> {
   // force=false: anlık yaw sıçraması/anti-cheat düzeltmesi üretmez.
   try {
@@ -2608,16 +2649,18 @@ async function runPathOnce(
       cleanup();
       resolve();
     };
-    const onPath = (r: { status: string }) => {
-      if (r.status === "noPath") {
-        cleanup();
+    const onPath = (r: { status: string; path?: unknown[] }) => {
+      if (r.status !== "noPath" && r.status !== "timeout") return;
+      cleanup();
+      const over = () => {
         stop();
-        reject(new Error("noPath"));
-      } else if (r.status === "timeout") {
-        cleanup();
-        stop();
-        reject(new Error("path timeout"));
-      }
+        reject(new Error(r.status === "noPath" ? "noPath" : "path timeout"));
+      };
+      if (isAirborne(bot)) {
+        // in the middle of a jump: letting go of the keys now made it fall short
+        dropPath(bot, r);
+        whenGrounded(bot, over);
+      } else over();
     };
     const watch = setInterval(() => {
       if (token.cancelled) {
@@ -2715,13 +2758,17 @@ export function installParkourKick(instance: BotInstance): void {
     const forward = bot.getControlState("forward");
     if (bot.entity.onGround) leaping = n?.parkour && jumps && forward ? n : null;
     if (!leaping) return false;
+    // The path was taken away in the air: the search ended without a way. Nothing steers the bot
+    // any more, and with the keys still down it ran on over the far edge of a small landing.
+    const over = !bot.entity.onGround && !n;
+    if (over && !forward && Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) < 0.05) return false;
     // in the air it lets go of the keys when it has no way on from the cell it believes to have reached
-    if (!bot.entity.onGround && (n === leaping || forward)) return false;
+    if (!bot.entity.onGround && !over && (n === leaping || forward)) return false;
     const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
     const to = leaping;
     if (!goal) return false;
     if (!bot.entity.onGround) leaping = null; // one try
-    const saved = saveJump(instance, to, n === to ? path[1] : n);
+    const saved = saveJump(instance, to, n === to ? path[1] : n, over);
     if (!saved) return false;
     leaping = null;
     jumpInstead(saved, goal, goal.entity !== undefined, `${Math.floor(to.x)},${Math.floor(to.y)},${Math.floor(to.z)}`);
@@ -2729,12 +2776,16 @@ export function installParkourKick(instance: BotInstance): void {
   };
   bot.on("physicsTick", () => {
     try {
-      if (busy || !path || path.length === 0 || !bot.entity || parkourLocks.has(bot)) {
+      if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
         still = 0;
         leaping = null;
         return;
       }
       if (watchLeap()) return;
+      if (path.length === 0) {
+        still = 0;
+        return;
+      }
       const n = path[0]!;
       const v = bot.entity.velocity;
       // Hanging on a ladder pathfinder cannot jump at all: it lets go of the keys and slides down.

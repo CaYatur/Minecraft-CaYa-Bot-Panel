@@ -23,10 +23,13 @@ import {
   patchMovementsForTurningLadders,
   pruneObservedJumps,
   pushObservedJump,
+  dropPath,
+  isAirborne,
   runParkourGoto as parkourGoto,
   tryGapJumpTowardPoint,
   tryJumpAcrossToPlayer,
   tryReplayObservedJump,
+  whenGrounded,
   type ObservedJump,
   type ParkourGotoOpts
 } from "./parkour";
@@ -79,37 +82,6 @@ export function setSearchBudget(bot: Bot, level: number): void {
   }
 }
 const LADDER_HOP_COOLDOWN_MS = 5_000;
-
-/**
- * Run `fn` once the bot stands on something. pathfinder.setGoal releases every key at
- * once; done in mid-air it cut a jump short and the bot fell into the gap (a follow
- * re-plan while the followed player moved on).
- */
-function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
-  if (!bot.entity || bot.entity.onGround) {
-    fn();
-    return;
-  }
-  let n = 0;
-  const onTick = () => {
-    n++;
-    if (!bot.entity || bot.entity.onGround || n >= maxTicks) {
-      bot.removeListener("physicsTick", onTick);
-      fn();
-    }
-  };
-  bot.on("physicsTick", onTick);
-}
-
-/**
- * Drops the best-guess path of a search that found no way. Its keys stay down otherwise and the bot
- * walks on without a path, over an edge too, until something else takes over. In the air they are
- * still needed to land.
- */
-export function dropPath(bot: Bot, result: { path?: unknown[] }): void {
-  if (result.path) result.path.length = 0;
-  if (bot.entity?.onGround) bot.clearControlStates();
-}
 
 /** Emitted on the bot after a server teleport moved it this far (blocks). */
 export const TELEPORT_EVENT = "caya_teleported";
@@ -653,17 +625,17 @@ function pathfinderGoal(
         );
         return;
       }
-      if (result.status === "noPath") {
+      if (result.status !== "noPath" && result.status !== "timeout") return;
+      const over = () =>
         finish(() => {
           stopGoal();
-          reject(new Error("No safe path to target (noPath)."));
+          reject(new Error(result.status === "noPath" ? "No safe path to target (noPath)." : "Pathfinding timed out — target may be too far or blocked."));
         });
-      } else if (result.status === "timeout") {
-        finish(() => {
-          stopGoal();
-          reject(new Error("Pathfinding timed out — target may be too far or blocked."));
-        });
-      }
+      if (isAirborne(bot)) {
+        // in the middle of a jump: letting go of the keys now made it fall short
+        dropPath(bot, result);
+        whenGrounded(bot, over);
+      } else over();
     };
 
     const watch = setInterval(() => {

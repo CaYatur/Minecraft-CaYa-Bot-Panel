@@ -395,9 +395,10 @@ export function outOfReach(bot: Bot, landing: Point): boolean {
  * Pathfinder counts a cell as reached while still flying over it, so a jump out of a fast run may
  * carry past a narrow landing. Called in the tick it presses jump, or lets go of the keys in the
  * air: when that would miss the landing, take over from this very tick with a flight that hits it.
+ * `over`: there is no way on from the landing any more, so it is not enough to touch it in passing.
  * Null when its own jump is fine or there is no better one; nothing was done then.
  */
-export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined): Promise<boolean> | null {
+export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined, over = false): Promise<boolean> | null {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online" || instance.config.movement.allowSprint === false) return null;
   const e = bot.entity;
@@ -409,8 +410,8 @@ export function saveJump(instance: BotInstance, landing: Point, next: Point | un
   const good = (p: Point | null) => p !== null && p.y > landing.y - 0.6 && Math.hypot(p.x - landing.x, p.z - landing.z) < 3;
   const keys = { jump: !flying, sprint: bot.getControlState("sprint") };
   // in the air pathfinder has already let go of the keys; on the ground either may happen
-  if (good(solver.comesDown(from, landing, keys, true, next))) return null;
-  if (!flying && good(solver.comesDown(from, landing, keys, false, next))) return null;
+  if (!over && good(solver.comesDown(from, landing, keys, true, next))) return null;
+  if (!over && !flying && good(solver.comesDown(from, landing, keys, false, next))) return null;
   const t0 = performance.now();
   const plan = solver.solveMoving(from, landing);
   const name = `${Math.floor(landing.x)},${landing.y.toFixed(1)},${Math.floor(landing.z)}`;

@@ -5,9 +5,13 @@
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
-import { dropPath, limitReturnPos } from "../server/src/modules/movement";
+import { limitReturnPos } from "../server/src/modules/movement";
 import { Vec3 } from "vec3";
 import {
+  dropPath,
+  lockParkour,
+  unlockParkour,
+  whenGrounded,
   findGapLanding,
   GoalFollowAtHeight,
   isLongSprintGap,
@@ -219,6 +223,27 @@ function main() {
   };
   assert("a path that is dropped takes its keys with it", dropped(true).released && dropped(true).left === 0);
   assert("in the air the keys stay down until the bot lands", !dropped(false).released && dropped(false).left === 0);
+  {
+    const steps: Array<() => void> = [];
+    const flier = {
+      entity: { onGround: false },
+      on: (_: string, fn: () => void) => steps.push(fn),
+      removeListener: () => (steps.length = 0)
+    };
+    const step = () => steps.slice().forEach((fn) => fn());
+    let done = 0;
+    whenGrounded(flier as never, () => done++);
+    step();
+    assert("what waits for the landing does not come in the air", done === 0);
+    flier.entity.onGround = true;
+    lockParkour(flier as never);
+    step();
+    assert("nor before a planned jump has stopped the bot", done === 0);
+    unlockParkour(flier as never);
+    step();
+    step();
+    assert("but once after it", done === 1);
+  }
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
 }
