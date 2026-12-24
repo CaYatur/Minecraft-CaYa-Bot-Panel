@@ -101,6 +101,16 @@ function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
   bot.on("physicsTick", onTick);
 }
 
+/**
+ * Drops the best-guess path of a search that found no way. Its keys stay down otherwise and the bot
+ * walks on without a path, over an edge too, until something else takes over. In the air they are
+ * still needed to land.
+ */
+export function dropPath(bot: Bot, result: { path?: unknown[] }): void {
+  if (result.path) result.path.length = 0;
+  if (bot.entity?.onGround) bot.clearControlStates();
+}
+
 /** Emitted on the bot after a server teleport moved it this far (blocks). */
 export const TELEPORT_EVENT = "caya_teleported";
 const TELEPORT_MIN_JUMP = 4;
@@ -628,7 +638,7 @@ function pathfinderGoal(
       }
       if ((result.status === "noPath" || result.status === "timeout") && budget < lastBudget) {
         // nothing fits this detour budget: widen and plan again (stand still meanwhile)
-        if (result.path) result.path.length = 0;
+        dropPath(bot, result);
         budget++;
         setSearchBudget(bot, budget);
         setImmediate(() =>
@@ -1265,7 +1275,7 @@ export async function runFollow(
         if (budget < SEARCH_BUDGETS.length - 1) {
           // nothing within this detour budget: widen and plan the same goal again;
           // do not walk the best-effort path meanwhile (it stepped off a beam)
-          if (result.path) result.path.length = 0;
+          dropPath(bot, result);
           budget++;
           setSearchBudget(bot, budget);
           // As in goto: a way with jumps close by comes before the search of everything there is,

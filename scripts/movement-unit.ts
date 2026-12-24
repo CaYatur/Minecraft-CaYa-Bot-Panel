@@ -5,7 +5,7 @@
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
-import { limitReturnPos } from "../server/src/modules/movement";
+import { dropPath, limitReturnPos } from "../server/src/modules/movement";
 import { Vec3 } from "vec3";
 import {
   findGapLanding,
@@ -210,6 +210,15 @@ function main() {
   assert("nearest point to the bot comes first", trail.get(trail.nearestIndices({ x: 19, y: 64, z: 0 }, 5)[0])!.x > 17);
   trail.record({ x: 60, y: 64, z: 0 }, true);
   assert("a teleport starts a new trail", trail.size === 1 && trail.get(trail.start)!.x === 60);
+
+  const dropped = (onGround: boolean) => {
+    let released = false;
+    const path = [1, 2, 3];
+    dropPath({ entity: { onGround }, clearControlStates: () => (released = true) } as never, { path });
+    return { released, left: path.length };
+  };
+  assert("a path that is dropped takes its keys with it", dropped(true).released && dropped(true).left === 0);
+  assert("in the air the keys stay down until the bot lands", !dropped(false).released && dropped(false).left === 0);
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
 }
