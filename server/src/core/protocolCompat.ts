@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { isFood } from "../modules/survival/foods";
 import { installGamePhysics, type GamePhysics, type GameRules } from "./gamePhysics";
 
 /**
@@ -281,6 +282,26 @@ export function stopInPlace(bot: Bot, on: boolean): void {
   else inFight.delete(bot);
 }
 
+/** How long an item keeps the hand busy, in milliseconds; those held until they are let go have no end. */
+function useTime(item: string | undefined): number {
+  if (!item) return 0;
+  if (/^(bow|crossbow|shield|trident|spyglass|brush|goat_horn)$/.test(item)) return 60_000;
+  if (item === "honey_bottle") return 2_000;
+  if (item === "dried_kelp") return 800;
+  return item === "potion" || item === "milk_bucket" || isFood(item) ? 1_600 : 0;
+}
+
+const slowed = new WeakSet<Bot>();
+const slowDown = (bot: Bot) => {
+  bot.entity.velocity.x *= 0.6;
+  bot.entity.velocity.z *= 0.6;
+};
+/** A blow at a run costs the attacker speed in the next step, also of the push it gets until then. */
+export function payForRunningBlow(bot: Bot): void {
+  slowDown(bot);
+  slowed.add(bot);
+}
+
 /** Install right after createBot(); safe on every version (no-ops where not needed). */
 export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   const handle: ProtocolCompatHandle = { info: null, stats: { setbacks: 0, lastSetbackAt: 0, careful: false } };
@@ -348,6 +369,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   };
 
   let waiting: Waiting[] = [];
+  /** a player who eats, draws or blocks walks at a fifth of the speed */
+  let usingUntil = 0;
   let lateTimer: ReturnType<typeof setTimeout> | null = null;
   let digStart = { key: "", at: 0 };
   /** The look as the server gets it. Vanilla yaw is continuous: never jump a full turn against what it last saw. */
@@ -392,6 +415,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
 
   client.write = (name: string, params: Params) => {
     if (own || !info) return rawWrite(name, params);
+    if (name === "use_item") usingUntil = Date.now() + useTime(params.hand === 1 ? bot.inventory?.slots[45]?.name : bot.heldItem?.name);
+    else if (name === "block_dig" && params.status === 5) usingUntil = 0;
     if (name === "block_dig" && params.status === 5) params = { ...params, face: 0 }; // letting go of an item has no side
     else if (handle.stats.careful && name === "block_dig" && Number(params.status) < 3) {
       // a block that breaks at once takes one packet, and only a side the player can see is hit
@@ -414,7 +439,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }
     if (name === "use_entity" || name === "attack") hitSince = true;
     // what comes after something that waits has to wait too, or the hand would change before the blow
-    const waits = handle.stats.careful || waiting.length > 0 || AT_TICK.has(name) || (name === "block_dig" && params.status === 5);
+    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || (name === "block_dig" && params.status === 5);
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();
@@ -460,6 +485,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   const hooks: CompatHooks = {
     onTick(state) {
       endTick(); // catch-up loop: the previous tick closes first
+      slowed.delete(bot);
       if (!info || !playing()) return;
       let look: Waiting["look"] = null;
       if (waiting.length) {
@@ -605,10 +631,24 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     // mineflayer adds its own handlers after this function ran: only now is this one behind them
     client.on("position", afterTeleport);
     client.prependListener("entity_velocity", scaleVelocity);
+    client.on("entity_velocity", (packet: Params) => {
+      if (slowed.has(bot) && packet.entityId === bot.entity?.id) slowDown(bot);
+    });
     client.prependListener("spawn_entity", scaleVelocity);
     const physics = (bot as unknown as { physics?: GamePhysics }).physics;
     if (physics) physics.playerHalfWidth = HALF_WIDTH;
-    if (info?.rules && physics) installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules);
+    if (info?.rules && physics) {
+      installGamePhysics(physics, req("prismarine-physics/lib/attribute"), info.rules, () => (handle.stats.careful || inFight.has(bot)) && Date.now() < usingUntil);
+      let held: string | undefined;
+      bot.on("heldItemChanged" as never, (() => {
+        // one loaf less in the hand is no other item
+        if (bot.heldItem?.name !== held) usingUntil = 0;
+        held = bot.heldItem?.name;
+      }) as never);
+      client.on("entity_status", (packet: Params) => {
+        if (packet.entityStatus === 9 && packet.entityId === bot.entity?.id) usingUntil = 0;
+      });
+    }
     if (typeof bot.clearControlStates === "function") {
       const clear = bot.clearControlStates.bind(bot);
       bot.clearControlStates = () => {

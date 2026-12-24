@@ -3,7 +3,9 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { CombatConfig } from "../../types";
 import type { TaskToken } from "../../core/TaskQueue";
+import { payForRunningBlow } from "../../core/protocolCompat";
 import { bestAim, isSwelling, rayToBody, safeStep, standOff } from "./tactics";
+import { isPlayerEntity } from "./mobs";
 import { cooldownMsForWeapon } from "./weapons";
 
 /**
@@ -23,6 +25,8 @@ export function aimPoint(entity: Entity): Vec3 {
 
 /** The game counts to the body, not to its middle; a little is left for what moved meanwhile. */
 const REACH_MARGIN = 0.12;
+/** players run and are thrown about */
+const REACH_MARGIN_PLAYER = 0.22;
 
 function reachTo(bot: Bot, entity: Entity): number {
   const eye = eyePos(bot);
@@ -35,7 +39,7 @@ export function distanceEyeToEntity(bot: Bot, entity: Entity): number {
 
 /** D2: reach from config (default 3.0) */
 export function inMeleeRange(bot: Bot, entity: Entity, reach: number): boolean {
-  return reachTo(bot, entity) <= Math.max(1, reach) - REACH_MARGIN;
+  return reachTo(bot, entity) <= Math.max(1, reach) - (isPlayerEntity(entity) ? REACH_MARGIN_PLAYER : REACH_MARGIN);
 }
 
 /**
@@ -172,6 +176,12 @@ function turnStep(bot: Bot, to: Vec3, degPerTick: number): number {
   return Math.max(Math.abs(dyaw), Math.abs(dpitch));
 }
 
+/** A blow at a run throws the enemy back and costs the attacker speed, which the library leaves out. */
+export function strike(bot: Bot, entity: Entity): void {
+  if (bot.getControlState("sprint")) payForRunningBlow(bot);
+  bot.attack(entity);
+}
+
 /**
  * One blow (D1–D7). While the weapon recovers the bot keeps facing the enemy and keeps it at arm's
  * length, so that most mobs do not get to strike at all; then it hits, on the way down from a jump
@@ -192,10 +202,14 @@ export async function tryRealisticAttack(
   const modern = isModernCombat(bot);
   const ready = Math.max(Date.now(), lastSwingAt.t + cooldownMsForWeapon(bot.heldItem?.name, modern, cfg.cpsCap ?? 8));
   const turn = cfg.turnSpeedDegPerTick ?? 30;
+  // a player reaches as far as the bot: a blow at a run throws them back, and the weapon is ready again when they return
+  const duel = isPlayerEntity(entity);
   const hold = standOff(entity);
-  const wantCrit = Boolean(cfg.jumpCrit) && modern && Math.random() < 0.85;
+  const patience = duel ? 2 * PATIENCE_MS : PATIENCE_MS;
+  const wantCrit = !duel && Boolean(cfg.jumpCrit) && modern && Math.random() < 0.85;
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
   let jumpedAt = 0;
+  let ranAt = 0;
 
   try {
     for (;;) {
@@ -218,31 +232,36 @@ export async function tryRealisticAttack(
 
       // feet: back while the weapon recovers, up to the enemy when it is ready
       const facing = off < 0.9;
-      const back = facing && apart < hold - 0.15 && (left > 60 || apart < hold - 0.7) && (!grounded || safeStep(at, me, -ux, -uz));
-      const forward = facing && !back && (left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
+      const charge = duel && left <= 120;
+      const close = duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
+      const back = facing && close && (!grounded || safeStep(at, me, -ux, -uz));
+      const forward = facing && !back && (charge ? apart > 1 : duel ? apart > 4 : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
       bot.setControlState("back", back);
       bot.setControlState("forward", forward);
-      bot.setControlState("sprint", false);
+      bot.setControlState("sprint", duel && forward);
 
       if (wantCrit && !jumpedAt && grounded && left > 0 && left <= CRIT_LEAD_MS && apart < hold + 1 && !at(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z))?.boundingBox?.startsWith("block")) {
         jumpedAt = now;
         bot.setControlState("jump", true);
       } else if (jumpedAt && now - jumpedAt >= TICK_MS) bot.setControlState("jump", false);
 
+      if (forward && duel) ranAt ||= now;
+      else ranAt = 0;
+      const windup = duel && grounded && (!ranAt || now - ranAt < 2 * TICK_MS) && left > -200;
       const rising = jumpedAt > 0 && !grounded && (bot.entity.velocity?.y ?? 0) > -0.05 && now - jumpedAt < 450;
-      if (left <= 0 && !rising && inReach && off < 0.25 && hasLineOfSight(bot, entity)) {
+      if (left <= 0 && !rising && !windup && inReach && off < 0.25 && hasLineOfSight(bot, entity)) {
         bot.setControlState("back", false);
-        bot.attack(entity);
+        strike(bot, entity);
         lastSwingAt.t = Date.now();
         return { ok: true };
       }
-      if (-left > PATIENCE_MS || (left <= 0 && !inReach && apart > hold + 1.5)) return { ok: false, reason: hasLineOfSight(bot, entity) ? "range" : "los" };
+      if (-left > patience || (left <= 0 && !inReach && apart > hold + (duel ? 3 : 1.5))) return { ok: false, reason: hasLineOfSight(bot, entity) ? "range" : "los" };
       await sleep(TICK_MS);
     }
   } catch (e) {
     return { ok: false, reason: "error", detail: e instanceof Error ? e.message : String(e) };
   } finally {
-    for (const key of ["back", "forward", "jump"] as const) bot.setControlState(key, false);
+    for (const key of ["back", "forward", "sprint", "jump"] as const) bot.setControlState(key, false);
   }
 }
 

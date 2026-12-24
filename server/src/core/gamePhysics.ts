@@ -144,7 +144,7 @@ const solid = (b: PhysBlock | null): boolean => {
 /** Height of the water a block holds by itself. */
 const ownHeight = (b: PhysBlock | null): number => (!isWater(b) ? 0 : b!.name === "water" && b!.metadata < 8 ? (8 - b!.metadata) / 9 : WATER);
 
-export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules): void {
+export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib, rules: GameRules, usingItem: () => boolean = () => false): void {
   const original = physics.simulatePlayer;
   const at = new Vec3(0, 0, 0);
   const blockAt = (world: PhysWorld, x: number, y: number, z: number) => {
@@ -526,6 +526,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
   physics.simulatePlayer = (s, world) => {
     if (s.elytraFlying || s.fireworkRocketDuration > 0) return original.call(physics, s, world);
     const { vel } = s;
+    const using = usingItem();
+    if (using) s.control = { ...s.control, sprint: false };
     const depth = wade(s, world);
     s.isInWater = depth > 0;
     s.isInLava = inLava(world, s.pos);
@@ -555,7 +557,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     } else s.jumpTicks = 0;
     s.jumpQueued = false;
 
-    const slow = s.control.sneak ? attr(s, "sneaking_speed", physics.sneakSpeed) : 1;
+    const slow = (s.control.sneak ? attr(s, "sneaking_speed", physics.sneakSpeed) : 1) * (using ? 0.2 : 1);
     travel(s, world, (Number(s.control.right) - Number(s.control.left)) * 0.98 * slow, (Number(s.control.forward) - Number(s.control.back)) * 0.98 * slow);
     if (rules.lateEffects) insideEffects(s, world);
     return s;

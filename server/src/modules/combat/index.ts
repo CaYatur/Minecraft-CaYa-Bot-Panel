@@ -1515,6 +1515,11 @@ getRuntime(): CombatRuntime {
       .sort((a, b) => me.distanceTo(a.position) - me.distanceTo(b.position));
   }
 
+  /** Too close to put the weapon away for a meal. */
+  enemyWithin(radius: number): boolean {
+    return Boolean(this.bot?.entity) && this.enemiesNear(radius).length > 0;
+  }
+
   // ---- shield, bow, creepers --------------------------------------------------
 
   private readonly dying = new WeakSet<Entity>();
