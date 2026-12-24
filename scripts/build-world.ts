@@ -80,7 +80,7 @@ export function fakeWorld(options: WorldOptions = {}) {
   };
   const solid = (x: number, y: number, z: number) => at(x, y, z).boundingBox === "block";
   const full = (b: { shapes: number[][] }) => b.shapes.length === 1 && b.shapes[0]!.join() === "0,0,0,1,1,1";
-  const stats = { placed: 0, refused: 0, dug: 0, /** clicks on a block that did something */ used: 0, /** clicks no player can make */ blind: 0, /** a click with food that did nothing else */ eating: false };
+  const stats = { /** water poured where it runs out of its rim */ spilled: 0, placed: 0, refused: 0, dug: 0, /** clicks on a block that did something */ used: 0, /** clicks no player can make */ blind: 0, /** a click with food that did nothing else */ eating: false };
 
   const bag = new Map<string, number>(Object.entries(options.items ?? {}));
   const item = (name: string) => ({ name, count: bag.get(name)!, type: registry.itemsByName[name].id, slot: 9 });
@@ -209,6 +209,38 @@ export function fakeWorld(options: WorldOptions = {}) {
     }
     deactivateItem() {
       stats.eating = false;
+    }
+    world = {
+      raycast: (from: Vec3, dir: Vec3, range: number) => {
+        let last = from.floored();
+        for (let d = 0; d < range; d += 0.02) {
+          const cell = from.plus(dir.scaled(d)).floored();
+          if (solid(cell.x, cell.y, cell.z)) return { position: cell, face: [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]].findIndex((f) => cell.offset(f[0]!, f[1]!, f[2]!).equals(last)) };
+          last = cell;
+        }
+        return null;
+      }
+    };
+    /** a bucket is emptied where the look ends */
+    activateItem() {
+      if (held !== "water_bucket" || !bag.get(held)) return;
+      const { yaw, pitch, position } = this.entity;
+      const hit = this.world.raycast(position.offset(0, 1.62, 0), new Vec3(0 - Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), 0 - Math.cos(yaw) * Math.cos(pitch)), 4.5);
+      const face = hit && [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]][hit.face];
+      if (!face) return;
+      const cell = hit.position.offset(face[0]!, face[1]!, face[2]!);
+      bag.set(held, bag.get(held)! - (options.creative ? 0 : 1));
+      // where it runs to: over solid ground and not over the edge
+      const wet = [cell];
+      for (const c of wet) for (const [dx, , dz] of Object.values(DIR)) {
+        const n = c.offset(dx, 0, dz);
+        if (Math.abs(n.x - cell.x) + Math.abs(n.z - cell.z) < 8 && !solid(n.x, n.y, n.z) && solid(c.x, c.y - 1, c.z) && !wet.some((w) => w.equals(n))) wet.push(n);
+      }
+      if (wet.some((c) => !solid(c.x, c.y - 1, c.z))) stats.spilled++;
+      setTimeout(() => {
+        for (const c of wet) if (at(c.x, c.y, c.z).name === "air") this.put(c.x, c.y, c.z, stateOf("water", { level: Math.abs(c.x - cell.x) + Math.abs(c.z - cell.z) }));
+        this.put(cell.x, cell.y, cell.z, stateOf("water", { level: 0 }));
+      }, options.latency ?? 5);
     }
     async placeBlock(ref: { position: Vec3 }, face: Vec3) {
       const spot = new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);

@@ -1,5 +1,7 @@
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
+import { isSource } from "../survival/fluids";
 import { v3 } from "./vec3util";
 
 /**
@@ -29,6 +31,12 @@ export function namesMatch(a: string, b: string): boolean {
   if (x === y) return true;
   const base = x.replace(/_block$/, "");
   return base === y.replace(/_block$/, "") && !TWO_BLOCKS.test(base);
+}
+
+/** The planned block stands there. Water that only runs through the cell is not the source the plan wants. */
+export function holds(now: Block, name: string): boolean {
+  const fluid = /^(?:flowing_)?(water|lava)$/.exec(name)?.[1] as "water" | "lava" | undefined;
+  return fluid ? isSource(now, fluid) : namesMatch(now.name, name);
 }
 
 /** Blocks a placement may overwrite without digging. */

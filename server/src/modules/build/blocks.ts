@@ -68,6 +68,7 @@ export function isBedHead(name: string, props?: Record<string, string | number |
 export function shouldSkipBlock(name: string, props?: Record<string, string | number | boolean>): string | null {
   const n = name.replace(/^minecraft:/, "");
   if (SKIP_BLOCKS.has(n)) return "not placeable";
+  if (/^(flowing_)?(water|lava)$/.test(n) && Number(props?.level ?? 0) > 0) return "flows in from its source";
   if (isUpperHalf(n, props)) return "upper half (comes with bottom)";
   if (isBedHead(n, props)) return "bed head (comes with foot)";
   return null;

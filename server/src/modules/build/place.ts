@@ -9,6 +9,7 @@ import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, typ
 import { cutPathAtDrop } from "../movement/trail";
 import {
   dist3,
+  holds,
   isFullCube,
   isGravityBlock,
   isLiquid,
@@ -414,7 +415,7 @@ async function placeBlockAtOnce(
   if (!opts?.softSettle) await standStill(bot);
 
   let existing = bot.blockAt(target);
-  if (existing && (existing.name === name || namesMatch(existing.name, name))) {
+  if (existing && holds(existing, name)) {
     // standing here before, but turned: put it right once (nothing that may hold somebody's things)
     if (HOLDS_THINGS.test(name) || !shouldUndo(bot, target, name, opts?.props, scaffolds, null)) return "skipped";
     if (opts?.skipPath) return "outofreach";
@@ -488,17 +489,13 @@ async function placeBlockAtOnce(
           /* */
         }
       });
-      const matched = await waitForBlockMatch(
-        bot,
-        target,
-        (n) => n.includes(name.split("_")[0]!) || n === name || n.includes("water") || n.includes("lava"),
-        450
-      );
-      if (matched) {
-        scaffolds.protectStructure(target.x, target.y, target.z);
-        return "placed";
+      for (const until = Date.now() + 450; ; await sleep(25)) {
+        const now = bot.blockAt(target);
+        if (now && holds(now, name)) break;
+        if (Date.now() >= until) return "failed";
       }
-      return "failed";
+      scaffolds.protectStructure(target.x, target.y, target.z);
+      return "placed";
     } catch {
       return "failed";
     }
@@ -1113,8 +1110,8 @@ export function standsThere(bot: Bot, cell: Cell, name: string, props: BlockProp
   const target = v3(cell.x, cell.y, cell.z);
   const now = bot.blockAt(target, false);
   if (!now) return null;
+  if (!holds(now, name)) return { right: false, back: false, items: isLiquid(name) ? materialsOf(name, props) : materialsLeft(name, props, read(now)!) };
   const items = materialsLeft(name, props, read(now)!);
-  if (now.name !== name && !namesMatch(now.name, name)) return { right: false, back: false, items };
   if (!HOLDS_THINGS.test(name) && shouldUndo(bot, target, name, props, scaffolds, null)) return { right: false, back: true, items: materialsOf(name, props) };
   return { right: true, back: false, items: now.name === name ? items : [] };
 }

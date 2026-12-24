@@ -7,7 +7,7 @@ import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
-import { isFullCube, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
+import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
 import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
@@ -1221,7 +1221,7 @@ export class BuildService {
         // what a teammate built is no temporary block
         for (const j of jobs) {
           const b = this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz));
-          if (b && namesMatch(b.name, j.name)) this.scaffolds.protectStructure(j.wx, j.wy, j.wz);
+          if (b && holds(b, j.name)) this.scaffolds.protectStructure(j.wx, j.wy, j.wz);
         }
       }
       const cleanupRes = await cleanupScaffolds(this.instance, this.scaffolds, token, {
@@ -1469,7 +1469,7 @@ export class BuildService {
         const damaged: number[] = [];
         team.cells.forEach((c, i) => {
           const b = c.state === "done" ? bot.blockAt(v3(c.x, c.y, c.z)) : null;
-          if (b && !namesMatch(b.name, c.name) && !itemNameForBlock(c.name).some((n) => namesMatch(b.name, n))) damaged.push(i);
+          if (b && !holds(b, c.name) && !itemNameForBlock(c.name).some((n) => namesMatch(b.name, n))) damaged.push(i);
         });
         if (damaged.length) this.log().warn("Verify found damage", `${damaged.length} block(s) re-queued`);
         team.verified(id, damaged);
@@ -1581,6 +1581,14 @@ export class BuildService {
     const waitsForNeighbor = (job: BuildJob): boolean => {
       const props = job.block.properties;
       const seen = new Set([keyOf(job.wx, job.wy, job.wz)]);
+      // Water runs out where its rim is still missing, and nobody can pour it in once there is a lid on it.
+      const comesSoon = (other: BuildJob) => !other.done && other.attempts < 2 && hasItemFor(other);
+      if (isLiquid(job.name))
+        return [job.wy, job.wy - 1].some((y) =>
+          board.openInLayer(y).some((o) => !isLiquid(o.name) && Math.abs(o.wx - job.wx) + Math.abs(o.wz - job.wz) <= 8 && comesSoon(o))
+        );
+      const under = jobAt.get(keyOf(job.wx, job.wy - 1, job.wz));
+      if (under && isLiquid(under.name) && comesSoon(under)) return true;
       if (doorsBefore.get(keyOf(job.wx, job.wy, job.wz))?.some((d) => !d.done && d.attempts < 2 && hasItemFor(d) && hasSupport(d))) return true;
       if (needsNeighbor(job.name, props)) {
         const cells = preferredOffsets(job.name, props) ?? [];
@@ -1906,7 +1914,7 @@ export class BuildService {
         const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
         if (!b) continue; // chunk not loaded
         const itemNames = itemNameForBlock(job.name);
-        const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
+        const ok = holds(b, job.name) || itemNames.some((n) => namesMatch(b.name, n));
         if (!ok) {
           team?.mark(myId, job.ord, false, job.status === "placed");
           this.takeBack(board, needLedger, job);
@@ -2213,7 +2221,7 @@ export class BuildService {
       const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
       if (!b) continue; // chunk not loaded — was confirmed at placement time
       const itemNames = itemNameForBlock(job.name);
-      const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
+      const ok = holds(b, job.name) || itemNames.some((n) => namesMatch(b.name, n));
       if (!ok) {
         this.takeBack(ctx.board, ctx.needLedger, job);
         reopened++;

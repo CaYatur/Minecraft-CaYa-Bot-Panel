@@ -15,6 +15,7 @@ import {
   isAirLike,
   isGravityBlock,
   isLiquid,
+  holds,
   isDeepSnow,
   isReplaceableBlock,
   isUnbreakable,
@@ -444,6 +445,25 @@ async function temporaryBlocks() {
 }
 
 /** Where the server takes back what the bot does, and where the world ends. */
+/** Water is poured when its rim stands and before there is a lid on it, and into every cell the plan wants a source in. */
+async function pools() {
+  const cells = (y: number) => [0, 1, 2, 3, 4].flatMap((dx) => [0, 1, 2, 3, 4].map((dz) => ({ dx, dy: y, dz, rim: dx % 4 === 0 || dz % 4 === 0 })));
+  const floor: PlannedBlock[] = [...cells(0), ...cells(1).filter((c) => c.rim)].map(({ dx, dy, dz }) => ({ dx, dy, dz, name: "stone_bricks" }));
+  const inside = cells(1).filter((c) => !c.rim).map(({ dx, dy, dz }) => ({ dx, dy, dz }));
+  const level = (v: number) => ({ name: "water", properties: { level: String(v) } });
+  const pool: PlannedBlock[] = [...floor, ...inside.map((c) => ({ ...c, ...level(0) })), ...[0, 1, 2, 3, 4].flatMap((dx) => [1, 2, 3].map((dz) => ({ dx, dy: 2, dz, name: "stone_bricks" })))];
+  const fountain: PlannedBlock[] = [...floor, ...inside.map((c) => ({ ...c, ...level(Math.abs(c.dx - 2) + Math.abs(c.dz - 2)) }))];
+  await Promise.all(
+    [{ kind: "a pool with a lid on it", plan: pool, buckets: 9 }, { kind: "a fountain with one source", plan: fountain, buckets: 1 }].map(async ({ kind, plan, buckets }) => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 16, water_bucket: buckets } });
+      w.order(plan);
+      await w.finish(60_000);
+      const { phase, materials } = w.service.getRuntime();
+      assert(`${kind}: every source is one, and nothing runs out`, phase === "done" && !w.wrong(plan).length && !w.stats.spilled, `${phase}, spilled ${w.stats.spilled}, ${w.wrong(plan).join("; ")}, ${JSON.stringify([...w.bag])}, ${JSON.stringify(materials)}`);
+    })
+  );
+}
+
 async function notAllowed() {
   const wall = [0, 1, 2].flatMap((dy) => [0, 1, 2, 3, 4, 5, 6, 7].map((dx) => ({ dx, dy, dz: 0, name: "stone_bricks" }))) as PlannedBlock[];
   const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${w.service.getRuntime().error}`;
@@ -863,6 +883,9 @@ async function main() {
     const burning = [...names].filter((n) => n.includes("fire") && isReplaceableBlock(n));
     assert(`${v}: a campfire is not overwritten like fire`, burning.every((n) => n === "fire" || n === "soul_fire") && burning.length > 0, burning.join(" "));
   }
+  const fluid = (name: string, level: number) => ({ name, getProperties: () => ({ level }) }) as unknown as Parameters<typeof holds>[0];
+  assert("only a source counts as the planned water", holds(fluid("water", 0), "water") && !holds(fluid("water", 3), "water") && holds(fluid("flowing_water", 0), "water") && !holds(fluid("lava", 0), "water") && holds(fluid("stone", 0), "stone"));
+  assert("nobody pours what flows in by itself", shouldSkipBlock("water", { level: "3" }) !== null && shouldSkipBlock("minecraft:lava", { level: 8 }) !== null && shouldSkipBlock("water", { level: "0" }) === null && shouldSkipBlock("water") === null);
   assert("deep snow is dug away first", isDeepSnow({ name: "snow", getProperties: () => ({ layers: 3 }) }) && !isDeepSnow({ name: "snow", getProperties: () => ({ layers: 1 }) }) && !isDeepSnow({ name: "snow_block" }));
 
   // mineflayer looks along (-sin yaw, -cos yaw)
@@ -962,6 +985,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await pools();
   await notAllowed();
   await shown();
   await meals();
