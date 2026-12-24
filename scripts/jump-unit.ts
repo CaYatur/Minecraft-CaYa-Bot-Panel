@@ -8,7 +8,7 @@ import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
 import { JumpSolver, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { patchMovementsForTurningLadders } from "../server/src/modules/movement/parkour";
+import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 
 const require = createRequire(import.meta.url);
 const fromMineflayer = createRequire(require.resolve("mineflayer"));
@@ -239,6 +239,20 @@ function main() {
     assert("walking alone needs no jump", route(row(-4, 8), [-2.5, 0, 0.5], [6, 0, 0])?.every((l) => l === "walk") === true);
     assert("a goal nothing leads to has no route", route([...run, ...far(12)], [-2.5, 0, 0.5], [14, 0, 0]) === null);
     assert("the longest gap is the bot's own setting", route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 3) === null && route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 4) !== null);
+  }
+
+  {
+    const at = (cells: Record<string, number[][]>) => ({ getBlock: (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) => ({ shapes: cells[`${n.x + dx},${n.y + dy},${n.z + dz}`] ?? [] }) });
+    const full = [[0, 0, 0, 1, 1, 1]];
+    const pane = [[0.4375, 0, 0.4375, 0.5625, 1, 0.5625]];
+    const node = { x: 0, y: 5, z: 0 };
+    const hops = () => [{ x: 3, y: 5, z: 0, parkour: true, cost: 1 }, { x: 1, y: 5, z: 0, cost: 1 }];
+    const onto = hops();
+    pruneJumpsOnThinTops(at({ "0,4,0": full, "3,4,0": pane }), node as never, onto);
+    assert("pathfinder does not sprint-jump at a single pane", onto.length === 1 && !("parkour" in onto[0]!));
+    const plain = hops();
+    pruneJumpsOnThinTops(at({ "0,4,0": full, "3,4,0": full }), node as never, plain);
+    assert("jumps between whole blocks stay", plain.length === 2);
   }
 
   const step = (0.15 * Math.PI) / 180;

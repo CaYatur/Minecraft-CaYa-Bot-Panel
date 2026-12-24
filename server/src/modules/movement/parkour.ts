@@ -5,6 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
+import { takePlannedJump } from "./jumpRunner";
 import { Vec3 } from "vec3";
 
 /**
@@ -47,6 +48,17 @@ export function isParkourLocked(bot: Bot | null | undefined): boolean {
   return Boolean(bot && parkourLocks.has(bot));
 }
 
+/** Take the keys for one jump. False when another jump already has them. */
+export function lockParkour(bot: Bot): boolean {
+  if (parkourLocks.has(bot)) return false;
+  parkourLocks.add(bot);
+  return true;
+}
+
+export function unlockParkour(bot: Bot): void {
+  parkourLocks.delete(bot);
+}
+
 /** circular import yok — parkour kendi Movements kurar */
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
@@ -83,7 +95,7 @@ function clearControls(bot: Bot) {
 
 // caya-rubberband-fix-v1: Pathfinder ile manuel kontrol arasında tek sahipli safe devir.
 const caya_rubberband_fix_v1 = true;
-async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<void> {
+export async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<void> {
   try {
     bot.pathfinder.setGoal(null);
   } catch {
@@ -323,6 +335,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     addWaterExits(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } }, node, neighbors);
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
+    pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
     return neighbors;
@@ -352,6 +365,32 @@ export function preferFirmFooting(
     if (mv.y > node.y && mv.x !== node.x && mv.z !== node.z && m.getBlock(mv, 0, -1, 0)?.name?.endsWith("_door")) {
       neighbors.splice(i, 1);
     }
+  }
+}
+
+/**
+ * Pathfinder takes a single pane, bar or rod for a whole block and sprint-jumps at it; the bot
+ * slid off the thin top again and again. The planned jumps hit such tops, so leave them to those.
+ */
+export function pruneJumpsOnThinTops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const thin = (at: PathNode) => {
+    const shapes = m.getBlock(at, 0, -1, 0)?.shapes;
+    if (!shapes?.length) return false;
+    const top = Math.max(...shapes.map((s) => s[4]!));
+    const tops = shapes.filter((s) => s[4] === top);
+    const width = (a: number, b: number) => Math.max(...tops.map((s) => s[b]!)) - Math.min(...tops.map((s) => s[a]!));
+    return width(0, 3) < 0.4 && width(2, 5) < 0.4;
+  };
+  let from: boolean | null = null;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    if (!mv.parkour) continue;
+    from ??= thin(node);
+    if (from || thin(mv)) neighbors.splice(i, 1);
   }
 }
 
@@ -1547,6 +1586,13 @@ export async function executeGapJump(
         plan = other;
       }
     }
+    if (!plan.lands) {
+      // The straight sprint jump does not make it. A planned one may: another take-off
+      // spot, a hop for more speed, a curve round what is in the way.
+      const planned = await takePlannedJump(instance, landing, token);
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      if (planned !== null) return planned;
+    }
     // A long jump a few centimetres short is fixed by the run-up shift below; anything
     // else that does not land (a ceiling, a pillar overshot) is not attempted at all.
     if (!plan.lands && !(g >= 3 && plan.short > 0 && plan.short <= 0.45)) {
@@ -1952,7 +1998,7 @@ function ladderIntoWall(bot: Bot, lx: number, ly: number, lz: number): { x: numb
 /**
  * Düşüş: kontrol drop, MLG'ye drop, lookAt yok.
  */
-async function yieldFallToMlg(
+export async function yieldFallToMlg(
   instance: BotInstance,
   bot: Bot,
   token: TaskToken,
@@ -2377,6 +2423,8 @@ export interface ParkourGotoOpts {
    * null = target kayboldu → çık.
    */
   liveTarget?: () => { x: number; y: number; z: number } | null;
+  /** Walks and planned jumps all the way to a goal; false when there is no such way. */
+  route?: (goal: goals.Goal) => Promise<boolean>;
 }
 
 /**
@@ -2496,6 +2544,8 @@ export async function runParkourGoto(
 
       if (!refreshTarget()) return;
       if (cfg.enabled) {
+        if (await opts?.route?.(new goals.GoalNear(gx, gy, gz, Math.max(1, range)))) continue;
+        if (token.cancelled) break;
         if (opts?.liveTarget) {
           const live = {
             get position() {

@@ -1,0 +1,405 @@
+import type { Bot } from "mineflayer";
+import type { goals, Movements } from "mineflayer-pathfinder";
+import type { BotInstance } from "../../core/BotInstance";
+import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
+import { Floors, JumpRouter, leapKey, type Floor } from "./jumpRoute";
+import { engineSlowsOnSoulSand, JumpSolver, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Point } from "./jumpSolver";
+import { handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
+
+/**
+ * Takes the jumps planned by jumpSolver.ts with the real bot: walk to the exact start spot,
+ * stand still, fit the plan to where the bot really stands, then press the planned keys
+ * tick by tick.
+ */
+
+export interface RunnerHooks {
+  /** true ends the manoeuvre at the next tick */
+  cancelled(): boolean;
+}
+
+const KEYS = ["forward", "back", "left", "right", "jump", "sprint", "sneak"] as const;
+
+function press(bot: Bot, k: JumpInput | null): void {
+  if (k && Math.abs(k.yaw - bot.entity.yaw) > 1e-9) void bot.look(k.yaw, bot.entity.pitch, true);
+  for (const key of KEYS) {
+    const want = key === "left" || key === "right" ? false : Boolean(k?.[key]);
+    if (bot.getControlState(key) !== want) bot.setControlState(key, want);
+  }
+}
+
+/** Calls `each` after every physics tick until it says it is done. */
+function onTicks(bot: Bot, hooks: RunnerHooks, maxTicks: number, each: (tick: number) => boolean): Promise<"done" | "stopped" | "late"> {
+  return new Promise((resolve) => {
+    let n = 0;
+    const end = (why: "done" | "stopped" | "late") => {
+      bot.removeListener("physicsTick", onTick);
+      bot.removeListener("end", onEnd);
+      clearTimeout(timer);
+      resolve(why);
+    };
+    const onEnd = () => end("stopped");
+    const onTick = () => {
+      if (!bot.entity || hooks.cancelled()) return end("stopped");
+      if (each(n++)) return end("done");
+      if (n >= maxTicks) end("late");
+    };
+    const timer = setTimeout(() => end("late"), maxTicks * 60 + 2000);
+    bot.on("physicsTick", onTick);
+    bot.once("end", onEnd);
+  });
+}
+
+/** Soul sand and slime hold a walking player back; here the engine has to be helped. */
+function groundHelper(bot: Bot, terrain: Terrain): () => void {
+  if (engineSlowsOnSoulSand(bot.version)) return () => {};
+  let vy = bot.entity.velocity.y;
+  return () => {
+    const e = bot.entity;
+    slowOnSoftGround(terrain.getBlock, { pos: e.position, vel: e.velocity, onGround: e.onGround, sneak: bot.getControlState("sneak") }, vy);
+    vy = e.velocity.y;
+  };
+}
+
+const now = (bot: Bot) => ({ pos: bot.entity.position, vel: bot.entity.velocity, yaw: bot.entity.yaw });
+const slow = (bot: Bot) => Math.abs(bot.entity.velocity.x) < 0.003 && Math.abs(bot.entity.velocity.z) < 0.003;
+
+/** Walk to a spot on this platform and stand there, `close` enough. Returns how far off it ended. */
+export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: RunnerHooks, close = 0.004): Promise<number> {
+  press(bot, null);
+  let quiet = 0;
+  const help = groundHelper(bot, solver.terrain);
+  const why = await onTicks(bot, hooks, 200, () => {
+    help();
+    if (!bot.entity.onGround) return false;
+    const k = solver.approach(now(bot), to, close);
+    if (k) {
+      quiet = 0;
+      press(bot, k);
+      return false;
+    }
+    press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: true });
+    return slow(bot) && ++quiet >= 2;
+  });
+  if (why === "stopped") return Infinity;
+  // stand up before the run: getting up and sprinting off in one tick is no player's move
+  press(bot, null);
+  await onTicks(bot, hooks, 3, (t) => t >= 2);
+  const p = bot.entity?.position;
+  return p ? Math.hypot(p.x - to.x, p.z - to.z) : Infinity;
+}
+
+/** Crouching stops the slide down a ladder. */
+function cling(bot: Bot): void {
+  press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: true });
+}
+
+/** Is the bot hanging on a ladder or in vines? */
+const hangs = (bot: Bot, terrain: Terrain) => !bot.entity.onGround && terrain.hangs(bot.entity.position.x, bot.entity.position.y, bot.entity.position.z);
+
+/** Climb or slide to this cell of the ladder the bot is on and hang there. False when it slipped off. */
+async function hangAt(bot: Bot, terrain: Terrain, cell: Floor, hooks: RunnerHooks): Promise<boolean> {
+  const want = cell.y + 0.2;
+  let quiet = 0;
+  const why = await onTicks(bot, hooks, 120, () => {
+    const p = bot.entity.position;
+    if (!hangs(bot, terrain) && !(bot.entity.onGround && terrain.hangs(p.x, p.y, p.z))) return true;
+    const up = p.y < want - 0.1;
+    const down = p.y > want + 0.35;
+    press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: up, sneak: !up && !down });
+    quiet = up || down || !slow(bot) || Math.abs(bot.entity.velocity.y) > 0.1 ? 0 : quiet + 1;
+    return quiet >= 2;
+  });
+  return why === "done" && quiet >= 2;
+}
+
+export interface PlayResult {
+  landed: boolean;
+  /** largest distance between the plan and the game, in blocks */
+  drift: number;
+  tick: number;
+}
+
+/** Press the planned keys. Stops as soon as the game goes another way than the plan. `hold`: stay crouched at the end. */
+export async function playPlan(bot: Bot, plan: JumpPlan, solver: JumpSolver, hooks: RunnerHooks, hold = false): Promise<PlayResult> {
+  let drift = 0;
+  let at = 0;
+  let off = false;
+  const help = groundHelper(bot, solver.terrain);
+  press(bot, plan.inputs[0]!);
+  const why = await onTicks(bot, hooks, plan.inputs.length + 2, (t) => {
+    at = t;
+    help();
+    const want = plan.path[t]!;
+    const p = bot.entity.position;
+    drift = Math.max(drift, Math.hypot(p.x - want.x, p.y - want.y, p.z - want.z));
+    if (drift > 0.08) {
+      off = true;
+      return true;
+    }
+    const next = plan.inputs[t + 1];
+    if (!next) return true;
+    press(bot, next);
+    return false;
+  });
+  const landed = why === "done" && !off;
+  if (landed && hold) cling(bot);
+  else press(bot, null);
+  return { landed, drift, tick: at };
+}
+
+/** Run a search to its end, letting other work in between slices. */
+export async function think<T>(work: Generator<void, T | null, void>, cancelled: () => boolean): Promise<T | null> {
+  let since = performance.now();
+  for (;;) {
+    const r = work.next();
+    if (r.done) return r.value;
+    if (cancelled()) return null;
+    if (performance.now() - since < 8) continue;
+    await new Promise((next) => setImmediate(next));
+    since = performance.now();
+  }
+}
+
+/** Walking between jumps is pathfinder's work; the caller knows how to set it up. */
+export interface TravelHooks {
+  /** walking moves without jumps, digging or placing, set on pathfinder */
+  walkingMoves(): Movements;
+  walkTo(cell: Point): Promise<void>;
+  report?(label: string): void;
+  /** false: the target moved on, stop after the current leg */
+  stillWanted?(): boolean;
+}
+
+/**
+ * Take one jump between two floors. "none": there is no such jump, the bot has not moved.
+ * "stuck": the start spot could not be reached. "missed": it jumped and came down elsewhere.
+ */
+async function leap(
+  instance: BotInstance,
+  from: Floor,
+  to: Floor,
+  terrain: Terrain,
+  token: TaskToken,
+  walkTo: ((cell: Point) => Promise<void>) | null
+): Promise<"landed" | "missed" | "stuck" | "none"> {
+  const bot = instance.bot!;
+  const log = instance.getLogger();
+  const epoch = instance.controlEpoch;
+  let teleported = false;
+  const onTeleport = () => {
+    teleported = true;
+  };
+  const cancelled = () => isTokenAborted(token) || teleported || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;
+  const owns = lockParkour(bot); // the caller may hold the keys already
+  bot.on("caya_teleported" as never, onTeleport as never);
+  let moved = false;
+  const hanging = from.rungs !== undefined;
+  const grab = to.rungs !== undefined;
+  try {
+    await handoffToManualControl(bot, 40);
+    const a = { x: from.cx, y: from.h, z: from.cz };
+    const b = { x: to.cx, y: to.h, z: to.cz };
+    for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
+      const t0 = performance.now();
+      if (hanging) {
+        if (!(await hangAt(bot, terrain, from, { cancelled }))) return cancelled() ? "missed" : "stuck";
+      } else await onTicks(bot, { cancelled }, 20, () => bot.entity.onGround && slow(bot));
+      if (cancelled()) return "missed";
+      // straight from here when that works well enough, else from the best spot of the platform
+      let solver = new JumpSolver(bot, a, terrain);
+      let plan = await think(solver.solve(a, b, { from: { ...bot.entity.position }, yaw: bot.entity.yaw, hanging, grab }), cancelled);
+      if (!plan || (plan.margin < 0.08 && !hanging)) {
+        for (const effort of hanging ? [4] : [1, 4]) {
+          const other = new JumpSolver(bot, a, terrain);
+          const start = hanging ? { from: { ...bot.entity.position }, hanging } : { near: { ...bot.entity.position } };
+          const better = await think(other.solve(a, b, { ...start, yaw: bot.entity.yaw, effort, grab }), cancelled);
+          if (better && (!plan || better.margin > plan.margin + 0.02)) {
+            plan = better;
+            solver = other;
+          }
+          if (plan) break;
+        }
+      }
+      if (cancelled()) return "missed";
+      if (!plan) {
+        log.debug("Planned jump", `no way from ${a.x},${a.y},${a.z} to ${b.x},${b.y},${b.z}`);
+        return moved ? "stuck" : "none";
+      }
+      moved = true;
+      const t1 = performance.now();
+      const p = bot.entity.position;
+      const away = Math.hypot(plan.start.x - p.x, plan.start.z - p.z);
+      if (away > 1.4) {
+        // a run-up far back on the platform: walk there first
+        const cell = nearestStand(terrain, plan.start);
+        if (cell && walkTo) {
+          try {
+            await walkTo(cell);
+          } catch {
+            /* the careful walk below may still get there */
+          }
+          await handoffToManualControl(bot, 40);
+        }
+        if (cancelled()) return "missed";
+      }
+      // an easy jump is fitted to wherever the bot ends up standing, a tight one needs the exact spot
+      const close = plan.margin > 0.15 ? 0.06 : plan.margin > 0.08 ? 0.02 : 0.004;
+      const off = !hanging && Math.hypot(plan.start.x - bot.entity.position.x, plan.start.z - bot.entity.position.z) > 0.002 ? await standAt(bot, solver, plan.start, { cancelled }, close) : 0;
+      if (cancelled()) return "missed";
+      const t2 = performance.now();
+      const fitted = off < 0.1 && Math.abs(bot.entity.position.y - plan.start.y) < 0.05 ? solver.refit(plan, { ...bot.entity.position }, bot.entity.yaw) : null;
+      if (!fitted) {
+        log.debug("Planned jump", `stood ${off.toFixed(3)} off the start, planning again`);
+        continue;
+      }
+      const ran = await playPlan(bot, fitted, solver, { cancelled }, grab);
+      const times = `plan ${Math.round(t1 - t0)} ms, start ${Math.round(t2 - t1)} ms, margin ${fitted.margin.toFixed(3)}`;
+      if (ran.landed) {
+        log.info("Planned jump", `${a.x},${a.y},${a.z} -> ${b.x},${b.y},${b.z} landed (${times})`);
+        return "landed";
+      }
+      if (cancelled()) return "missed";
+      const q = bot.entity.position;
+      log.info("Planned jump", `${a.x},${a.y},${a.z} -> ${b.x},${b.y},${b.z} went ${ran.drift.toFixed(2)} off the plan in tick ${ran.tick}/${fitted.inputs.length} at ${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)}`);
+      if (!bot.entity.onGround && !hangs(bot, terrain)) {
+        if (owns) unlockParkour(bot); // a fall is the fall guard's
+        await yieldFallToMlg(instance, bot, token);
+      }
+      return "missed";
+    }
+    return "stuck";
+  } finally {
+    bot.removeListener("caya_teleported" as never, onTeleport as never);
+    if (owns) unlockParkour(bot);
+  }
+}
+
+/** No pathfinder goal may press keys while the bot hangs on. */
+function clearPath(bot: Bot): void {
+  try {
+    bot.pathfinder.setGoal(null);
+  } catch {
+    /* it had none */
+  }
+}
+
+/** Pathfinder's cell for the ground under a spot. */
+function nearestStand(terrain: Terrain, p: Point): Point | null {
+  let best: Point | null = null;
+  let least = Infinity;
+  for (const s of terrain.platform(p, 1)) {
+    if (Math.abs(s.h - p.y) > 0.6) continue;
+    const d = Math.hypot(s.cx + 0.5 - p.x, s.cz + 0.5 - p.z);
+    if (d < least) {
+      least = d;
+      best = { x: s.cx, y: Math.ceil(s.h - 0.1), z: s.cz };
+    }
+  }
+  return best;
+}
+
+/** After the last jump the bot may stand on the very edge: step back onto the block pathfinder plans from. */
+async function stepOntoFloor(bot: Bot, terrain: Terrain, f: Floor, cancelled: () => boolean): Promise<void> {
+  const p = bot.entity?.position;
+  if (!p) return;
+  const inset = (a: number, b: number) => Math.min(0.2, (b - a) / 2);
+  const x = Math.min(f.x1 - inset(f.x0, f.x1), Math.max(f.x0 + inset(f.x0, f.x1), p.x));
+  const z = Math.min(f.z1 - inset(f.z0, f.z1), Math.max(f.z0 + inset(f.z0, f.z1), p.z));
+  if (Math.hypot(x - p.x, z - p.z) < 0.02) return;
+  if (terrain.tops(Math.floor(p.x), Math.floor(p.y + 1e-6), Math.floor(p.z)).some((s) => Math.abs(s.h - p.y) < 0.01)) return; // over another block of it
+  await standAt(bot, new JumpSolver(bot, p, terrain), { x, y: p.y, z }, { cancelled });
+}
+
+/**
+ * One planned jump to a landing the straight sprint jump does not reach. Null when there
+ * is none from this platform (nothing was done then), else whether the bot landed.
+ */
+export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | null> {
+  const bot = instance.bot;
+  if (!bot?.entity?.onGround || instance.status !== "online") return null;
+  if (instance.config.movement.allowSprint === false || !parkourFromMovement(instance.config.movement).sprintJumps) return null;
+  const floors = new Floors(bot);
+  const from = floors.floorUnder(bot.entity.position);
+  const to = floors.floorAt(Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z));
+  if (!from || !to) return null;
+  const r = await leap(instance, from, to, floors.terrain, token, null);
+  if (r === "none") return null;
+  if (r === "landed") await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
+  return r === "landed";
+}
+
+/**
+ * Get to a goal by walking and planned jumps. False when there is no such way; the caller
+ * then goes on with what it did before.
+ */
+export async function travelByJumps(instance: BotInstance, goal: goals.Goal, token: TaskToken, hooks: TravelHooks, budgetMs = 2000): Promise<boolean> {
+  const bot = instance.bot;
+  if (!bot?.entity || instance.status !== "online") return false;
+  const cfg = parkourFromMovement(instance.config.movement);
+  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false) return false;
+  const log = instance.getLogger();
+  const epoch = instance.controlEpoch;
+  const cancelled = () => isTokenAborted(token) || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;
+  /** On a ladder: hold on while thinking, let go before pathfinder climbs. */
+  const letGo = () => {
+    if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false);
+  };
+  let moved = false;
+  // a jump that cannot be started, or that went wrong twice, is not planned into the next route
+  const misses = new Map<string, number>();
+  const avoid = new Set<string>();
+  try {
+    for (let round = 0; round < 5; round++) {
+      const ground = new Floors(bot).terrain;
+      await onTicks(bot, { cancelled }, 30, () => bot.entity.onGround || hangs(bot, ground));
+      if (cancelled()) return false;
+      if (hangs(bot, ground)) {
+        clearPath(bot);
+        cling(bot);
+      }
+      const router = new JumpRouter(bot, { walk: hooks.walkingMoves(), goal, budgetMs, maxGap: cfg.maxGap, maxDrop: 8, avoid, cancelled });
+      const t0 = performance.now();
+      const route = await think(router.search(), cancelled);
+      log.debug("Jump route", `${route ? route.cells : "none"} (${Math.round(performance.now() - t0)} ms)`);
+      if (!route || cancelled()) return false;
+      const leaps = route.legs.filter((l) => l.kind === "leap").length;
+      if (!leaps && !moved) return false; // walking alone does it: not our work
+      let done = 0;
+      let good = true;
+      for (let i = 0; i < route.legs.length && good; i++) {
+        const leg = route.legs[i]!;
+        if (cancelled()) return false;
+        if (moved && hooks.stillWanted?.() === false) return true;
+        if (leg.kind === "walk") {
+          const next = route.legs[i + 1];
+          const p = bot.entity.position;
+          // the run-up is chosen on the whole platform: no need to walk to its edge first
+          if (next?.kind === "leap" && !next.from.rungs && Math.hypot(leg.to.x + 0.5 - p.x, leg.to.z + 0.5 - p.z) < 4 && Math.abs(leg.to.y - p.y) < 0.6) continue;
+          letGo();
+          try {
+            await hooks.walkTo(leg.to);
+          } catch {
+            good = false;
+          }
+          continue;
+        }
+        hooks.report?.(`parkour jump ${++done}/${leaps}`);
+        moved = true;
+        const result = await leap(instance, leg.from, leg.to, router.terrain, token, hooks.walkTo);
+        good = result === "landed";
+        if (!good) {
+          const key = leapKey(leg.from, leg.to);
+          const n = (misses.get(key) ?? 0) + (result === "missed" ? 1 : 2);
+          misses.set(key, n);
+          if (n >= 2) avoid.add(key);
+        }
+        if (good && !leg.to.rungs && route.legs[i + 1]?.kind !== "leap") await stepOntoFloor(bot, router.terrain, leg.to, cancelled);
+      }
+      if (cancelled()) return false;
+      if (good) return true;
+    }
+    return false;
+  } finally {
+    letGo();
+  }
+}
