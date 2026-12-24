@@ -7,16 +7,19 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
-import { JumpSolver, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
+import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type JumpPlan, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
-import { patchTinySpeeds } from "../server/src/core/protocolCompat";
+import { installGamePhysics } from "../server/src/core/gamePhysics";
+import { compatInfoFor } from "../server/src/core/protocolCompat";
 
 const require = createRequire(import.meta.url);
 const fromMineflayer = createRequire(require.resolve("mineflayer"));
-/** 1.21.5 changed how tiny speeds are dropped: the planner has to follow the physics of either side. */
-let VERSION = "1.21.4";
-let registry = require("prismarine-registry")(VERSION);
-let Block = require("prismarine-block")(registry);
+/** The game's own rules changed with 1.21.5, below 1.16 the physics library's are used: the planner has to follow each. */
+let VERSION = "";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let registry: any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let Block: any;
 const { Physics, PlayerState } = fromMineflayer("prismarine-physics");
 
 let failures = 0;
@@ -58,7 +61,8 @@ function botIn(cells: Cell[], at: [number, number, number]) {
   const world = new Blocks(cells);
   const physics = Physics(registry, { getBlock: (p: Vec3) => world.at(p) });
   physics.playerHalfWidth = Math.fround(0.6) / 2;
-  if (VERSION !== "1.21.4") patchTinySpeeds(physics);
+  const { rules } = compatInfoFor(VERSION);
+  if (rules) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules);
   const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
   Object.assign(bot, {
     version: VERSION,
@@ -112,7 +116,7 @@ function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false) 
     s.yaw = k.yaw;
     const vy = s.vel.y;
     (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
-    slowOnSoftGround((q) => (bot as never as { blockAt(p: unknown): { name: string } }).blockAt(q), { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: k.sneak }, vy);
+    if (!rulesOfEngine(bot as never).slowsOnSoftGround) slowOnSoftGround((q) => (bot as never as { blockAt(p: unknown): { name: string } }).blockAt(q), { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: k.sneak }, vy);
     if (s.isCollidedHorizontally && t >= plan.jumpTick && t < plan.landTick) bumps++;
     const want = plan.path[t]!;
     off = Math.max(off, Math.hypot(want.x - s.pos.x, want.y - s.pos.y, want.z - s.pos.z));
@@ -160,8 +164,13 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   }
 }
 
-function plans() {
+function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
+  VERSION = version;
+  registry = require("prismarine-registry")(VERSION);
+  Block = require("prismarine-block")(registry);
   console.log(`— jumps on ${VERSION} —`);
+  const rules = rulesOfEngine(botIn([], [0.5, 0, 0.5]) as never);
+  assert("the planner knows the rules of the physics", rules.slowsOnSoftGround === soft && rules.jointStop === joint && rules.gripsAtEdge === edge, JSON.stringify(rules));
   // the planner's own quick step against the engine, over random spots between random blocks
   {
     let seed = 7;
@@ -207,6 +216,48 @@ function plans() {
       }
     }
     assert("the quick air step is the engine's step", checked > 800 && worst < 1e-6, `checked ${checked}, bumped ${bumped}, worst ${worst}`);
+  }
+
+  // the same for a step on the ground and for the tick that leaves it, also with the middle of the body past an edge
+  for (const [floor, top] of [["stone", 0], ["packed_ice", 0], ["blue_ice", 0], ["soul_sand", -0.125]] as const) {
+    if (!edge && floor !== "stone") continue; // the library's own rules are left to the check of the whole plan
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const bot = botIn([...row(-1, 1, -1, -1, floor), ...row(-1, 1, -1, 0, floor), ...row(-1, 1, -1, 1, floor)], [0.5, 0, 0.5]);
+    const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }) as never as {
+      terrain: { carries(x: number, y: number, z: number, inset?: number): boolean };
+      node(): number;
+      nodes: Float64Array;
+      count: number;
+      pushOff(i: number, dir: number, jump: boolean): number;
+    };
+    let worst = 0;
+    let checked = 0;
+    for (let k = 0; k < 400; k++) {
+      const [x, y, z] = [rnd() * 3.6 - 1.3, 64 + top, rnd() * 3.6 - 1.3];
+      if (!solver.terrain.carries(x, y, z, 1e-6)) continue;
+      const v = [rnd() * 0.5 - 0.25, -0.08 * Math.fround(0.98), rnd() * 0.5 - 0.25];
+      const dir = rnd() * 6.28;
+      const jump = rnd() < 0.5;
+      solver.count = 0;
+      const i = solver.node();
+      solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!], i);
+      const o = solver.pushOff(i, dir, jump);
+      const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: true, sneak: false });
+      s.pos = new Vec3(x, y, z);
+      s.vel = new Vec3(v[0], v[1], v[2]);
+      s.onGround = true;
+      s.yaw = Math.atan2(-Math.sin(dir), -Math.cos(dir));
+      (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+      if (o < 0) {
+        if (s.onGround !== jump) worst = 9; // it only turns down a step that leaves the ground
+        continue;
+      }
+      checked++;
+      const n = solver.nodes;
+      worst = Math.max(worst, Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+    }
+    assert(`the quick step on ${floor} is the engine's step`, checked > 150 && worst < 1e-6, `checked ${checked}, worst ${worst}`);
   }
 
   const run = row(-4, 0);
@@ -255,11 +306,9 @@ function plans() {
 }
 
 function main() {
-  plans();
-  VERSION = "1.21.11";
-  registry = require("prismarine-registry")(VERSION);
-  Block = require("prismarine-block")(registry);
-  plans();
+  plans("1.15.2", false, false, false);
+  plans("1.21.4", true, false, true);
+  plans("1.21.11", true, true, true);
 
   // whole ways
   const run = row(-4, 0);

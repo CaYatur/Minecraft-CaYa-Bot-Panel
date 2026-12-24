@@ -3,7 +3,7 @@ import type { goals, Movements } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { Floors, JumpRouter, leapKey, type Floor } from "./jumpRoute";
-import { engineSlowsOnSoulSand, JumpSolver, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Point } from "./jumpSolver";
+import { JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Point } from "./jumpSolver";
 import { handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
 /**
@@ -49,9 +49,9 @@ function onTicks(bot: Bot, hooks: RunnerHooks, maxTicks: number, each: (tick: nu
   });
 }
 
-/** Soul sand and slime hold a walking player back; here the engine has to be helped. */
+/** Soul sand and slime hold a walking player back; where the engine leaves that out it has to be helped. */
 function groundHelper(bot: Bot, terrain: Terrain): () => void {
-  if (engineSlowsOnSoulSand(bot.version)) return () => {};
+  if (rulesOfEngine(bot).slowsOnSoftGround) return () => {};
   let vy = bot.entity.velocity.y;
   return () => {
     const e = bot.entity;

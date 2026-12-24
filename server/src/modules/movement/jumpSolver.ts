@@ -72,6 +72,8 @@ const enum Kind {
   /** what the engine lets a body hang in */
   Rung = 1024
 }
+/** Ground that holds the feet back. */
+const SOFT = Kind.Soul | Kind.Honey;
 /** Cells the fast step does not know about: hand that tick to the real engine. */
 const SPECIAL = Kind.Climb | Kind.Water | Kind.Lava | Kind.Web | Kind.Honey | Kind.Unknown;
 
@@ -224,6 +226,22 @@ export class Terrain {
     return (this.cell(Math.floor(x), Math.floor(y), Math.floor(z)).kind & Kind.Rung) !== 0;
   }
 
+  /** The cell whose surface counts for feet here; with `carried` that of the block the body stands on, if its middle is past the edge. */
+  under(x: number, y: number, z: number, down: number, carried: boolean): Cell {
+    const mid = this.cell(Math.floor(x), Math.floor(y - down), Math.floor(z));
+    if (!carried || mid.boxes) return mid;
+    let best = mid;
+    let near = Infinity;
+    for (let cz = Math.floor(z - HALF + 1e-7); cz <= Math.floor(z + HALF - 1e-7); cz++)
+      for (let cx = Math.floor(x - HALF + 1e-7); cx <= Math.floor(x + HALF - 1e-7); cx++) {
+        const d = (cx + 0.5 - x) ** 2 + (cz + 0.5 - z) ** 2;
+        if (d >= near || !this.cell(cx, Math.floor(y - 1e-5), cz).boxes) continue;
+        near = d;
+        best = this.cell(cx, Math.floor(y - down), cz);
+      }
+    return best;
+  }
+
   /** Is the ground under feet at this height ice? */
   icy(x: number, y: number, z: number): boolean {
     return (this.cell(Math.floor(x), Math.floor(y - 0.001), Math.floor(z)).kind & Kind.Ice) !== 0;
@@ -339,10 +357,55 @@ export function slowOnSoftGround(
   }
 }
 
-/** The versions whose engine already slows the bot on soul sand by touch. */
-export function engineSlowsOnSoulSand(version: string): boolean {
-  const m = /^1\.(\d+)/.exec(version);
-  return m !== null && Number(m[1]) <= 14;
+interface Engine {
+  simulatePlayer(s: unknown, w: unknown): unknown;
+}
+export interface EngineRules {
+  /** soul sand and slime hold a walking player back without slowOnSoftGround's help */
+  slowsOnSoftGround: boolean;
+  /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+) */
+  jointStop: boolean;
+  /** at an edge the block that carries the body counts, not what is under its middle */
+  gripsAtEdge: boolean;
+}
+const engineRules = new WeakMap<Engine["simulatePlayer"], EngineRules>();
+
+/**
+ * Rules of the step the bot moves with that differ between the physics library and the
+ * game's own (gamePhysics.ts). Tried out instead of guessed from the version.
+ */
+export function rulesOfEngine(bot: Bot): EngineRules {
+  const physics = (bot as unknown as { physics: Engine }).physics;
+  const known = engineRules.get(physics.simulatePlayer);
+  if (known) return known;
+  const s = newState(bot);
+  /** one tick without a key, over a single block below y = 0 or over nothing */
+  const slide = (floor: string | null, top: number, x: number, vx: number, vy: number, vz: number) => {
+    const block = (name: string, type: number, shapes: number[][]) => ({ name, type, metadata: 0, shapes, boundingBox: shapes.length ? "block" : "empty", isWaterlogged: false, getProperties: () => ({}) });
+    const ground = block(floor ?? "air", floor ? (bot.registry.blocksByName[floor]?.id ?? 0) : 0, [[0, 0, 0, 1, top, 1]]);
+    const air = block("air", 0, []);
+    s.pos.set(x, top - 1, 0.5);
+    s.vel.set(vx, vy, vz);
+    s.onGround = floor !== null;
+    s.isInWeb = false;
+    s.jumpTicks = 0;
+    s.jumpQueued = false;
+    for (const k of Object.keys(s.control) as Array<keyof EngineState["control"]>) s.control[k] = false;
+    physics.simulatePlayer(s, {
+      getBlock: (p: Point) => {
+        const at = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+        return { ...(floor && at.x === 0 && at.y === -1 && at.z === 0 ? ground : air), position: at };
+      }
+    });
+    return s;
+  };
+  const rules: EngineRules = {
+    slowsOnSoftGround: slide("soul_sand", 0.875, 0.5, 0, -0.0784, 0.1).vel.z < 0.03,
+    jointStop: slide(null, 1, 0.5, 0.0025, 0.1, 0.0025).pos.x > 0.501,
+    gripsAtEdge: slide("packed_ice", 1, 1.1, 0, -0.0784, 0.1).vel.z > 0.07
+  };
+  engineRules.set(physics.simulatePlayer, rules);
+  return rules;
 }
 
 const S_SUM = new Float64Array(64); // distance a push of 1 has covered after n ticks
@@ -596,9 +659,9 @@ export interface SolveOptions {
 export class JumpSolver {
   readonly terrain: Terrain;
   private readonly st: EngineState;
-  private readonly physics: { simulatePlayer(s: unknown, w: unknown): unknown };
+  private readonly physics: Engine;
   private readonly softGround: boolean;
-  /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+, see protocolCompat.ts) */
+  private readonly gripsAtEdge: boolean;
   private readonly jointStop: boolean;
   private readonly strideCache = new Map<string, Stride[]>();
   private readonly gravity: number;
@@ -613,9 +676,11 @@ export class JumpSolver {
   ) {
     this.terrain = terrain ?? new Terrain((p) => bot.blockAt(p as never, false), centre);
     this.st = newState(bot);
-    this.physics = (bot as unknown as { physics: { simulatePlayer(s: unknown, w: unknown): unknown } }).physics;
-    this.softGround = !engineSlowsOnSoulSand(bot.version ?? "1.21");
-    this.jointStop = (this.physics as { negligeableVelocity?: number }).negligeableVelocity === 0;
+    this.physics = (bot as unknown as { physics: Engine }).physics;
+    const rules = rulesOfEngine(bot);
+    this.softGround = !rules.slowsOnSoftGround;
+    this.jointStop = rules.jointStop;
+    this.gripsAtEdge = rules.gripsAtEdge;
     this.gravity = GRAVITY;
     this.jumpSpeed = JUMP_SPEED + 0.1 * (this.st.jumpBoost || 0);
   }
@@ -861,10 +926,12 @@ export class JumpSolver {
     const hits = this.hits;
     hits.length = 0;
     let special = 0;
+    let near = 0;
     for (let cy = Math.floor(qy0) - 1; cy <= Math.floor(qy1); cy++)
       for (let cz = Math.floor(qz0 - WALL_GAP); cz <= Math.floor(qz1 + WALL_GAP); cz++)
         for (let cx = Math.floor(qx0 - WALL_GAP); cx <= Math.floor(qx1 + WALL_GAP); cx++) {
           const c = this.terrain.cell(cx, cy, cz);
+          near |= c.kind;
           if (c.kind && cy >= Math.floor(qy0)) special |= c.kind;
           const b = c.boxes;
           if (!b) continue;
@@ -916,6 +983,7 @@ export class JumpSolver {
         }
       }
     }
+    if (near & SOFT) keep *= this.softAt(x + dx, y + dy, z + dz, dy !== vy && vy < 0);
     N[o] = x + dx;
     N[o + 1] = y + dy;
     N[o + 2] = z + dz;
@@ -1235,7 +1303,7 @@ export class JumpSolver {
       if (!s.onGround || !press(true)) return null;
       for (let t = 0; !s.onGround; t++) if (t > 30 || !press(false)) return null;
     }
-    if (!s.onGround || this.onIceEdge()) return null;
+    if (!s.onGround || (!this.gripsAtEdge && this.onIceEdge())) return null;
     return this.bestOf(this.flight(aim, strict, effort), run, yaw0, inputs, yaw, aim, strict);
   }
 
@@ -1256,7 +1324,7 @@ export class JumpSolver {
     return this.terrain.getBlock({ x: s.pos.x, y: s.pos.y - 0.2, z: s.pos.z })?.name === "slime_block" && Math.abs(s.vel.y) < 0.1;
   }
 
-  /** On ice the last tick beyond the block grips like stone here but not in the game. */
+  /** On ice the last tick beyond the block grips like stone in the physics library but not in the game. */
   private onIceEdge(): boolean {
     const p = this.st.pos;
     if (this.terrain.cell(Math.floor(p.x), Math.floor(p.y - 0.5), Math.floor(p.z)).kind & Kind.Ice) return false;
@@ -1274,18 +1342,17 @@ export class JumpSolver {
     return base * ((plain * plain * plain) / (inertia * inertia * inertia));
   }
 
-  /** How soul sand under or behind the feet holds the next tick back. */
-  private softAt(x: number, y: number, z: number): number {
-    if (!this.softGround) return 1;
-    const at = (py: number) => this.terrain.cell(Math.floor(x), Math.floor(py), Math.floor(z)).kind & Kind.Soul;
-    return at(y) || at(y - 0.500001) ? 0.4 : 1;
+  /** How much speed soul sand or honey in or under the feet leaves for the next tick. */
+  private softAt(x: number, y: number, z: number, onGround: boolean): number {
+    const own = this.terrain.cell(Math.floor(x), Math.floor(y), Math.floor(z)).kind;
+    return (own | this.terrain.under(x, y, z, 0.500001, onGround && this.gripsAtEdge).kind) & SOFT ? 0.4 : 1;
   }
 
   /** One tick on the ground from node i, with or without leaving it. -1 when that is no good. */
   private pushOff(i: number, dir: number, jump: boolean): number {
     const o = this.node();
     const N = this.nodes;
-    const under = this.terrain.cell(Math.floor(N[i]!), Math.floor(N[i + 1]! - 1), Math.floor(N[i + 2]!)).block;
+    const under = this.terrain.under(N[i]!, N[i + 1]!, N[i + 2]!, this.gripsAtEdge ? 0.500001 : 1, this.gripsAtEdge).block;
     const inertia = slipOf(under) * 0.91;
     const ux = Math.sin(dir);
     const uz = Math.cos(dir);
@@ -1295,9 +1362,6 @@ export class JumpSolver {
       this.count--;
       return -1;
     }
-    const soft = this.softAt(N[o]!, N[o + 1]!, N[o + 2]!);
-    N[o + 3]! *= soft;
-    N[o + 5]! *= soft;
     N[o + 6] = Math.atan2(-ux, -uz);
     N[o + 7] = jump ? FLAG_JUMP : FLAG_STEP;
     N[o + 8] = i;
@@ -1338,8 +1402,8 @@ export class JumpSolver {
     if (airborne) level.push(root);
     else leave(root, [0, 8, -8, 16, -16, 26, -26, 38, -38, 55, -55, 75, -75]);
     // One more step first: the feet still count as on the ground for one tick past the edge.
-    // On ice that step would grip like stone here, on slime they are off the ground every other tick.
-    const under = this.terrain.cell(Math.floor(s.pos.x), Math.floor(s.pos.y - 0.2), Math.floor(s.pos.z)).kind;
+    // On slime they are off the ground every other tick.
+    const under = this.terrain.under(s.pos.x, s.pos.y, s.pos.z, 0.2, this.gripsAtEdge).kind;
     if (!airborne && !(under & Kind.Slime)) {
       const b = heading(root);
       const steps: number[] = [];
@@ -1347,7 +1411,7 @@ export class JumpSolver {
         const g = this.pushOff(root, b + (off * Math.PI) / 180, false);
         if (g < 0) continue;
         N = this.nodes;
-        if (under & Kind.Ice && !(this.terrain.cell(Math.floor(N[g]!), Math.floor(N[g + 1]! - 0.5), Math.floor(N[g + 2]!)).kind & Kind.Ice)) continue;
+        if (!this.gripsAtEdge && under & Kind.Ice && !(this.terrain.cell(Math.floor(N[g]!), Math.floor(N[g + 1]! - 0.5), Math.floor(N[g + 2]!)).kind & Kind.Ice)) continue;
         steps.push(g);
       }
       for (const g of steps) leave(g, [0, 12, -12, 28, -28, 50, -50, 75, -75]);
