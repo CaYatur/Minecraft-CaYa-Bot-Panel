@@ -6,6 +6,7 @@ import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
+import { bandsOf, boxFrom } from "../server/src/modules/gather/area";
 import { nextPair } from "../server/src/modules/village/breed";
 import { isBaby } from "../server/src/modules/village/common";
 import { chooseOffer } from "../server/src/modules/village/enchant";
@@ -260,6 +261,29 @@ async function main() {
     assert("tool: the bare hand when nothing is faster", pickTool(block("dirt"), [sword], free) === undefined);
     assert("tool: what is in the hand stays when it is as good", pickTool(block("dirt"), [sword], { ...free, held: sword }) === sword);
     assert("tool: none that brings the block in", pickTool(block("iron_ore"), [item("diamond_pickaxe"), iron], { ...free, banned: ["diamond_pickaxe"], mustHarvest: true }) === null);
+  }
+
+  // ---- digging out an area
+  {
+    const show = (b: ReturnType<typeof boxFrom>) => [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].join();
+    const refused = (input: Record<string, unknown>, bot?: Parameters<typeof boxFrom>[1]) => {
+      try {
+        boxFrom(input, bot);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const corners = { x1: 5, y1: 60, z1: -3, x2: "1", y2: 64, z2: 2 };
+    assert("area: corners in any order", show(boxFrom(corners)) === "1,60,-3,5,64,2");
+    assert("area: a missing corner is refused", refused({ ...corners, y2: "" }) && refused({}));
+    assert("area: one too large is refused", refused({ ...corners, x2: 200 }) && refused({ x1: 0, y1: 0, z1: 0, x2: 99, y2: 9, z2: 99 }));
+    const bot = { position: { x: 0.5, y: 64, z: 0.5 }, yaw: 0 };
+    assert("area: a tunnel ahead starts in front of the bot", show(boxFrom({ length: 5 }, bot)) === "0,64,-5,0,65,-1");
+    assert("area: it follows the look", show(boxFrom({ length: 2 }, { ...bot, yaw: Math.PI / 2 })) === "-2,64,0,-1,65,0" && show(boxFrom({ length: 2 }, { ...bot, yaw: -Math.PI / 2 })) === "1,64,0,2,65,0");
+    assert("area: three wide and high, to the east", show(boxFrom({ length: 4, width: 3, height: 3, direction: "east" }, bot)) === "1,64,-1,4,66,1");
+    assert("area: a tunnel needs the bot", refused({ length: 5 }));
+    assert("area: bands from the top, all layers once", bandsOf(boxFrom({ ...corners, y1: 57 })).join("|") === "62,64|59,61|57,58");
   }
 
   console.log(failures ? `features unit: ${failures} failed` : "features unit passed");

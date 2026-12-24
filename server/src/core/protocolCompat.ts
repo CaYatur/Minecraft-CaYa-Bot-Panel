@@ -256,6 +256,8 @@ export interface ProtocolCompatHandle {
   stats: { setbacks: number; lastSetbackAt: number; careful: boolean };
 }
 
+/** Five ticks lie between two blocks a player digs, one more for the network. */
+const BETWEEN_DIGS_MS = 300;
 /** What a player does by hand: goes out at the start of a tick, before the step. */
 const ACTIONS = new Set(["held_item_slot", "block_dig", "block_place", "use_item", "use_entity", "attack", "arm_animation", "entity_action", "set_creative_slot", "window_click", "close_window"]);
 /** Of those, the ones that depend on where the player looks. */
@@ -378,6 +380,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
   /** blocks dug a moment ago, with what they were */
   const dug = new Map<string, { was: number; at: number }>();
   const refused: number[] = [];
+  let dugAt = 0;
   const stateAt = (c: Cell3): number | undefined => {
     try {
       return (bot.blockAt(new Vec3(c.x, c.y, c.z), false) as { stateId?: number } | null)?.stateId;
@@ -470,6 +473,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       if (params.status === 0) digStart = { key, at: Date.now(), was: stateAt(cell) };
       // a block that breaks at once takes one packet
       else if (handle.stats.careful && params.status === 2 && digStart.key === key && Date.now() - digStart.at < 40) return;
+      if (params.status === 2) dugAt = Date.now();
       if (params.status === 2 && digStart.key === key && digStart.was) dug.set(key, { was: digStart.was, at: Date.now() });
       // only a side the player can see is hit; servers that check it put the block back otherwise
       params = { ...params, face: visibleFace(bot, cell, params.face as number) };
@@ -721,6 +725,15 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       client.on("entity_status", (packet: Params) => {
         if (packet.entityStatus === 9 && packet.entityId === bot.entity?.id) usingUntil = 0;
       });
+    }
+    if (typeof bot.dig === "function") {
+      // the game lets five ticks pass between two blocks; a server that checks refuses a block begun sooner
+      const dig = bot.dig.bind(bot) as (...a: unknown[]) => Promise<void>;
+      bot.dig = (async (...a: unknown[]) => {
+        const left = dugAt + BETWEEN_DIGS_MS - Date.now();
+        if (handle.stats.careful && left > 0 && bot.game?.gameMode !== "creative") await new Promise((r) => setTimeout(r, left));
+        return dig(...a);
+      }) as typeof bot.dig;
     }
     if (typeof bot.clearControlStates === "function") {
       const clear = bot.clearControlStates.bind(bot);

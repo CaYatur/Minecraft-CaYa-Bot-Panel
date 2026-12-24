@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { useAppStore } from "../stores/useAppStore";
+import { AreaPanel } from "./AreaPanel";
 import { ItemPicker } from "./ItemPicker";
 import { RememberedChests } from "./RememberedChests";
 import { VillagePanel } from "./VillagePanel";
@@ -229,6 +230,8 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
           <p className="mono mt-2 text-xs text-zinc-400">{t("gatherCraft.cmdCraft")}</p>
         </div>
       </div>
+
+      <AreaPanel botId={botId} />
 
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
         <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
