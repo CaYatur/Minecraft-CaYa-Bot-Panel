@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { BotInstance } from "../../core/BotInstance";
 import { countItemName } from "./fallGuard";
 import { v3 } from "../build/vec3util";
+import { fillBucket, isBurning, isSource, pointOnFluid } from "./fluids";
 
 /**
  * Boş kova ile yakındaki su/lav kaynağı doldurma (opsiyonel).
@@ -87,42 +88,7 @@ export class BucketScoopService {
     this.busy = true;
     this.lastAt = Date.now();
     try {
-      const beforeW = countItemName(bot, "water_bucket");
-      const beforeL = countItemName(bot, "lava_bucket");
-      const beforeE = countItemName(bot, "bucket");
-
-      const bucket = bot.inventory.items().find((i) => i.name === "bucket");
-      if (!bucket) return;
-      await bot.equip(bucket, "hand");
-      await bot.lookAt(v3(target.x + 0.5, target.y + 0.4, target.z + 0.5), true);
-      await sleep(40);
-      try {
-        bot.activateItem(false);
-      } catch {
-        try {
-          await bot.activateItem();
-        } catch {
-          /* */
-        }
-      }
-      await sleep(70);
-      try {
-        bot.deactivateItem();
-      } catch {
-        /* */
-      }
-      try {
-        const b = bot.blockAt(v3(target.x, target.y, target.z));
-        if (b) await bot.activateBlock(b);
-      } catch {
-        /* */
-      }
-      await sleep(50);
-
-      const afterW = countItemName(bot, "water_bucket");
-      const afterL = countItemName(bot, "lava_bucket");
-      const afterE = countItemName(bot, "bucket");
-      if (afterW > beforeW || afterL > beforeL || afterE < beforeE) {
+      if (await fillBucket(bot, v3(target.x, target.y, target.z), target.kind)) {
         this.log().info(
           "Kova dolduruldu",
           `${target.kind === "lava" ? "lava" : "su"} @${target.x},${target.y},${target.z}`
@@ -140,11 +106,7 @@ export class BucketScoopService {
       const vy = bot.entity.velocity?.y ?? 0;
       if (vy < -0.3) return false;
     }
-    try {
-      if ((bot as { onFire?: boolean }).onFire) return false;
-    } catch {
-      /* */
-    }
+    if (isBurning(bot.entity)) return false;
     try {
       const mode = this.instance.combat?.getRuntime?.()?.mode;
       if (mode === "fleeing" || mode === "defending" || mode === "attacking") return false;
@@ -163,6 +125,7 @@ function findScoopTarget(
 ): { x: number; y: number; z: number; kind: "water" | "lava" } | null {
   if (!bot.entity) return null;
   const p = bot.entity.position;
+  const eye = p.offset(0, 1.62, 0);
   const cx = Math.floor(p.x);
   const cy = Math.floor(p.y);
   const cz = Math.floor(p.z);
@@ -174,19 +137,13 @@ function findScoopTarget(
       for (let dz = -r; dz <= r; dz++) {
         const b = bot.blockAt(v3(cx + dx, cy + dy, cz + dz));
         if (!b) continue;
-        const n = b.name.replace(/^minecraft:/, "");
-        let kind: "water" | "lava" | null = null;
-        if (cfg.scoopWater && (n === "water" || n.includes("water") || n === "bubble_column")) kind = "water";
-        if (cfg.scoopLava && (n === "lava" || n.includes("lava"))) kind = "lava";
+        const kind = cfg.scoopWater && isSource(b, "water") ? "water" : cfg.scoopLava && isSource(b, "lava") ? "lava" : null;
         if (!kind) continue;
         const d = Math.hypot(dx, dy, dz);
-        if (!best || d < best.d) best = { x: cx + dx, y: cy + dy, z: cz + dz, kind, d };
+        if (best && d >= best.d) continue;
+        if (pointOnFluid(eye, v3(cx + dx, cy + dy, cz + dz), (at) => bot.blockAt(at, false)?.boundingBox === "block")) best = { x: cx + dx, y: cy + dy, z: cz + dz, kind, d };
       }
     }
   }
   return best;
-}
-
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
 }

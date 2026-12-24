@@ -2,8 +2,9 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
-import type { CountMode } from "./index";
+import type { CountMode, GatherJob } from "./index";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
+import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
 import { canGetDrop, ensureToolFor } from "./mine";
 import { ringSearch } from "./ringSearch";
@@ -427,7 +428,8 @@ export async function runSmartCollectBlock(
   amount: number,
   token: TaskToken,
   report: ProgressFn,
-  countMode: CountMode = "add"
+  countMode: CountMode = "add",
+  job?: GatherJob
 ): Promise<void> {
   const bot = requireBot(instance);
   const requested = name.replace(/^minecraft:/, "");
@@ -435,9 +437,10 @@ export async function runSmartCollectBlock(
     ? bot.inventory.items().reduce((sum, item) => sum + ((item.name.endsWith("_log") || item.name.endsWith("_stem")) ? item.count : 0), 0)
     : countNamed(bot, [requested]);
   const start = have();
-  const target = countMode === "add"
+  const target = job?.target ?? (countMode === "add"
     ? start + Math.max(1, Math.floor(amount))
-    : Math.max(1, Math.floor(amount));
+    : Math.max(1, Math.floor(amount)));
+  if (job) job.target = target;
 
   if (requested.endsWith("_log") || requested.endsWith("_stem") || requested === "log") {
     await instance.gather.runCollectWood(
@@ -445,7 +448,8 @@ export async function runSmartCollectBlock(
       requested === "log" ? undefined : requested,
       token,
       report,
-      "target"
+      "target",
+      job
     );
     return;
   }
@@ -460,7 +464,7 @@ export async function runSmartCollectBlock(
     if (rawWood === "bamboo_block") {
       await runDirectWorldGather(instance, rawWood, rawTarget, token, report);
     } else {
-      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target");
+      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target", job && {});
     }
     await instance.craft.runCraftInline(requested, target, token, report);
     return;
@@ -469,7 +473,7 @@ export async function runSmartCollectBlock(
   if (isFromOre(requested)) {
     // veins lie in the rock: the miner digs its way to them and stays away from lava
     const missing = target - have();
-    if (missing > 0) await instance.gather.runMine(requested, missing, "legit", token, report, "add");
+    if (missing > 0) await instance.gather.runMine(requested, missing, "legit", token, report, "add", job && {});
     return;
   }
 
@@ -482,7 +486,7 @@ export async function runSmartCollectBlock(
     }
   }
 
-  await runDirectWorldGather(instance, requested, target, token, report);
+  await runDirectWorldGather(instance, requested, target, token, report, Boolean(job));
 }
 
 /**
@@ -595,7 +599,8 @@ async function runDirectWorldGather(
   requested: string,
   target: number,
   token: TaskToken,
-  report: ProgressFn
+  report: ProgressFn,
+  ownJob = false
 ): Promise<void> {
   const bot = requireBot(instance);
   const matcher = directBlockMatcher(requested);
@@ -642,6 +647,7 @@ async function runDirectWorldGather(
   };
 
   while (got < target && !token.cancelled) {
+    if (ownJob) await makeRoomFor(instance, (n) => n === requested, token, report);
     let block = walkable(32) ?? (searched ? lastResort() : null);
     if (!block) {
       const again = searched;

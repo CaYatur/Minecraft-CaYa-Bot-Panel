@@ -23,7 +23,11 @@ import {
 import { recipeIngredients, runSmartCraftInline, selectRecipe, smartCanCraft, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
 import { portableSpots } from "../server/src/modules/craft/portable";
 import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
-import { countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
+import { hasRoomFor, spareItems } from "../server/src/modules/inventory/makeRoom";
+import { ResumeJobs } from "../server/src/core/resumeJobs";
+import { isBurning, isSource, pointOnFluid } from "../server/src/modules/survival/fluids";
+import { wayOut } from "../server/src/modules/survival/hazardGuard";
+import { alreadyTried, countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
 import { isLogName, isPartOfHouse } from "../server/src/modules/gather/trees";
 import { canGetDrop, ensureToolFor, hasOpenSide, normalizeOreName, lavaBeside, oreInventoryNames, oreVariants, toolToMake } from "../server/src/modules/gather/mine";
@@ -564,6 +568,87 @@ console.log("library fixes: recipes per bot, dropped items, old entity names");
     "a dropped item without its data yet does not throw",
     readDroppedItem({ name: "item" }, parse) === null && readDroppedItem({ name: "item", metadata: [] }, parse) === null && readDroppedItem({ name: "zombie", metadata: [raw] }, parse) === null
   );
+}
+
+console.log("a full inventory");
+{
+  const cobble = (n: number) => ({ name: "cobblestone", count: n, stackSize: 64 });
+  const dirt = (n: string) => n === "dirt";
+  assert("a free slot is room, a full bag is none", hasRoomFor([cobble(64)], 1, dirt) && !hasRoomFor([cobble(64)], 0, dirt));
+  assert("a stack that is not full is room only for its own kind", hasRoomFor([cobble(60)], 0, (n) => n === "cobblestone") && !hasRoomFor([cobble(60)], 0, dirt));
+  const bag = ["cobblestone", "iron_pickaxe", "bread", "dirt", "chest", "white_bed", "diamond", "diamond", "lava_bucket"].map((name) => ({ name, count: 1, stackSize: 64 }));
+  assert("tools, food and what is gathered stay", spareItems(bag, dirt, (n) => n === "bread").join() === "cobblestone,diamond");
+}
+
+console.log("one chest after the other");
+{
+  const V = (x: number) => new Vec3(x, 64, 0);
+  const box = (x: number, name: string, props: Record<string, unknown>) => ({ name, position: V(x), getProperties: () => props });
+  const world = [box(0, "chest", { type: "left", facing: "north" }), box(1, "chest", { type: "right", facing: "north" }), box(2, "chest", { type: "single", facing: "north" }), box(3, "barrel", { facing: "up" }), box(4, "barrel", { facing: "up" })];
+  const bot = { blockAt: (p: Vec3) => world[p.x] ?? null } as never;
+  const seen = (x: number, tried: number[]) => alreadyTried(bot, world[x] as never, tried.map(V));
+  assert("the other half of a double chest is the same chest", seen(1, [0]) && seen(0, [1]));
+  assert("a chest or a barrel beside it is another one", !seen(2, [1]) && !seen(4, [3]) && seen(4, [4]));
+}
+
+console.log("a job cut short by a lost connection");
+{
+  let t = 0;
+  const job = (type: string) => ({ def: { type, label: type, priority: 50, params: {} }, makeRunner: () => async () => {} });
+  const home = { x: 0, y: 64, z: 0, dimension: "overworld" };
+  const wait = (r: ResumeJobs, at: typeof home, ms: number) => {
+    for (const end = t + ms; t < end; t += 500) {
+      const got = r.poll(at);
+      if (got) return got;
+    }
+    return null;
+  };
+  const r = new ResumeJobs(() => t);
+  const dig = job("collect-block");
+  assert("gathering is kept, a fight is not", r.save([dig, job("attack"), job("build")], home) === 1);
+  const got = wait(r, { ...home, x: 5 }, 10_000);
+  assert("it goes on where the bot was", Array.isArray(got) && got[0] === dig && r.waiting === 0);
+  r.save([dig], home);
+  assert("not in the lobby", wait(r, { ...home, x: 900 }, 60_000) === null && Array.isArray(wait(r, home, 5_000)));
+  r.save([job("mine")], home);
+  assert("not in another world, and not for ever", wait(r, { ...home, dimension: "the_nether" }, 120_000) === "gone" && r.waiting === 0);
+  r.save([dig], home);
+  wait(r, home, 5_000);
+  assert("a job that gets the bot kicked again and again ends", r.save([dig], home) === 0);
+  t += 11 * 60_000;
+  assert("later it counts anew", r.save([dig], home) === 1);
+  r.drop();
+  assert("stop means stop", r.waiting === 0 && r.poll(home) === null);
+}
+
+console.log("fire, lava and buckets");
+{
+  assert("the flames are read from what the server sends", isBurning({ metadata: [1] }) && isBurning({ metadata: [9] }) && !isBurning({ metadata: [8] }) && !isBurning({}) && !isBurning(null));
+  const fluid = (name: string, level: number) => ({ name, metadata: level, getProperties: () => ({ level }) }) as never;
+  assert("a bucket takes only a source", isSource(fluid("water", 0), "water") && !isSource(fluid("water", 3), "water") && !isSource(fluid("lava", 0), "water"));
+  const eye = new Vec3(0.5, 65.62, 0.5);
+  const ground = (hole: Vec3) => (p: Vec3) => p.y < 64 && !p.equals(hole);
+  const near = new Vec3(2, 63, 0);
+  assert("water in the ground two blocks away is seen past its edge", pointOnFluid(eye, near, ground(near)) !== null);
+  assert("under a block or out of reach it is not", pointOnFluid(eye, new Vec3(2, 62, 0), (p) => p.y < 64 && !(p.y === 62 && p.x === 2)) === null && pointOnFluid(eye, new Vec3(9, 63, 0), ground(new Vec3(9, 63, 0))) === null);
+
+  const land = (special: Record<string, string>) => (x: number, y: number, z: number) => {
+    const name = special[`${x},${y},${z}`] ?? (y < 64 ? "stone" : "air");
+    return { name, boundingBox: /air|fire|lava|water/.test(name) ? "empty" : "block" };
+  };
+  const at = { x: 0.5, y: 64, z: 0.5 };
+  const one = wayOut(land({ "0,64,0": "fire" }), at, 7);
+  assert("one step off a single fire", one?.length === 1);
+  const walled = { "0,64,0": "fire", ...Object.fromEntries([[1, 0], [-1, 0], [0, -1]].flatMap(([x, z]) => [[`${x},64,${z}`, "stone"], [`${x},65,${z}`, "stone"]])) };
+  const only = wayOut(land(walled), at, 7);
+  assert("round the walls", only?.[0]?.z === 1 && only[0].x === 0);
+  const pool: Record<string, string> = {};
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) pool[`${x},63,${z}`] = "lava";
+  const up = wayOut(land(pool), { x: 0.5, y: 63.2, z: 0.5 }, 7);
+  const last = up?.[up.length - 1];
+  assert("out of a lava pool onto its bank", Boolean(last && last.y === 64 && Math.max(Math.abs(last.x), Math.abs(last.z)) === 2));
+  const box = (x: number, y: number, z: number) => (x === 0 && z === 0 && (y === 64 || y === 65) ? { name: y === 64 ? "fire" : "air", boundingBox: "empty" } : { name: "stone", boundingBox: "block" });
+  assert("walled in there is none", wayOut(box, at, 7) === null);
 }
 
 if (failures > 0) {

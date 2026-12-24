@@ -6,6 +6,7 @@ import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue"
 import { creativeEnsureItem } from "../build/creative";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { runGoto, type GotoOptions } from "../movement";
+import { makeRoomFor } from "../inventory/makeRoom";
 import { runMine } from "./mine";
 import { ringSearch } from "./ringSearch";
 import { isLogName, isPartOfHouse } from "./trees";
@@ -28,6 +29,14 @@ const LOG_BLOCKS = new Set([
 export type CountMode = "add" | "target";
 
 /**
+ * A job of its own, not a step of a craft: it makes room when the inventory is full. It keeps the
+ * number to reach, so one that is interrupted goes on instead of gathering everything once more.
+ */
+export interface GatherJob {
+  target?: number;
+}
+
+/**
  * Kaynak toplama (Faz 8): yüzey-ağaç planlayıcısı, ground items ve madencilik.
  *
  * Miktar semantiği:
@@ -36,6 +45,9 @@ export type CountMode = "add" | "target";
  */
 export class GatherService {
   constructor(private readonly instance: BotInstance) {}
+
+  /** Trunks this bot has cut into. It may need only one log now, and the rest of the tree a minute later. */
+  private readonly begun = new Set<string>();
 
   private log() {
     return this.instance.getLogger();
@@ -49,6 +61,7 @@ export class GatherService {
   ) {
     const n = Math.max(1, Math.min(256, Math.floor(count)));
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
+    const job: GatherJob = {};
     return this.instance.tasks.enqueue(
       {
         type: "collect-wood",
@@ -57,7 +70,7 @@ export class GatherService {
         params: { count: n, logType: logType ?? null, countMode },
         requeueOnPreempt: true
       },
-      () => (token, report) => this.runCollectWood(n, logType, token, report, countMode)
+      () => (token, report) => this.runCollectWood(n, logType, token, report, countMode, job)
     );
   }
 
@@ -83,6 +96,7 @@ export class GatherService {
   ) {
     const n = Math.max(1, Math.min(128, Math.floor(count)));
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
+    const job: GatherJob = {};
     return this.instance.tasks.enqueue(
       {
         type: "mine",
@@ -91,7 +105,7 @@ export class GatherService {
         params: { ore, count: n, mode, countMode },
         requeueOnPreempt: true
       },
-      () => (token, report) => this.runMine(ore, n, mode, token, report, countMode)
+      () => (token, report) => this.runMine(ore, n, mode, token, report, countMode, job)
     );
   }
 
@@ -105,6 +119,7 @@ export class GatherService {
     const n = Math.max(1, Math.min(256, Math.floor(count)));
     const name = blockOrItem.replace(/^minecraft:/, "");
     const modeText = countMode === "add" ? `+${n}` : `target ${n}`;
+    const job: GatherJob = {};
     return this.instance.tasks.enqueue(
       {
         type: "collect-block",
@@ -113,7 +128,7 @@ export class GatherService {
         params: { name, count: n, countMode },
         requeueOnPreempt: true
       },
-      () => (token, report) => this.runCollectBlock(name, n, token, report, countMode)
+      () => (token, report) => this.runCollectBlock(name, n, token, report, countMode, job)
     );
   }
 
@@ -122,14 +137,16 @@ export class GatherService {
     logType: string | undefined,
     token: TaskToken,
     report: ProgressFn,
-    countMode: CountMode = "add"
+    countMode: CountMode = "add",
+    job?: GatherJob
   ) {
     const bot = this.requireBot();
     const match = (name: string) =>
       logType ? name === logType : LOG_BLOCKS.has(name) || isLogName(name);
     const countNow = () => this.countItems(bot, match);
     const start = countNow();
-    const target = countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount);
+    const target = job?.target ?? (countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount));
+    if (job) job.target = target;
     const requestedDelta = Math.max(0, target - start);
     const blockedTrees = new Map<string, number>();
     let noProgressTrees = 0;
@@ -151,6 +168,7 @@ export class GatherService {
     }
 
     while (countNow() < target && !token.cancelled) {
+      if (job) await makeRoomFor(this.instance, match, token, report);
       let base = this.findTreeBase(bot, match, 40, blockedTrees);
       if (!base) {
         const found = await ringSearch(this.instance, token, report, {
@@ -173,6 +191,7 @@ export class GatherService {
         const remaining = Math.max(1, target - before);
         const dug = await this.harvestReachableTree(bot, base, match, remaining, token, reportProgress);
         if (dug <= 0) throw new Error("could not dig accessible tree trunk");
+        this.begun.add(trunkKey(base.position));
         // Yaprak drop'undaki fidanı da al; logType filtresi sapling'i kaçırır.
         await collectDropsAfterDig(this.instance, undefined, token);
         await this.tryReplant(bot, base.position, base.name, token, reportProgress);
@@ -212,14 +231,15 @@ export class GatherService {
     amount: number,
     token: TaskToken,
     report: ProgressFn,
-    countMode: CountMode = "add"
+    countMode: CountMode = "add",
+    job?: GatherJob
   ) {
-    await runSmartCollectBlock(this.instance, name, amount, token, report, countMode);
+    await runSmartCollectBlock(this.instance, name, amount, token, report, countMode, job);
     this.log().success(`Smart gather finished: ${name} · ${countMode === "add" ? "+" : "target "}${amount}`);
   }
 
-  runMine(ore: string, amount: number, mode: "legit" | "utility", token: TaskToken, report: ProgressFn, countMode: CountMode = "add") {
-    return runMine(this.instance, ore, amount, mode, token, report, countMode);
+  runMine(ore: string, amount: number, mode: "legit" | "utility", token: TaskToken, report: ProgressFn, countMode: CountMode = "add", job?: GatherJob) {
+    return runMine(this.instance, ore, amount, mode, token, report, countMode, job);
   }
 
   private findTreeBase(
@@ -257,7 +277,8 @@ export class GatherService {
     const here = bot.entity.position;
     const candidates = [...unique.values()].filter((block) => {
       const below = bot.blockAt(block.position.offset(0, -1, 0));
-      if (!below || below.boundingBox === "empty") return false; // floating/player decoration
+      // hanging in the air: somebody's decoration, or the rest of a tree this bot began to cut
+      if (!below || (below.boundingBox === "empty" && !this.begun.has(trunkKey(block.position)))) return false;
       const exposed = HORIZONTAL.some(([x, z]) => {
         const side = bot.blockAt(block.position.offset(x, 0, z));
         return !side || side.boundingBox === "empty" || side.name.includes("leaves") || side.name === "vine";
@@ -278,11 +299,14 @@ export class GatherService {
     report: (label?: string) => void
   ): Promise<number> {
     // Arazi kazma kapalı; yalnızca yaprak/vine ile tünel açılır ki gövdeye girilebilsin.
+    // of a tree that was begun the rest hangs in the air: walk to the ground below it
+    let ground = base.position;
+    for (let i = 0; i < 8 && bot.blockAt(ground.offset(0, -1, 0))?.boundingBox === "empty"; i++) ground = ground.offset(0, -1, 0);
     await runGoto(
       this.instance,
-      base.position.x,
-      base.position.y,
-      base.position.z,
+      ground.x,
+      ground.y,
+      ground.z,
       2,
       token,
       () => {},
@@ -760,6 +784,8 @@ function connectedTreePositions(bot: Bot, base: Vec3, positions: Vec3[], match: 
   }
   return result;
 }
+
+const trunkKey = (pos: { x: number; z: number }) => `${Math.floor(pos.x)},${Math.floor(pos.z)}`;
 
 function posKey(pos: { x: number; y: number; z: number }) {
   return `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;

@@ -7,7 +7,7 @@ import { creativeEnsureItem, isCreativeMode } from "../build/creative";
 import { goals } from "mineflayer-pathfinder";
 import { boundedOp, digCancelable, pathNear } from "../build/place";
 import { runSmartCollectDrops } from "../gather/smartGather";
-import { CONTAINER_BLOCKS, depositToChest } from "../inventory/chestOps";
+import { depositToChest } from "../inventory/chestOps";
 import { ensureMovement, restoreDefaultMovement, stopCreativeFlight, type EnsureMovementOpts } from "../movement";
 import {
   CROPS,
@@ -1063,38 +1063,8 @@ export class FarmService {
       );
       return;
     }
-    const bot = requireBot(this.instance);
-    const positions = bot.findBlocks({
-      matching: (b) => CONTAINER_BLOCKS.has(b.name),
-      maxDistance: 64,
-      count: 12
-    });
-    if (!positions.length) {
-      // a remembered chest, or a new one from the wood the bot carries (issue #19)
-      await depositToChest(this.instance, { items, keepCounts, searchRadius: 64 }, token, report);
-      return;
-    }
-    let lastErr: unknown;
-    for (const pos of positions) {
-      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-      report({ done: 0, total: 1, label: `chest ${pos.x},${pos.y},${pos.z}` });
-      try {
-        await depositToChest(
-          this.instance,
-          { x: pos.x, y: pos.y, z: pos.z, items, keepCounts, searchRadius: 64 },
-          token,
-          report
-        );
-        return;
-      } catch (e) {
-        lastErr = e;
-        this.log().warn(
-          "Farm deposit",
-          `chest ${pos.x},${pos.y},${pos.z} failed: ${e instanceof Error ? e.message : String(e)}`
-        );
-      }
-    }
-    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "No reachable chest"));
+    // the nearest chests one after the other, then a remembered or a new one (issue #19)
+    await depositToChest(this.instance, { items, keepCounts, searchRadius: 64 }, token, report);
   }
 
   /**
@@ -1129,16 +1099,6 @@ export class FarmService {
       };
       const before = countProduce();
 
-      // Setup once: water + till. Later laps only harvest/replant the existing field.
-      if (doTill && cycle === 1) {
-        try {
-          await this.runTill({ ...opts, x: c.x, y: c.y, z: c.z, radius: c.r, maxBlocks: 96 }, token, report);
-        } catch (e) {
-          if (token.cancelled) throw e;
-          this.log().warn("Farm cycle: till step failed", e instanceof Error ? e.message : String(e));
-        }
-      }
-
       try {
         await this.runHarvest(
           {
@@ -1159,6 +1119,21 @@ export class FarmService {
       } catch (e) {
         if (token.cancelled) throw e;
         this.log().warn("Farm cycle: harvest step failed", e instanceof Error ? e.message : String(e));
+      }
+
+      // Setup once: water + till, after what is ripe is in. A field that is already there is not
+      // worth going off for the wood of a hoe.
+      const noHoeNeeded = () =>
+        !isCreativeMode(bot) &&
+        !bot.inventory.items().some((i) => i.name.endsWith("_hoe")) &&
+        scanArea(bot, c, (b) => b.name === "farmland", 1).length > 0;
+      if (doTill && cycle === 1 && !noHoeNeeded()) {
+        try {
+          await this.runTill({ ...opts, x: c.x, y: c.y, z: c.z, radius: c.r, maxBlocks: 96 }, token, report);
+        } catch (e) {
+          if (token.cancelled) throw e;
+          this.log().warn("Farm cycle: till step failed", e instanceof Error ? e.message : String(e));
+        }
       }
 
       // 3) boş farmland kalan yerlere ekim
