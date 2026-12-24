@@ -258,6 +258,11 @@ export interface ProtocolCompatHandle {
 const ACTIONS = new Set(["held_item_slot", "block_dig", "block_place", "use_item", "use_entity", "attack", "arm_animation", "entity_action", "set_creative_slot", "window_click", "close_window"]);
 /** Of those, the ones that depend on where the player looks. */
 const AIMED = new Set(["block_place", "use_item", "use_entity", "attack"]);
+/**
+ * Blows and the use of an item wait for the tick on every server: a check on the order of packets sees them at
+ * once, and it costs them no reach. Digging and placing do so only for a careful bot, they would get slower.
+ */
+const AT_TICK = new Set(["use_item", "use_entity", "attack"]);
 interface Waiting {
   name: string;
   params: Params;
@@ -268,6 +273,13 @@ interface Waiting {
 /** Two pull-backs over a short way within this time: something checks the movement. */
 const PULL_WINDOW_MS = 30_000;
 const PULL_DISTANCE = 2;
+
+const inFight = new WeakSet<Bot>();
+/** In a fight the bot stops where it is; the walk library would move it to the middle of the block at once. */
+export function stopInPlace(bot: Bot, on: boolean): void {
+  if (on) inFight.add(bot);
+  else inFight.delete(bot);
+}
 
 /** Install right after createBot(); safe on every version (no-ops where not needed). */
 export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
@@ -401,7 +413,9 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       return;
     }
     if (name === "use_entity" || name === "attack") hitSince = true;
-    if (handle.stats.careful && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
+    // what comes after something that waits has to wait too, or the hand would change before the blow
+    const waits = handle.stats.careful || waiting.length > 0 || AT_TICK.has(name) || (name === "block_dig" && params.status === 5);
+    if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();
       return;
@@ -600,7 +614,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       bot.clearControlStates = () => {
         clear();
         const e = bot.entity;
-        if (!handle.stats.careful || !e?.position) return;
+        if (!(handle.stats.careful || inFight.has(bot)) || !e?.position) return;
         // a second stop in the same step must not take the moved place for the real one
         snap ??= { x: e.position.x, z: e.position.z, vx: e.velocity.x, vz: e.velocity.z };
         queueMicrotask(undoSnap);
