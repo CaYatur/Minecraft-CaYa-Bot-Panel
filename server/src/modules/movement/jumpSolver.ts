@@ -363,9 +363,31 @@ export function slowOnSoftGround(
 interface Engine {
   simulatePlayer(s: unknown, w: unknown): unknown;
 }
+
+/** One tick of the engine with the state as it is, over `wide` blocks in a row below y = 0, or over nothing. */
+function tickAlone(bot: Bot, s: EngineState, floor: string | null, top = 1, wide = 1, jump = false): EngineState {
+  const block = (name: string, type: number, shapes: number[][]) => ({ name, type, metadata: 0, shapes, boundingBox: shapes.length ? "block" : "empty", isWaterlogged: false, getProperties: () => ({}) });
+  const ground = block(floor ?? "air", floor ? (bot.registry.blocksByName[floor]?.id ?? 0) : 0, [[0, 0, 0, 1, top, 1]]);
+  const air = block("air", 0, []);
+  s.onGround = floor !== null;
+  s.isInWeb = false;
+  s.jumpTicks = 0;
+  s.jumpQueued = false;
+  for (const k of Object.keys(s.control) as Array<keyof EngineState["control"]>) s.control[k] = false;
+  s.control.jump = jump;
+  (bot as unknown as { physics: Engine }).physics.simulatePlayer(s, {
+    getBlock: (p: Point) => {
+      const at = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+      return { ...(floor && at.x >= 0 && at.x < wide && at.y === -1 && at.z === 0 ? ground : air), position: at };
+    }
+  });
+  return s;
+}
 export interface EngineRules {
   /** soul sand and slime hold a walking player back without slowOnSoftGround's help */
   slowsOnSoftGround: boolean;
+  /** soul sand does so once for each block the feet are in (1.13, 1.14) */
+  slowsPerBlock: boolean;
   /** a tiny sideways speed is dropped as a whole, not per axis (1.21.5+) */
   jointStop: boolean;
   /** at an edge the block that carries the body counts, not what is under its middle */
@@ -383,27 +405,15 @@ export function rulesOfEngine(bot: Bot): EngineRules {
   if (known) return known;
   const s = newState(bot);
   /** one tick without a key, over a single block below y = 0 or over nothing */
-  const slide = (floor: string | null, top: number, x: number, vx: number, vy: number, vz: number) => {
-    const block = (name: string, type: number, shapes: number[][]) => ({ name, type, metadata: 0, shapes, boundingBox: shapes.length ? "block" : "empty", isWaterlogged: false, getProperties: () => ({}) });
-    const ground = block(floor ?? "air", floor ? (bot.registry.blocksByName[floor]?.id ?? 0) : 0, [[0, 0, 0, 1, top, 1]]);
-    const air = block("air", 0, []);
+  const slide = (floor: string | null, top: number, x: number, vx: number, vy: number, vz: number, wide = 1) => {
     s.pos.set(x, top - 1, 0.5);
     s.vel.set(vx, vy, vz);
-    s.onGround = floor !== null;
-    s.isInWeb = false;
-    s.jumpTicks = 0;
-    s.jumpQueued = false;
-    for (const k of Object.keys(s.control) as Array<keyof EngineState["control"]>) s.control[k] = false;
-    physics.simulatePlayer(s, {
-      getBlock: (p: Point) => {
-        const at = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
-        return { ...(floor && at.x === 0 && at.y === -1 && at.z === 0 ? ground : air), position: at };
-      }
-    });
-    return s;
+    return tickAlone(bot, s, floor, top, wide);
   };
+  const slowsOnSoftGround = slide("soul_sand", 0.875, 0.5, 0, -0.0784, 0.1).vel.z < 0.03;
   const rules: EngineRules = {
-    slowsOnSoftGround: slide("soul_sand", 0.875, 0.5, 0, -0.0784, 0.1).vel.z < 0.03,
+    slowsOnSoftGround,
+    slowsPerBlock: slowsOnSoftGround && slide("soul_sand", 0.875, 1, 0, -0.0784, 0.1, 2).vel.z < 0.015,
     jointStop: slide(null, 1, 0.5, 0.0025, 0.1, 0.0025).pos.x > 0.501,
     gripsAtEdge: slide("packed_ice", 1, 1.1, 0, -0.0784, 0.1).vel.z > 0.07
   };
@@ -696,6 +706,7 @@ export class JumpSolver {
   private readonly softGround: boolean;
   private readonly gripsAtEdge: boolean;
   private readonly jointStop: boolean;
+  private readonly slowsPerBlock: boolean;
   private readonly strideCache = new Map<string, Stride[]>();
   private readonly gravity: number;
   private readonly jumpSpeed: number;
@@ -714,8 +725,13 @@ export class JumpSolver {
     this.softGround = !rules.slowsOnSoftGround;
     this.jointStop = rules.jointStop;
     this.gripsAtEdge = rules.gripsAtEdge;
-    this.gravity = GRAVITY;
-    this.jumpSpeed = JUMP_SPEED + 0.1 * (this.st.jumpBoost || 0);
+    this.slowsPerBlock = rules.slowsPerBlock;
+    // how high the bot jumps and how fast it falls again: effects and the server's own settings are in it
+    this.st.pos.set(0.5, 0, 0.5);
+    this.st.vel.set(0, REST, 0);
+    const up = tickAlone(bot, this.st, "stone", 1, 1, true);
+    this.jumpSpeed = up.pos.y;
+    this.gravity = up.pos.y - up.vel.y / DRAG;
   }
 
   /** One tick of the real engine on the shared state. */
@@ -866,7 +882,8 @@ export class JumpSolver {
     const land = this.landing(to);
     const near = this.terrain.platform(from, 4).filter((s) => Math.abs(s.h - from.y) < 1.1);
     if (!land.length || !near.length) return false;
-    if (this.st.jumpBoost > 0 || this.groundPush(0.6 * 0.91) > 0.128 || near.some((s) => this.floorKind(s) & Kind.Ice)) return false;
+    if (this.jumpSpeed > JUMP_SPEED + 1e-6 || this.gravity < GRAVITY - 1e-6 || this.st.slowFalling > 0 || this.st.levitation > 0) return false;
+    if (this.groundPush(0.6 * 0.91) > 0.128 || near.some((s) => this.floorKind(s) & Kind.Ice)) return false;
     for (const a of near)
       for (const b of land) {
         const gap = Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.z0 - b.z1, b.z0 - a.z1));
@@ -1518,6 +1535,13 @@ export class JumpSolver {
 
   /** How much speed soul sand or honey in or under the feet leaves for the next tick. */
   private softAt(x: number, y: number, z: number, onGround: boolean): number {
+    if (this.slowsPerBlock) {
+      let k = 1;
+      const w = HALF - 0.001;
+      for (let cz = Math.floor(z - w); cz <= Math.floor(z + w); cz++)
+        for (let cx = Math.floor(x - w); cx <= Math.floor(x + w); cx++) if (this.terrain.cell(cx, Math.floor(y + 0.001), cz).kind & Kind.Soul) k *= 0.4;
+      return k;
+    }
     const own = this.terrain.cell(Math.floor(x), Math.floor(y), Math.floor(z)).kind;
     return (own | this.terrain.under(x, y, z, 0.500001, onGround && this.gripsAtEdge).kind) & SOFT ? 0.4 : 1;
   }

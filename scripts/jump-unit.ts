@@ -7,15 +7,18 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter } from "../server/src/modules/movement/jumpRoute";
-import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
+import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { patchMovementsForTurningLadders, pruneJumpsOnThinTops } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
 const require = createRequire(import.meta.url);
 const fromMineflayer = createRequire(require.resolve("mineflayer"));
-/** The game's own rules changed with 1.21.5, below 1.16 the physics library's are used: the planner has to follow each. */
+/** The game's own rules changed over the versions, below 1.13 the physics library's are used: the planner has to follow each. */
 let VERSION = "";
+let library = false;
+/** what the server says a jump is worth, 0 for the usual */
+let strength = 0;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let registry: any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -62,7 +65,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
   const physics = Physics(registry, { getBlock: (p: Vec3) => world.at(p) });
   physics.playerHalfWidth = Math.fround(0.6) / 2;
   const { rules } = compatInfoFor(VERSION);
-  if (rules) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules);
+  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules);
   const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
   Object.assign(bot, {
     version: VERSION,
@@ -70,7 +73,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
     supportFeature: (f: string) => registry.supportFeature(f),
     entity: {
       position: new Vec3(at[0], at[1] + 64, at[2]), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false,
-      isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, effects: {}, attributes: {}, height: 1.8
+      isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, effects: {}, attributes: strength ? { "minecraft:jump_strength": { value: strength, modifiers: [] } } : {}, height: 1.8
     },
     jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, health: 20, food: 20, entities: {}, game: { minY: -64, gameMode: "survival" },
     inventory: { slots: [], items: () => [] },
@@ -166,13 +169,15 @@ function route(cells: Cell[], at: [number, number, number], goal: [number, numbe
   }
 }
 
-function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
+function plans(version: string, want: EngineRules, byLibrary = false) {
   VERSION = version;
+  library = byLibrary;
   registry = require("prismarine-registry")(VERSION);
   Block = require("prismarine-block")(registry);
-  console.log(`— jumps on ${VERSION} —`);
+  const edge = want.gripsAtEdge;
+  console.log(`— jumps on ${VERSION}${library ? ", library rules" : ""} —`);
   const rules = rulesOfEngine(botIn([], [0.5, 0, 0.5]) as never);
-  assert("the planner knows the rules of the physics", rules.slowsOnSoftGround === soft && rules.jointStop === joint && rules.gripsAtEdge === edge, JSON.stringify(rules));
+  assert("the planner knows the rules of the physics", (Object.keys(want) as Array<keyof EngineRules>).every((k) => rules[k] === want[k]), JSON.stringify(rules));
   // the planner's own quick step against the engine, over random spots between random blocks
   {
     let seed = 7;
@@ -330,15 +335,21 @@ function plans(version: string, soft: boolean, joint: boolean, edge: boolean) {
   }
   refuses("no neo round 4 blocks", [...row(-9, 0), ...wall(1), ...wall(2), ...wall(3), ...wall(4), ...far(5)], [0, 0, 0], [5, 0, 0]);
   refuses("nothing 2 up", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0]);
+  if (want.jointStop) {
+    strength = 0.56;
+    lands("2 up when the server lets it jump higher", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0], { x: [2, 8], y: 2 });
+    strength = 0;
+  }
   refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
   refuses("a wide ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...[-2, -1, 0, 1, 2].flatMap((z) => row(-9, 10, 2, z))], [0, 0, 0], [4, 0, 0]);
 
 }
 
 function main() {
-  plans("1.15.2", false, false, false);
-  plans("1.21.4", true, false, true);
-  plans("1.21.11", true, true, true);
+  plans("1.15.2", { slowsOnSoftGround: false, slowsPerBlock: false, jointStop: false, gripsAtEdge: false }, true);
+  plans("1.14.4", { slowsOnSoftGround: true, slowsPerBlock: true, jointStop: false, gripsAtEdge: true });
+  plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true });
+  plans("1.21.11", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: true, gripsAtEdge: true });
 
   // whole ways
   const run = row(-4, 0);
