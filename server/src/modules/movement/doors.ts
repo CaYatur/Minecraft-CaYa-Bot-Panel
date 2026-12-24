@@ -229,6 +229,14 @@ function passOffset(slab: DoorFace | null): { x: number; z: number } {
   return { x: 0, z: 0 };
 }
 
+/** From the door cell sideways and on from there (`turned`: straight out first). A second door shut the same way is a wall. */
+function leadsRound(bot: Bot, door: { x: number; y: number; z: number }, nx: number, nz: number, turned = false): boolean {
+  const [x, z] = turned ? [door.x, door.z + nz] : [door.x + nx, door.z];
+  if (!cellIsPassage(bot, x, door.y, z)) return false;
+  const beside = bot.blockAt(new Vec3(x, door.y, z));
+  return !isDoorOrGateBlock(beside) || !slabBlocksAxis(doorCollisionFace(beside!), turned ? "x" : "z");
+}
+
 function travelThroughDoor(
   bot: Bot,
   door: { position: { x: number; y: number; z: number } },
@@ -238,6 +246,11 @@ function travelThroughDoor(
     for (const n of lastPath) {
       const nx = Math.floor(n.x) - door.position.x;
       const nz = Math.floor(n.z) - door.position.z;
+      if (nx !== 0 && nz !== 0) {
+        // the route turns right behind the door: with a wall beside it the bot still goes straight out
+        if (!leadsRound(bot, door.position, nx, nz)) return { dx: 0, dz: nz };
+        if (!leadsRound(bot, door.position, nx, nz, true)) return { dx: nx, dz: 0 };
+      }
       if (nx !== 0 || nz !== 0) return { dx: nx, dz: nz };
     }
   }
