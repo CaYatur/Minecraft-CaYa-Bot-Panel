@@ -699,6 +699,26 @@ async function interrupted() {
       const r = w.service.getRuntime();
       assert("a turned block gives its own material, two more candles are asked for", r.phase === "failed" && r.label === "Missing materials: candle×2", say(w));
     })(),
+    // it dies in the Nether and wakes up in its bed; the second time a fight had the build waiting
+    ...[false, true].map(async (fighting) => {
+      const w = fakeWorld({ items: { oak_planks: box.length } });
+      w.instance.runtime.dimension = "the_nether";
+      w.order(box);
+      await placed(w, 8);
+      if (fighting) w.instance.tasks.enqueue({ type: "defend", label: "self-defense: blaze", priority: 80, params: {}, requeueOnPreempt: false }, () => () => new Promise((r) => setTimeout(r, 200)));
+      await new Promise((r) => setTimeout(r, 50));
+      w.instance.runtime.dimension = "overworld";
+      w.service.onSpawn();
+      await w.finish(5_000, () => w.service.getRuntime().phase === "paused");
+      const n = w.stats.placed;
+      await new Promise((r) => setTimeout(r, 300));
+      const { phase, label } = w.service.getRuntime();
+      assert(`a build in the Nether waits while the bot is in the overworld${fighting ? ", also after a fight" : ""}`, phase === "paused" && label === "the build is in the nether, the bot in the overworld — goes on when the bot is back there" && w.stats.placed === n && n < box.length, `${phase} ${label} ${n} ${w.stats.placed}`);
+      w.instance.runtime.dimension = "the_nether";
+      w.service.onSpawn();
+      await w.finish(20_000, () => w.service.getRuntime().phase === "done");
+      assert(`and goes on when it is back${fighting ? ", also after a fight" : ""}`, !w.wrong(box).length && counted(w) === `${box.length},0,0`, say(w));
+    }),
     // Pause in the Tasks tab: a zombie does not start the build again, only Resume does, and in the same place
     (async () => {
       const w = fakeWorld({ items: { oak_planks: box.length } });

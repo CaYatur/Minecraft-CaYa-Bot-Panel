@@ -1044,7 +1044,7 @@ export const tr: MessageTree = {
     scanQueued: "Depo tarama kuyruğa alındı",
     storageInfo: "{n} depo işaretli",
     creativeBadge: "Creative — malzeme gerekmez",
-    resumeBadge: "Kopma sonrası otomatik devam",
+    resumeBadge: "Kendiliğinden devam eder",
     stuckBadge: "Takılma kurtarması çalışıyor",
     repairedBadge: "{n} blok onarıldı",
     fixedBadge: "{n} yanlış blok düzeltildi",

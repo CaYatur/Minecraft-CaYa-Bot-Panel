@@ -1044,7 +1044,7 @@ export const en: MessageTree = {
     scanQueued: "Storage scan queued",
     storageInfo: "{n} containers marked",
     creativeBadge: "Creative — no materials needed",
-    resumeBadge: "Auto-resume after disconnect",
+    resumeBadge: "Goes on by itself",
     stuckBadge: "Stall recovery running",
     repairedBadge: "{n} blocks repaired",
     fixedBadge: "{n} wrong blocks corrected",

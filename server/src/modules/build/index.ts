@@ -73,6 +73,7 @@ class OutOfMaterial extends Error {}
 
 interface BuildSession {
   schematicId: string;
+  dimension: string;
   origin: { x: number; y: number; z: number };
   opts: BuildOpts;
   resumeOnReconnect: boolean;
@@ -748,14 +749,28 @@ export class BuildService {
     this.log().warn("Build paused", "disconnected mid-build; auto-resume is armed");
   }
 
-  /** Bot (re)spawned: resume a paused build (placement skips finished blocks). */
+  /** The bot died in the Nether or went through a portal: the same coordinates are another place now. */
+  private elsewhere(): string | null {
+    const there = this.session?.dimension;
+    const here = this.instance.runtime.dimension;
+    const world = (d: string) => (d === "overworld" ? "the overworld" : d.replace(/_/g, " "));
+    return there && there !== here ? `the build is in ${world(there)}, the bot in ${world(here)}` : null;
+  }
+
+  /** Bot (re)spawned: resume a paused build (placement skips finished blocks), or stop one the bot has left behind. */
   onSpawn() {
-    if (!this.runtime.resumePending || !this.session) return;
+    if (!this.session) return;
+    const away = this.elsewhere();
+    if (away && this.runnerActive) {
+      this.cancelGate.cancelled = true;
+      this.cancelGate.reason = away;
+    }
+    if (away || !this.runtime.resumePending) return;
     const session = this.session;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = null;
-      if (!this.runtime.resumePending || this.session !== session) return;
+      if (!this.runtime.resumePending || this.session !== session || this.elsewhere()) return;
       if (!this.instance.bot || this.instance.status !== "online") return;
       this.runtime.resumePending = false;
       const teamId = session.opts.teamId;
@@ -1037,6 +1052,8 @@ export class BuildService {
         this.session.opts.placeOrder === opts.placeOrder;
       const origin = sameSession ? this.session!.origin : this.resolveOrigin(opts.origin);
       this.runtime.origin = origin;
+      const left = sameSession && this.elsewhere();
+      if (left) throw new Error(left);
       // above and below the world nothing can stand
       const { minY = 0, height = 256 } = (this.instance.bot?.game ?? {}) as { minY?: number; height?: number };
       const inWorld = blocks.filter((b) => origin.y + b.dy >= minY && origin.y + b.dy < minY + height);
@@ -1054,6 +1071,7 @@ export class BuildService {
         reclaimed: 0,
         reclaimedAt: -1,
         saidNoTemp: false,
+        dimension: this.instance.runtime.dimension,
         ...(sameSession ? this.session : {}),
         schematicId: opts.schematicId,
         origin,
@@ -1299,11 +1317,13 @@ export class BuildService {
       }
 
       const offline = !this.instance.bot || this.instance.status !== "online";
-      if (offline && this.session?.resumeOnReconnect) {
+      const away = this.elsewhere();
+      if ((offline || away) && this.session?.resumeOnReconnect) {
         this.leaveTeam();
         // disconnected mid-build — keep session, onDisconnect/onSpawn handle resume
         this.runtime.resumePending = true;
-        this.setPhase("paused", "connection lost — will resume after respawn");
+        this.setPhase("paused", offline ? "connection lost — will resume after respawn" : `${away} — goes on when the bot is back there`);
+        if (away) this.log().warn("Build paused", away);
         throw e;
       }
       // preempted by a higher-priority task (eat/defense) or paused: the queue
