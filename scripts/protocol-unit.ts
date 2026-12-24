@@ -359,6 +359,27 @@ async function main() {
     assert("two make the bot careful", handle.stats.careful);
   }
 
+  // a right click on an entity: where, then the click itself, in one tick
+  {
+    const { bot, client, sent, tick } = fakeBot("1.21.11");
+    const s = { control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false };
+    tick(s);
+    await flush();
+    (bot.entity as { position: Vec3 }).position = new Vec3(0.5, 64, 0.5);
+    (bot as unknown as { entities: unknown }).entities = { 9: { id: 9, position: new Vec3(0.5, 64, 3.5), width: 0.6, height: 1.95 } };
+    sent.length = 0;
+    client.write("use_entity", { target: 9, mouse: 0, hand: 0, sneaking: false });
+    tick(s);
+    await flush();
+    const clicks = sent.filter((q) => q.name === "use_entity").map((q) => q.params);
+    assert("a click on an entity tells the place first", clicks.map((q) => q.mouse).join() === "2,0" && Math.abs((clicks[0]?.z as number) + 0.3) < 1e-9 && Math.abs((clicks[0]?.y as number) - 1.62) < 1e-9, JSON.stringify(clicks));
+    sent.length = 0;
+    client.write("use_entity", { target: 9, mouse: 1, sneaking: false });
+    tick(s);
+    await flush();
+    assert("a blow stays one packet", sent.filter((q) => q.name === "use_entity").length === 1);
+  }
+
   // sneaking has its own packet next to the input on 1.21.2-1.21.5
   {
     const { sent, tick } = fakeBot("1.21.4");
