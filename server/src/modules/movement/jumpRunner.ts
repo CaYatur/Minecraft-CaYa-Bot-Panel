@@ -170,6 +170,9 @@ export interface TravelHooks {
   stillWanted?(): boolean;
 }
 
+/** A plan with less to spare only works from some of the spots a few millimetres round its start (see JumpSolver.solve). */
+const STEADY = 0.015;
+
 /**
  * Take one jump between two floors. "none": there is no such jump, the bot has not moved.
  * "stuck": the start spot could not be reached. "missed": it jumped and came down elsewhere.
@@ -205,19 +208,20 @@ async function leap(
         if (!(await hangAt(bot, terrain, from, { cancelled }))) return cancelled() ? "missed" : "stuck";
       } else await onTicks(bot, { cancelled }, 20, () => bot.entity.onGround && slow(bot));
       if (cancelled()) return "missed";
-      // straight from here when that works well enough, else from the best spot of the platform
+      // straight from here when that works well enough, else from the best spot of the platform;
+      // after standing on that spot went wrong once, any way from here will do
       let solver = new JumpSolver(bot, a, terrain);
-      let plan = await think(solver.solve(a, b, { from: { ...bot.entity.position }, yaw: bot.entity.yaw, hanging, grab }), cancelled);
-      if (!plan || (plan.margin < 0.08 && !hanging)) {
+      let plan = await think(solver.solve(a, b, { from: { ...bot.entity.position }, yaw: bot.entity.yaw, effort: attempt ? 4 : 1, hanging, grab }), cancelled);
+      if (!plan || (plan.margin < 0.08 && !hanging && !attempt)) {
         for (const effort of hanging ? [4] : [1, 4]) {
           const other = new JumpSolver(bot, a, terrain);
           const start = hanging ? { from: { ...bot.entity.position }, hanging } : { near: { ...bot.entity.position } };
           const better = await think(other.solve(a, b, { ...start, yaw: bot.entity.yaw, effort, grab }), cancelled);
-          if (better && (!plan || better.margin > plan.margin + 0.02)) {
+          if (better && (!plan || better.margin > plan.margin + 0.02 || (plan.margin < STEADY && better.margin >= STEADY))) {
             plan = better;
             solver = other;
           }
-          if (plan) break;
+          if (plan && plan.margin >= STEADY) break;
         }
       }
       if (cancelled()) return "missed";
