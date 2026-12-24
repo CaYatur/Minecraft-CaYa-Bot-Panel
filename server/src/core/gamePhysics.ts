@@ -77,7 +77,7 @@ interface AttributeLib {
 }
 
 export interface GameRules {
-  /** attribute names can be trusted (1.21.5+, see protocolCompat) */
+  /** the server tells jump strength, step height and the like (1.21+, see protocolCompat) */
   attributes: boolean;
   /** what a block does to a player inside it is applied at the end of the tick (1.21.2+) */
   lateEffects: boolean;
@@ -143,7 +143,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
   const boxOf = (p: Vec3) => boxAt(p, physics.playerHalfWidth, physics.playerHeight);
 
   const attr = (s: PhysState, name: string, otherwise: number): number => {
-    const v = rules.attributes ? s.attributes?.[`minecraft:${name}`] : undefined;
+    const all = rules.attributes ? s.attributes : undefined;
+    const v = all?.[`minecraft:${name}`] ?? all?.[`minecraft:generic.${name}`] ?? all?.[`minecraft:player.${name}`];
     if (!v) return otherwise;
     const n = attribute.getAttributeValue(v);
     return Number.isFinite(n) ? n : otherwise;
