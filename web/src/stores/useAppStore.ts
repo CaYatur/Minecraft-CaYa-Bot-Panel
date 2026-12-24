@@ -55,6 +55,8 @@ interface AppState {
   setChatHistory(botId: string, entries: ChatEntry[]): void;
   setChatQueue(botId: string, n: number): void;
   addLog(e: LogEntry): void;
+  /** what the server kept, on opening the page or after the connection was gone */
+  setLogHistory(entries: LogEntry[]): void;
   toast(level: Toast["level"], message: string): void;
   dismissToast(id: number): void;
   setLocalePreference(pref: LocalePreference): void;
@@ -157,6 +159,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       const logs = [...st.logs, e];
       if (logs.length > LOG_CAP) logs.splice(0, logs.length - LOG_CAP);
       return { logs };
+    }),
+
+  setLogHistory: (entries) =>
+    set((st) => {
+      // entries that came in while the answer was on its way are not in it
+      const last = entries[entries.length - 1]?.ts ?? 0;
+      return { logs: [...entries, ...st.logs.filter((l) => l.ts > last)].slice(-LOG_CAP) };
     }),
 
   toast: (level, message) => {

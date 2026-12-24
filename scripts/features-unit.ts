@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
-import { clockDue } from "../server/src/modules/automation/RuleEngine";
+import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
 import { nextPair } from "../server/src/modules/village/breed";
@@ -26,6 +26,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const monday8 = new Date(2026, 11, 21, 8, 5);
 assert("clock: the minute matches", clockDue({ at: "08:05" }, monday8) && clockDue({ at: "8:05", days: [] }, monday8));
 assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && !clockDue({ at: "20:05" }, monday8));
+{
+  // two bots and one rule for all of them, ten seconds apart
+  const engine = new RuleEngine({ bots: new Map() } as never) as unknown as { rateOk(rule: object, bot: string): boolean };
+  const rule = (type: string) => ({ id: type, trigger: { type }, cooldownMs: 10_000, maxTriggersPerMinute: 2 });
+  assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
+  assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
+}
 assert("clock: weekdays", clockDue({ at: "08:05", days: [1] }, monday8) && !clockDue({ at: "08:05", days: [0, 6] }, monday8));
 assert("clock: a wrong time never runs", !["", "25:00", "8", "08:5", "08:05:00"].some((at) => clockDue({ at }, monday8)) && !clockDue({}, monday8));
 
@@ -74,6 +81,17 @@ const offer: Offer = { index: 2, give: [{ name: "emerald", count: 5 }, { name: "
 const ask = { get: "", give: "", offer: null, maxPrice: 0 };
 assert("trade: by what comes and what goes", wanted(offer, { ...ask, get: "enchanted_book" }) && wanted(offer, { ...ask, give: "book" }) && !wanted(offer, { ...ask, get: "enchanted_book", give: "wheat" }) && !wanted(offer, ask));
 assert("trade: too dear, sold out, other number", !wanted(offer, { ...ask, get: "enchanted_book", maxPrice: 4 }) && !wanted({ ...offer, left: 0 }, { ...ask, offer: 2 }) && !wanted(offer, { ...ask, offer: 1 }) && wanted(offer, { ...ask, offer: 2 }));
+{
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const oldBot = (v: string) => ({ registry: require("prismarine-registry")(v) }) as never;
+  const data = (at: number, value: unknown) => Object.assign([], { [at]: value });
+  assert(
+    "trade: jobs before 1.14 are numbers",
+    professionOf({ metadata: data(13, 3) }, oldBot("1.12.2")) === "blacksmith" && professionOf({ metadata: data(16, 0) }, oldBot("1.8.8")) === "farmer" && professionOf({ metadata: data(12, 5) }, oldBot("1.9.4")) === "nitwit"
+  );
+  const young = (v: string, at: number, value: unknown) => isBaby(oldBot(v), { name: "cow", height: 1.4, metadata: data(at, value) } as never);
+  assert("breed: babies on every version", young("1.8.8", 12, -100) && !young("1.8.8", 12, 0) && young("1.12.2", 12, true) && young("1.14.4", 14, true) && young("1.16.5", 15, true) && young("1.18.2", 16, true) && !young("1.18.2", 16, false));
+}
 assert("trade: no data means no job", professionOf({ metadata: [] }) === "none" && professionOf({ metadata: [null, { villagerProfession: 9 }] }) === "librarian");
 const table = [{ level: 3 }, { level: 15 }, { level: 30 }];
 assert("enchant: the best the bot can pay", chooseOffer(table, 40, 9, 0) === 2 && chooseOffer(table, 20, 9, 0) === 1 && chooseOffer(table, 40, 1, 0) === 0);

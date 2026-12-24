@@ -1,5 +1,5 @@
 import { io } from "socket.io-client";
-import { setApiSocketId } from "./api";
+import { api, setApiSocketId } from "./api";
 import { refreshAuth, useAuth } from "./auth";
 import { useAppStore } from "../stores/useAppStore";
 import { EV } from "./events";
@@ -24,6 +24,10 @@ const store = () => useAppStore.getState();
 socket.on("connect", () => {
   if (socket.id) setApiSocketId(socket.id);
   store().setConnected(true);
+  void api
+    .get<LogEntry[]>("/api/logs?limit=1000")
+    .then((entries) => store().setLogHistory(entries))
+    .catch(() => {});
 });
 socket.on("disconnect", (reason) => {
   store().setConnected(false);

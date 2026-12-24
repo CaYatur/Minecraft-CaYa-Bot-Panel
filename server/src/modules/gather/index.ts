@@ -7,6 +7,7 @@ import { creativeEnsureItem } from "../build/creative";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { ensureMovement, runGoto, type GotoOptions } from "../movement";
 import { ringSearch } from "./ringSearch";
+import { isLogName, isPartOfHouse } from "./trees";
 // caya-build-resource-storage-v1: gather
 import { collectDropsAfterDig, runSmartCollectBlock, runSmartCollectDrops } from "./smartGather";
 
@@ -131,7 +132,7 @@ export class GatherService {
   ) {
     const bot = this.requireBot();
     const match = (name: string) =>
-      logType ? name === logType : LOG_BLOCKS.has(name) || name.endsWith("_log") || name.endsWith("_stem");
+      logType ? name === logType : LOG_BLOCKS.has(name) || isLogName(name);
     const countNow = () => this.countItems(bot, match);
     const start = countNow();
     const target = countMode === "add" ? start + Math.max(1, amount) : Math.max(1, amount);
@@ -326,7 +327,11 @@ export class GatherService {
       }
       if (partOfBuild(bot, current)) continue;
       const key = posKey(current.position);
-      if ((blocked.get(key) ?? 0) >= 2) continue;
+      if (unique.has(key) || (blocked.get(key) ?? 0) >= 2) continue;
+      if (isPartOfHouse(current, (p) => bot.blockAt(p), match)) {
+        blocked.set(key, 2); // somebody lives there
+        continue;
+      }
       unique.set(key, current);
     }
 
@@ -639,7 +644,7 @@ export class GatherService {
       const air = bot.blockAt(base);
       if (!dirt || !air || air.boundingBox !== "empty") return;
       const above = bot.blockAt(base.offset(0, 1, 0));
-      if (above && (above.name.endsWith("_log") || above.name.endsWith("_stem"))) return;
+      if (above && isLogName(above.name)) return;
       if (!isPlantableGround(dirt.name, wanted)) return;
 
       const liveSap = bot.inventory.items().find((item) => item.name === wanted);

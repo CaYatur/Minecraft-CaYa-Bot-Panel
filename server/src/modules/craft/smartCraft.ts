@@ -1,8 +1,13 @@
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { runGoto } from "../movement";
 import { withdrawBuildMaterials } from "../build/storage";
+import { equipBestToolForBlock } from "../build/tools";
+import { digCancelable, partOfBuild } from "../build/place";
+import { isNaturalGround } from "../gather/smartGather";
+import { portableSpots } from "./portable";
 import type { CraftPlanStep } from "./index";
 
 interface RecipeDelta {
@@ -401,6 +406,18 @@ export async function runSmartCraftInline(
   }
 }
 
+/** A furnace of the bot's own, put down here: the one it carries, or one made of cobblestone it has. */
+export async function borrowFurnace(instance: BotInstance, token: TaskToken, report: ProgressFn): Promise<{ block: Block; takeBack(): Promise<void> }> {
+  const bot = requireBot(instance);
+  if (!countItem(bot, "furnace")) {
+    if (countItem(bot, "cobblestone") < 8 && countItem(bot, "cobbled_deepslate") < 8 && countItem(bot, "blackstone") < 8) throw new Error("No furnace nearby and not enough cobblestone");
+    await runSmartCraftInline(instance, "furnace", 1, token, report);
+  }
+  const ctx: SmartCraftContext = { instance, bot, token, report, stack: new Set(), stepsDone: 0, reserved: new Map() };
+  const placed = await placePortableBlock(ctx, "furnace");
+  return { block: placed.block as Block, takeBack: () => cleanupPortableBlock(ctx, "furnace", placed.position) };
+}
+
 async function ensureItem(
   ctx: SmartCraftContext,
   itemName: string,
@@ -585,45 +602,59 @@ async function placePortableBlock(
     y: number;
     z: number;
   };
-  const bx = Math.floor(bot.entity.position.x);
-  const by = Math.floor(bot.entity.position.y);
-  const bz = Math.floor(bot.entity.position.z);
-  const offsets = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-    [1, 1],
-    [-1, -1]
-  ];
+  const look = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z) as never, false);
+  const settle = async () => {
+    bot.pathfinder?.setGoal(null);
+    bot.clearControlStates();
+    for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50);
+    await sleep(90);
+  };
 
-  for (const [dx, dz] of offsets) {
-    const target = new Vec3(bx + dx!, by, bz + dz!);
-    const supportPos = new Vec3(target.x, target.y - 1, target.z);
-    const targetBlock = bot.blockAt(target as never);
-    const support = bot.blockAt(supportPos as never);
-    if (!support || support.name.includes("air") || support.name === "water" || support.name === "lava") continue;
-    if (targetBlock && !targetBlock.name.includes("air")) continue;
-
-    const item = bot.inventory.items().find((entry) => entry.name === itemName);
-    if (!item) throw new Error(`${itemName} not in inventory`);
-    try {
-      bot.pathfinder?.setGoal(null);
-      bot.clearControlStates();
-      await sleep(90);
-      await bot.equip(item, "hand");
-      await bot.lookAt(support.position.offset(0.5, 0.8, 0.5), false);
-      await bot.placeBlock(support, new Vec3(0, 1, 0) as never);
-      await sleep(120);
-      const placed = bot.blockAt(target as never);
-      if (placed?.name === itemName) {
-        return { block: placed, position: { x: target.x, y: target.y, z: target.z } };
+  const tryPlace = async () => {
+    await settle();
+    // a refused place shows within the first few; more would only cost time
+    for (const spot of portableSpots(bot.entity.position, look).slice(0, 6)) {
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      const item = bot.inventory.items().find((entry) => entry.name === itemName);
+      if (!item) throw new Error(`${itemName} not in inventory`);
+      const { cell, on, side } = spot;
+      const support = look(on.x, on.y, on.z);
+      if (!support) continue;
+      try {
+        await bot.equip(item, "hand");
+        await bot.placeBlock(support, new Vec3(side.x, side.y, side.z) as never);
+        await sleep(120);
+      } catch {
+        // the next place
       }
-    } catch {
-      // sonraki safe yüzey
+      const placed = look(cell.x, cell.y, cell.z);
+      if (placed?.name === itemName) return { block: placed, position: cell };
+    }
+    return null;
+  };
+
+  const first = await tryPlace();
+  if (first) return first;
+
+  // Closed in, in a pit it dug for example: make room in the wall, at the height of its head.
+  if (ctx.instance.config.movement.canDig !== false) {
+    const feet = bot.entity.position.floored();
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const wall = look(feet.x + dx, feet.y + 1, feet.z + dz);
+      if (!wall || !isNaturalGround(wall.name) || partOfBuild(bot, wall) || !bot.canDigBlock(wall)) continue;
+      // sand and gravel, or water, would come in after it
+      if (/sand|gravel|water|lava/.test(look(feet.x + dx, feet.y + 2, feet.z + dz)?.name ?? "")) continue;
+      try {
+        await digCancelable(bot, wall, token);
+        await sleep(150);
+      } catch {
+        continue;
+      }
+      const placed = await tryPlace();
+      if (placed) return placed;
     }
   }
-  throw new Error(`${itemName} no safe temporary spot found for`);
+  throw new Error(`No room here to put down a ${itemName.replace(/_/g, " ")}.`);
 }
 
 async function hardenConcreteToTarget(
@@ -829,6 +860,12 @@ async function cleanupPortableBlock(
     bot.pathfinder?.setGoal(null);
     bot.clearControlStates();
     await sleep(80);
+    await equipBestToolForBlock(bot, block);
+    if (!block.canHarvest(bot.heldItem?.type ?? null)) {
+      // broken by hand a furnace is gone: standing here it is still of use
+      ctx.instance.getLogger().info(`The ${expectedName} stays at ${position.x}, ${position.y}, ${position.z}`, "no pickaxe to take it along");
+      return;
+    }
     await bot.dig(block);
     await sleep(120);
     await ctx.instance.gather.runCollectDrops(expectedName, 7, { cancelled: false }, () => {});

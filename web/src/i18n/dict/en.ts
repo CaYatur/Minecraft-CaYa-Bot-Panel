@@ -1379,6 +1379,7 @@ export const en: MessageTree = {
       villager: "Villager",
       none: "No job",
       armorer: "Armorer",
+      blacksmith: "Blacksmith",
       butcher: "Butcher",
       cartographer: "Cartographer",
       cleric: "Cleric",

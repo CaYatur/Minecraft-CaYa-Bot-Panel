@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
+import { installLibraryFixes } from "./libraryFixes";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
 import {
@@ -50,6 +51,7 @@ import { FarmService } from "../modules/farm";
 import { GatherService } from "../modules/gather";
 import { snapshotInventory, usedMainSlots } from "../modules/inventory";
 import { depositToChest, withdrawFromChest } from "../modules/inventory/chestOps";
+import { runFetch } from "../modules/inventory/fetch";
 import { snapshotWindow, type WindowSnapshot } from "../modules/window";
 import { restoreDefaultMovement, runFollow, runGoto, runGotoPlayer, runParkourGoto, stopMovement } from "../modules/movement";
 import { SurvivalService } from "../modules/survival";
@@ -1069,34 +1071,7 @@ export class BotInstance extends EventEmitter {
   private enqueueFetch(item: string, count: number, player: string) {
     return this.tasks.enqueue(
       { type: "fetch", label: `fetch: ${item}×${count} → ${player || "?"}`, priority: PRIORITY.USER, params: { item, count, player }, requeueOnPreempt: true },
-      () => async (token, report) => {
-        report({ done: 0, total: 3, label: "prepare" });
-        const bot = this.bot;
-        if (!bot || this.status !== "online") throw new Error("Bot offline");
-        // Nested enqueue does not wait — continue if held; otherwise clear error (mine/craft/withdraw first)
-        const have = bot.inventory.items().filter((i) => i.name.includes(item)).reduce((s, i) => s + i.count, 0);
-        if (have < count) {
-          throw new Error(
-            `Not enough ${item} in inventory (${have}/${count}). Withdraw / mine / craft first, then fetch.`
-          );
-        }
-        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-        report({ done: 1, total: 3, label: "goto player" });
-        if (player) {
-          await runGotoPlayer(this, player, 2, token, report);
-        } else {
-          throw new Error("Target player name required for fetch");
-        }
-        report({ done: 2, total: 3, label: "drop" });
-        const stack = bot.inventory.items().find((i) => i.name.includes(item));
-        if (!stack) throw new Error(`Item disappeared: ${item}`);
-        try {
-          await bot.toss(stack.type, null, Math.min(count, stack.count));
-        } catch (e) {
-          throw new Error(`Toss failed: ${e instanceof Error ? e.message : e}`);
-        }
-        report({ done: 3, total: 3, label: "getir bitti" });
-      }
+      () => (token, report) => runFetch(this, item, count, player, token, report)
     );
   }
 
@@ -1249,6 +1224,7 @@ export class BotInstance extends EventEmitter {
     );
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
+    installLibraryFixes(bot!);
     this.hookCommandTree(bot!);
     this.hookBotEvents(bot!);
   }

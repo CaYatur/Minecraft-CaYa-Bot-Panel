@@ -70,8 +70,13 @@ export function knownVillagers(bot: Bot): KnownVillager[] {
   return [...(memory.get(bot)?.values() ?? [])].sort((a, b) => a.id - b.id);
 }
 
+/** Jobs before 1.14, by number. */
+const OLD_JOBS = ["farmer", "librarian", "cleric", "blacksmith", "butcher", "nitwit"];
+
 /** A villager without a job never sends its data: that is the default the server leaves out. */
-export function professionOf(e: { metadata?: unknown }): string {
+export function professionOf(e: { metadata?: unknown }, bot?: Pick<Bot, "registry">): string {
+  const from = (v: string) => (bot?.registry as { version?: { ">="?: (v: string) => boolean } } | undefined)?.version?.[">="]?.(v) ?? true;
+  if (!from("1.14")) return OLD_JOBS[Number((e.metadata as unknown[] | undefined)?.[from("1.10") ? 13 : from("1.9") ? 12 : 16] ?? 0)] ?? "farmer";
   const data = (e.metadata as unknown[] | undefined)?.find((m) => m && typeof m === "object" && "villagerProfession" in m) as { villagerProfession: number } | undefined;
   return data ? (PROFESSIONS[data.villagerProfession] ?? "villager") : "none";
 }
@@ -127,10 +132,29 @@ async function tradeOnce(bot: Bot, w: VillagerWindow, index: number, token: Task
   }
   await sleep(60); // the last slot of the same answer
   const paid = w.slots[0]!.count;
-  const click = bot.clickWindow(2, 0, 0);
   let failed: unknown;
-  click.catch((e) => (failed = e));
-  const gone = await until(() => Boolean(failed) || (w.slots[0]?.count ?? 0) < paid, 4000, token);
+  let taken = false;
+  bot.clickWindow(2, 0, 0).then(
+    () => (taken = true),
+    (e) => (failed = e)
+  );
+  // before 1.17 the server only confirms the click, and the client works out what is left on the counter
+  const silent = !own.supportFeature("setSlotAsTransaction");
+  const gone = await until(() => Boolean(failed) || (silent ? taken : (w.slots[0]?.count ?? 0) < paid), 4000, token);
+  if (silent && gone && !failed) {
+    const pay = (slot: number, price: number) => {
+      const lying = w.slots[slot];
+      if (!lying) return 0;
+      lying.count -= price;
+      if (lying.count <= 0) w.slots[slot] = null;
+      return Math.max(0, lying.count);
+    };
+    const first = pay(0, t.realPrice) >= t.realPrice;
+    const second = !t.hasItem2 || pay(1, t.inputItem2!.count) >= t.inputItem2!.count;
+    // the next one lies ready when the rest still covers the price
+    if (first && second && t.nbTradeUses + 1 < t.maximumNbTradeUses) w.slots[2] = Object.assign(Object.create(Object.getPrototypeOf(t.outputItem)), t.outputItem, { slot: 2 });
+    else w.slots[2] = null;
+  }
   if (failed || !gone) throw new Error("The server refused the trade.");
   t.nbTradeUses++;
   if (t.nbTradeUses >= t.maximumNbTradeUses) t.tradeDisabled = true;
@@ -161,12 +185,12 @@ export async function runTrade(inst: BotInstance, opts: TradeOpts, state: { made
   let why = "";
   const todo = Object.values(bot.entities)
     .filter((e) => e.name === "villager" && e.isValid && e.position.distanceTo(bot.entity.position) <= opts.radius)
-    .filter((e) => (opts.villager === null ? !isBaby(bot, e) && !["none", "nitwit"].includes(professionOf(e)) : e.id === opts.villager))
+    .filter((e) => (opts.villager === null ? !isBaby(bot, e) && !["none", "nitwit"].includes(professionOf(e, bot)) : e.id === opts.villager))
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
   if (!todo.length) throw new Error(opts.villager === null ? `No villager with a job within ${opts.radius} blocks.` : "This villager is no longer nearby.");
 
   const visit = async (e: Entity): Promise<void> => {
-    say(`walking to a ${professionOf(e)}`);
+    say(`walking to a ${professionOf(e, bot)}`);
     if (!(await gates.arrive(inst, () => (e.isValid ? e.position : null), 3, token, say))) {
       why ||= "A villager could not be reached.";
       return;
@@ -189,7 +213,7 @@ export async function runTrade(inst: BotInstance, opts: TradeOpts, state: { made
     const remember = () =>
       book.set(e.id, {
         id: e.id,
-        profession: professionOf(e),
+        profession: professionOf(e, bot),
         x: Math.floor(e.position.x),
         y: Math.floor(e.position.y),
         z: Math.floor(e.position.z),
