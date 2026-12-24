@@ -392,7 +392,8 @@ async function stepOntoFloor(bot: Bot, terrain: Terrain, f: Floor, cancelled: ()
 export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | null> {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online") return null;
-  if (instance.config.movement.allowSprint === false || !parkourFromMovement(instance.config.movement).sprintJumps) return null;
+  const cfg = parkourFromMovement(instance.config.movement);
+  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false) return null;
   const floors = new Floors(bot);
   const from = stands(bot) ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;

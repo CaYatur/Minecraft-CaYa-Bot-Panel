@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
-import { halt, playPlan, standAt, think } from "../server/src/modules/movement/jumpRunner";
+import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -20,6 +20,8 @@ let VERSION = "";
 let library = false;
 /** what the server says a jump is worth, 0 for the usual */
 let strength = 0;
+/** too hungry to sprint */
+let hungry = false;
 /** a computer that takes so many ms for each step of the physics, by its own clock */
 let stepMs = 0;
 let clock = 0;
@@ -70,7 +72,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
   physics.playerHalfWidth = Math.fround(0.6) / 2;
   const { rules } = compatInfoFor(VERSION);
   const lastStep = { sneak: false };
-  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules, () => false, () => lastStep.sneak);
+  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules, () => false, () => lastStep.sneak, () => hungry);
   if (stepMs) {
     const simulate = physics.simulatePlayer;
     physics.simulatePlayer = (...a: unknown[]) => {
@@ -118,8 +120,7 @@ function solve(cells: Cell[], from: [number, number, number], to: [number, numbe
 
 /** Play the keys through the engine from scratch, with nothing of the planner in between. */
 function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, moving?: Moving) {
-  const keys = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
-  const s = new PlayerState(bot, keys);
+  const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
   s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
   s.vel = moving ? new Vec3(moving.vel.x, moving.vel.y, moving.vel.z) : new Vec3(0, -0.08 * Math.fround(0.98), 0);
   s.onGround = moving ? moving.onGround : !hanging;
@@ -130,7 +131,7 @@ function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, 
   let fair = true;
   let off = 0;
   plan.inputs.forEach((k, t) => {
-    Object.assign(keys, { forward: k.forward, back: k.back, jump: k.jump, sprint: k.sprint, sneak: k.sneak });
+    Object.assign(s.control, { forward: k.forward, back: k.back, jump: k.jump, sprint: k.sprint, sneak: k.sneak });
     if ((k.sprint && !k.forward) || (k.forward && k.back) || (k.sprint && k.sneak)) fair = false;
     s.yaw = k.yaw;
     const vy = s.vel.y;
@@ -354,6 +355,13 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
     lands("2 up when the server lets it jump higher", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0], { x: [2, 8], y: 2 });
     strength = 0;
   }
+  if (rules.slowsOnSoftGround) {
+    // the bot can go down to that at any time: what it is offered then has to work at a walk
+    hungry = true;
+    lands("a gap of 1 for a bot too hungry to sprint", [...run, ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+    refuses("no gap of 4 for it", [...run, ...far(5)], [0, 0, 0], [5, 0, 0]);
+    hungry = false;
+  }
   refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
   refuses("a wide ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...[-2, -1, 0, 1, 2].flatMap((z) => row(-9, 10, 2, z))], [0, 0, 0], [4, 0, 0]);
 
@@ -573,6 +581,42 @@ async function main() {
     });
     assert("a small step back is a small one", back.x < 0.44 && back.x > 0.34, String(back.x));
     assert("and the run is planned as it will be, standing up", shifts[0] === shifts[1], shifts.join());
+  }
+
+  {
+    // the whole jump with the bot's own settings, from a platform round a pillar onto the next one
+    const neo = [...run, ...wall(1), ...far(2)];
+    const jump = async (movement: Record<string, unknown>, way: "jump" | "route") => {
+      const bot = botIn(neo, [-1.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      const quiet = () => {};
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      const walk = new Movements(bot as never);
+      walk.canDig = false;
+      walk.allowParkour = false;
+      walk.scafoldingBlocks = [];
+      walk.allow1by1towers = false;
+      (bot as unknown as { pathfinder: { setMovements(m: unknown): void } }).pathfinder.setMovements(walk);
+      const token = { cancelled: false } as never;
+      let result: boolean | null | undefined;
+      let keys = 0;
+      const work = (way === "jump" ? takePlannedJump(instance, { x: 2, y: 64, z: 0 }, token) : travelByJumps(instance, new goals.GoalNear(4, 64, 0, 3), token, { walkingMoves: () => walk, walkTo: async () => {} })).then((r) => (result = r));
+      for (let t = 0; t < 1500 && result === undefined; t++) {
+        tick();
+        if (["forward", "back", "jump"].some((k) => live.getControlState(k))) keys++;
+        live.emit("physicsTick");
+        await new Promise((next) => (t % 40 !== 39 ? setImmediate(next) : setTimeout(next, 60)));
+      }
+      await work;
+      return { result, keys, x: live.entity.position.x, y: live.entity.position.y - 64 };
+    };
+    for (const way of ["jump", "route"] as const) {
+      const on = await jump({}, way);
+      assert(`a neo from the first look to the landing, as a ${way}`, on.result === true && on.x > 1.7 && on.y === 0, JSON.stringify(on));
+      const off = await Promise.all([{ allowParkour: false }, { parkourSprint: false }, { allowSprint: false }].map((m) => jump(m, way)));
+      assert("and nothing at all with parkour, long jumps or sprinting switched off", off.every((r) => !r.result && r.keys === 0 && r.x === -1.5), JSON.stringify(off));
+    }
   }
 
   {
