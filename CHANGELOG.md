@@ -56,6 +56,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
 - **Rules with an advanced flow** were listed with nothing after THEN, and two hints in the English panel were in Turkish.
+- **Stopped bots** kept their memory, about 20 MB each, and their movement timer went on running until the panel was closed. Both end with the bot now.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
 ## 3.0.10 — 2026-12-22

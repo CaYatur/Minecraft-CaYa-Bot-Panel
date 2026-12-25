@@ -5,6 +5,7 @@
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
 import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
+import { BotInstance } from "../server/src/core/BotInstance";
 import { TickPacer } from "../server/src/core/tickPacer";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
@@ -505,6 +506,28 @@ async function main() {
     client.write("entity_action", { entityId: 1, actionId: 3, jumpBoost: 0 });
     assert("CAYA_PROTOCOL_COMPAT=off leaves packets alone", sent[0]?.params.actionId === 3);
     delete process.env.CAYA_PROTOCOL_COMPAT;
+  }
+
+  // a stopped bot: whoever tidies up at the end of the connection is told before the listeners go
+  {
+    const calls: string[] = [];
+    const teardown = (ended: boolean) => {
+      calls.length = 0;
+      const bot = Object.assign(new EventEmitter(), { _client: new EventEmitter() });
+      const onEnd = () => void calls.push("panel");
+      bot.on("end", () => {
+        throw new Error("one that fails");
+      });
+      bot.on("end", onEnd);
+      bot.on("end", (why) => void calls.push(`timer ${why}`));
+      const stub = { detach() {}, onDisconnect() {} };
+      const me = { bot, onEnd, config: { id: "x", auth: "offline" }, viaLease: { release: () => calls.push("bridge") }, combat: stub, survival: stub, build: stub, emit() {}, clearServerCommands() {} };
+      (BotInstance.prototype as unknown as { teardownBot(ended?: boolean): void }).teardownBot.call(me, ended);
+      return { left: bot.listenerCount("end"), gone: me.bot === null, calls: calls.join() };
+    };
+    const stopped = teardown(false);
+    assert("a stopped bot tidies up once and the panel does not take it for a lost connection", stopped.gone && stopped.left === 0 && stopped.calls === "bridge,timer stopped", JSON.stringify(stopped));
+    assert("a connection that ended by itself is not told twice", teardown(true).calls === "bridge");
   }
 
   await clickChecks();

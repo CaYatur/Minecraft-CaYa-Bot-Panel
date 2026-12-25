@@ -128,6 +128,7 @@ export class BotInstance extends EventEmitter {
   protocolCompat: ProtocolCompatHandle | null = null;
   /** ViaProxy in use by the current connection (newer server than mineflayer speaks). */
   private viaLease: ProxyLease | null = null;
+  private onEnd: ((reason: unknown) => void) | null = null;
   /** Bumped by every connect/stop so a slow ping or ViaProxy start cannot reconnect a stopped bot. */
   private connectSeq = 0;
   private invTimer: NodeJS.Timeout | null = null;
@@ -1379,7 +1380,7 @@ export class BotInstance extends EventEmitter {
       this.scheduleReconnect();
     });
 
-    bot.on("end", (reason: unknown) => {
+    bot.on("end", (this.onEnd = (reason: unknown) => {
       this.viaLease?.release();
       this.viaLease = null;
       const closed = chatComponentToText(reason) || (typeof reason === "string" ? reason : "") || this.runtime.kickReason || "closed";
@@ -1395,14 +1396,14 @@ export class BotInstance extends EventEmitter {
       markSessionEnd(this.config.id, { kind, text: redactGameCommand(closed) });
       this.spawnedAt = null;
       this.stopAntiAfk();
-      this.teardownBot();
+      this.teardownBot(true);
       if (this.devicePromptOpen) this.closeDevicePrompt({ ok: false, errorCode: this.runtime.errorCode ?? "auth.failed" });
       if (this.wantsRunning) {
         this.scheduleReconnect();
       } else {
         this.setStatus("stopped");
       }
-    });
+    }));
 
     /**
      * Sohbet (Paper / plugin akıllı parse):
@@ -1649,7 +1650,8 @@ export class BotInstance extends EventEmitter {
     return true;
   }
 
-  private teardownBot() {
+  /** @param ended the connection ended by itself: everybody who waits for that is told by the library */
+  private teardownBot(ended = false) {
     if (this.posTimer) {
       clearInterval(this.posTimer);
       this.posTimer = null;
@@ -1676,7 +1678,21 @@ export class BotInstance extends EventEmitter {
     if (this.config.auth === "microsoft" && accountId) this.authBridge?.seal(accountId);
     const bot = this.bot;
     this.bot = null;
+    this.viaLease?.release();
+    this.viaLease = null;
     if (bot) {
+      // The end of the connection comes only after the listeners are gone. Who waits for it to tidy up is told
+      // now; otherwise the movement timer of every stopped bot ran on for ever and kept the whole bot in memory.
+      if (!ended)
+        for (const tidy of bot.listeners("end")) {
+          if (tidy === this.onEnd) continue;
+          try {
+            tidy.call(bot, "stopped");
+          } catch {
+            /* the others still get their turn */
+          }
+        }
+      this.onEnd = null;
       try {
         bot.removeAllListeners();
       } catch {

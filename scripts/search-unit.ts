@@ -2,8 +2,10 @@
  * The faster route search has to find exactly what the library finds: kept blocks (blockCache.ts),
  * remembered cells, shared time and the shortened walk check (searchBudget.ts). No Minecraft server.
  */
+import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { installBlockCache } from "../server/src/core/blockCache";
+import { installStateGuard } from "../server/src/core/stateGuard";
 import { installShiftedBlocks, shiftAt } from "../server/src/core/shiftedBlocks";
 import { installNearestBlocks } from "../server/src/core/nearestBlocks";
 import { installSearchBudget, SearchBudget, stopWhenStill } from "../server/src/core/searchBudget";
@@ -263,6 +265,21 @@ for (const version of ["1.14.4", "1.21.11"]) {
     return hits(x + 0.40625 + dx, px) && hits(z + 0.40625 + dz, pz);
   };
   assert("a bot that the server held up was held up by bamboo", on(14178, 14026, 14178.85, 14026.47) && on(14004, 14155, 14004.785, 14155.476));
+}
+
+console.log("a broken look is reported by the bot it belongs to");
+{
+  const named: string[] = [];
+  const [one, two] = ["one", "two"].map((name) => {
+    const { world } = worldOf(registryOf("1.21.11"), () => undefined);
+    const bot = Object.assign(new EventEmitter(), { world, entities: {}, _client: new EventEmitter() });
+    installStateGuard(bot as never, () => void named.push(name));
+    return world;
+  });
+  const bad = () => new Vec3(NaN, 0, 0);
+  const hit = two.raycast(new Vec3(0, 5, 0), bad(), 10);
+  one.raycast(bad(), new Vec3(1, 0, 0), 10);
+  assert("it hits nothing, and the second bot's report has the second bot's name", hit === null && named.join() === "two,one", named.join());
 }
 
 console.log(failures ? `\nsearch unit FAILED (${failures})` : "\nsearch unit passed");
