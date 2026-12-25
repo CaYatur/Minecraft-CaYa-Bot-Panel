@@ -52,7 +52,7 @@ import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
-import { applyTransform, normalizeRotateY } from "../server/src/modules/build/transform";
+import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
 import { canPlaceFromHere, itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
@@ -987,6 +987,28 @@ async function main() {
   const mirrored = applyTransform([{ dx: 1, dy: 2, dz: 0, name: "chest", properties: { facing: "east" } }], { mirrorX: true });
   const chest = mirrored.blocks[0];
   assert("mirror X flips the chest to face west", chest?.dx === 0 && chest.dy === 0 && chest.properties?.facing === "west");
+  // what the game makes of these with /place template; only double chests it tears apart in a mirror
+  const states: Array<[string, Record<string, string>, Record<"90" | "180" | "270" | "x" | "z", string>]> = [
+    ["a sign", { rotation: "3" }, { "90": "7", "180": "11", "270": "15", x: "13", z: "5" }],
+    ["a crafter", { orientation: "up_east" }, { "90": "up_south", "180": "up_west", "270": "up_north", x: "up_west", z: "up_east" }],
+    ["a crafter on its side", { orientation: "north_up" }, { "90": "east_up", "180": "south_up", "270": "west_up", x: "north_up", z: "south_up" }],
+    ["a rail", { shape: "north_south" }, { "90": "east_west", "180": "north_south", "270": "east_west", x: "north_south", z: "north_south" }],
+    ["a curve", { shape: "south_east" }, { "90": "south_west", "180": "north_west", "270": "north_east", x: "south_west", z: "north_east" }],
+    ["a slope", { shape: "ascending_east" }, { "90": "ascending_south", "180": "ascending_west", "270": "ascending_north", x: "ascending_west", z: "ascending_east" }],
+    ["a stair in a corner", { shape: "outer_left" }, { "90": "outer_left", "180": "outer_left", "270": "outer_left", x: "outer_right", z: "outer_right" }],
+    ["a door", { hinge: "left" }, { "90": "left", "180": "left", "270": "left", x: "right", z: "right" }],
+    ["half a chest", { type: "right" }, { "90": "right", "180": "right", "270": "right", x: "left", z: "left" }],
+    ["a slab", { type: "top" }, { "90": "top", "180": "top", "270": "top", x: "top", z: "top" }],
+    ["a log", { axis: "x" }, { "90": "z", "180": "x", "270": "z", x: "x", z: "x" }]
+  ];
+  for (const [what, props, want] of states) {
+    const key = Object.keys(props)[0]!;
+    const got = Object.fromEntries([[90, false, false], [180, false, false], [270, false, false], [0, true, false], [0, false, true]].map(([rot, mx, mz]) => [rot ? String(rot) : mx ? "x" : "z", String(transformProperties(props, rot as RotateY, mx as boolean, mz as boolean)![key])]));
+    const both = transformProperties(props, 0, true, true)![key];
+    assert(`${what} is turned and mirrored like in the game`, JSON.stringify(got) === JSON.stringify(Object.fromEntries(Object.entries(got).map(([k]) => [k, want[k as "x"]]))) && both === want["180"], `${JSON.stringify(got)}, both mirrors ${both}`);
+  }
+  const vine = transformProperties({ north: "true", east: "false", south: "false", west: "true", up: "false" }, 90, true, false)!;
+  assert("a vine goes round with its wall", ["north", "east", "south", "west", "up"].map((k) => vine[k]).join() === "false,true,true,false,false", JSON.stringify(vine));
   assert("an empty schematic stays empty", applyTransform([]).blocks.length === 0 && applyTransform([]).width === 0);
   assert("only quarter turns are kept", normalizeRotateY(450) === 90 && normalizeRotateY(-90) === 270 && normalizeRotateY(45) === 0);
 
