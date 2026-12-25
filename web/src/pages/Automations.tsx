@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Settings2, X } from "lucide-react";
+import { Advanced } from "../components/Advanced";
+import { ANIMALS } from "../components/VillagePanel";
 import { ItemPicker } from "../components/ItemPicker";
 import { GuiActionFields } from "../components/automation/GuiActionFields";
 import {
@@ -43,6 +45,7 @@ interface ContextVarDoc {
 }
 
 interface Meta {
+  utcOffset?: number;
   triggers: MetaField[];
   actions: MetaField[];
   conditions?: MetaField[];
@@ -100,8 +103,31 @@ type ActRow = {
   slot?: number | string;
   button?: string;
   waitSeconds?: number | string;
+  deposit?: boolean;
+  animal?: string;
+  limit?: number | string;
+  get?: string;
+  give?: string;
+  maxPrice?: number | string;
+  minLevel?: number | string;
+  x1?: number | string;
+  y1?: number | string;
+  z1?: number | string;
+  x2?: number | string;
+  y2?: number | string;
+  z2?: number | string;
 };
 
+const DAYS = [1, 2, 3, 4, 5, 6, 0];
+/** Fields this form shows. Everything else in an action (coordinates, crop …) is kept as it was. */
+const ACT_FIELDS = new Set([
+  "type", "player", "text", "message", "level", "item", "block", "ore", "count", "countMode", "dropMode", "match", "respectKeepItems", "failIfMissing",
+  "requireCount", "radius", "distance", "mode", "filter", "seconds", "waypoint", "to", "hotbar", "slot", "button", "waitSeconds", "deposit",
+  "animal", "limit", "get", "give", "maxPrice", "minLevel",
+  "x1", "y1", "z1", "x2", "y2", "z2"
+]);
+/** Actions whose count means something else than an amount of items. */
+const OWN_COUNT: Record<string, number> = { fishing: 0, breed: 0, trade: 1 };
 const emptyCond = (): CondRow => ({ type: "task_idle" });
 
 export function Automations() {
@@ -118,7 +144,8 @@ export function Automations() {
 
   const [rules, setRules] = useState<Rule[]>([]);
   const [meta, setMeta] = useState<Meta | null>(null);
-  const [showBuilder, setShowBuilder] = useState(true);
+  // closed until asked for: the list of rules comes first
+  const [showBuilder, setShowBuilder] = useState(false);
   /** null = yeni kural; string = düzenlenen kural id */
   const [editingId, setEditingId] = useState<string | null>(null);
   const [ruleEnabled, setRuleEnabled] = useState(true);
@@ -137,6 +164,8 @@ export function Automations() {
   const [commandPrefix, setCommandPrefix] = useState("!");
   const [threshold, setThreshold] = useState(10);
   const [everyMs, setEveryMs] = useState(60_000);
+  const [at, setAt] = useState("08:00");
+  const [days, setDays] = useState<number[]>([]);
   const [radius, setRadius] = useState(16);
   const [source, setSource] = useState("all");
   const [item, setItem] = useState("oak_log");
@@ -274,6 +303,10 @@ export function Automations() {
       trigger.threshold = threshold;
     }
     if (triggerType === "interval") trigger.everyMs = everyMs;
+    if (triggerType === "clock") {
+      trigger.at = at;
+      if (days.length) trigger.days = days;
+    }
     if (triggerType === "item_count") {
       trigger.item = item;
       trigger.comparison = comparison;
@@ -326,7 +359,7 @@ export function Automations() {
 
     const mapActs = (list: ActRow[]) =>
       list.map((a) => {
-        const o: Record<string, unknown> = { type: a.type };
+        const o: Record<string, unknown> = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined && v !== ""));
         if (a.player != null && a.player !== "") o.player = a.player;
         if (a.text != null) o.text = a.text;
         if (a.message != null) o.message = a.message;
@@ -410,6 +443,7 @@ export function Automations() {
 
   const parseActs = (raw: Array<Record<string, unknown>> | undefined): ActRow[] =>
     (raw ?? []).map((a) => ({
+      ...a,
       type: String(a.type ?? "panel_notify"),
       player: a.player != null ? String(a.player) : undefined,
       text: a.text != null ? String(a.text) : undefined,
@@ -454,6 +488,8 @@ export function Automations() {
     setCommandPrefix(String(tr.commandPrefix ?? "!"));
     setThreshold(Number(tr.threshold ?? 10));
     setEveryMs(Number(tr.everyMs ?? 60_000));
+    setAt(String(tr.at ?? "08:00"));
+    setDays(Array.isArray(tr.days) ? tr.days.map(Number) : []);
     setRadius(Number(tr.radius ?? 16));
     setSource(String(tr.source ?? "all"));
     setItem(String(tr.item ?? "oak_log"));
@@ -553,6 +589,12 @@ export function Automations() {
     setEditorMode("advanced");
   };
 
+  const numField = (text: string, value: number | string, onValue: (v: string) => void) => (
+    <label className="flex flex-col gap-0.5 text-xs">
+      <span className="text-zinc-400">{text}</span>
+      <input value={value} onChange={(e) => onValue(e.target.value)} className={`${fieldCls} w-24`} />
+    </label>
+  );
   /** Tek satır aksiyon editörü (THEN / ELSE / ON ERROR) */
   const renderActRow = (
     a: ActRow,
@@ -561,15 +603,17 @@ export function Automations() {
     onRemove: () => void
   ) => (
     <div key={i} className="flex flex-wrap items-end gap-2 rounded border border-zinc-800/80 bg-zinc-950/40 p-2">
-      <span className="self-center text-[10px] text-zinc-600">{i + 1}.</span>
+      <span className="self-center text-xs text-zinc-400">{i + 1}.</span>
       <label className="flex min-w-[11rem] flex-col gap-0.5 text-xs">
-        <span className="text-zinc-500">{t("automations.actionLabel")}</span>
+        <span className="text-zinc-400">{t("automations.actionLabel")}</span>
         <select
           value={a.type}
           onChange={(e) => {
             const nextType = e.target.value;
             onPatch(i, {
+              ...Object.fromEntries(Object.keys(a).filter((k) => !ACT_FIELDS.has(k)).map((k) => [k, undefined])),
               type: nextType,
+              count: OWN_COUNT[nextType] ?? (a.type in OWN_COUNT ? undefined : a.count),
               countMode: ["collect", "collect_item", "mine"].includes(nextType) ? "add" : a.countMode,
               dropMode: nextType === "drop_items" ? "count" : a.dropMode,
               match: nextType === "drop_items" ? "exact" : a.match,
@@ -657,7 +701,7 @@ export function Automations() {
           />
           {["collect", "collect_item", "mine"].includes(a.type) && (
             <label className="flex min-w-[11rem] flex-col gap-0.5 text-xs">
-              <span className="text-zinc-500">{t("automations.countModeLabel")}</span>
+              <span className="text-zinc-400">{t("automations.countModeLabel")}</span>
               <select
                 value={a.countMode ?? "add"}
                 onChange={(e) => onPatch(i, { countMode: e.target.value as "add" | "target" })}
@@ -678,6 +722,59 @@ export function Automations() {
           className={`${fieldCls} w-20`}
         />
       )}
+      {a.type === "fishing" && (
+        <>
+          <label className="flex flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("gatherCraft.fishCount")}</span>
+            <input value={a.count ?? 0} onChange={(e) => onPatch(i, { count: e.target.value })} className={`${fieldCls} w-24`} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 self-center text-xs text-zinc-300">
+            <input type="checkbox" checked={a.deposit !== false} onChange={(e) => onPatch(i, { deposit: e.target.checked })} />
+            {t("gatherCraft.fishDeposit")}
+          </label>
+        </>
+      )}
+      {a.type === "breed" && (
+        <>
+          <select value={a.animal ?? ""} onChange={(e) => onPatch(i, { animal: e.target.value })} aria-label={t("village.animal")} className={fieldCls}>
+            <option value="">{t("village.anyAnimal")}</option>
+            {ANIMALS.map((n) => (
+              <option key={n} value={n}>
+                {t(`village.animals.${n}`)}
+              </option>
+            ))}
+          </select>
+          {numField(t("village.pairs"), a.count ?? 0, (v) => onPatch(i, { count: v }))}
+          {numField(t("village.limit"), a.limit ?? 24, (v) => onPatch(i, { limit: v }))}
+        </>
+      )}
+      {a.type === "trade" && (
+        <>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.get")}</span>
+            <ItemPicker version={catalogVersion} kind="items" clearable value={a.get ?? ""} onChange={(n) => onPatch(i, { get: n })} />
+          </div>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.give")}</span>
+            <ItemPicker version={catalogVersion} kind="items" clearable value={a.give ?? ""} onChange={(n) => onPatch(i, { give: n })} />
+          </div>
+          {numField(t("village.times"), a.count ?? 1, (v) => onPatch(i, { count: v }))}
+          {numField(t("village.maxPrice"), a.maxPrice ?? 0, (v) => onPatch(i, { maxPrice: v }))}
+        </>
+      )}
+      {a.type === "enchant" && (
+        <>
+          <div className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
+            <span className="text-zinc-400">{t("village.enchantItem")}</span>
+            <ItemPicker version={catalogVersion} kind="items" value={a.item ?? ""} onChange={(n) => onPatch(i, { item: n })} />
+          </div>
+          {numField(t("village.minLevel"), a.minLevel ?? 0, (v) => onPatch(i, { minLevel: v }))}
+        </>
+      )}
+      {a.type === "dig-area" &&
+        (["x1", "y1", "z1", "x2", "y2", "z2"] as const).map((k) => (
+          <Fragment key={k}>{numField(`${t(k.endsWith("1") ? "area.from" : "area.to")} ${k[0]!.toUpperCase()}`, a[k] ?? "", (v) => onPatch(i, { [k]: v }))}</Fragment>
+        ))}
       {a.type === "wait" && (
         <input
           type="number"
@@ -695,7 +792,7 @@ export function Automations() {
             onChange={(n) => onPatch(i, { item: n })}
           />
           <label className="flex min-w-[9rem] flex-col gap-0.5 text-xs">
-            <span className="text-zinc-500">{t("automations.dropModeLabel")}</span>
+            <span className="text-zinc-400">{t("automations.dropModeLabel")}</span>
             <select
               value={a.dropMode ?? "count"}
               onChange={(e) => onPatch(i, { dropMode: e.target.value as "count" | "all" | "keep" })}
@@ -717,7 +814,7 @@ export function Automations() {
             />
           )}
           <label className="flex min-w-[9rem] flex-col gap-0.5 text-xs">
-            <span className="text-zinc-500">{t("automations.dropMatchLabel")}</span>
+            <span className="text-zinc-400">{t("automations.dropMatchLabel")}</span>
             <select
               value={a.match ?? "exact"}
               onChange={(e) => onPatch(i, { match: e.target.value as "exact" | "contains" })}
@@ -727,7 +824,7 @@ export function Automations() {
               <option value="contains">{t("automations.dropMatchContains")}</option>
             </select>
           </label>
-          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] text-zinc-400">
+          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-xs text-zinc-400">
             <input
               type="checkbox"
               checked={a.respectKeepItems !== false}
@@ -735,7 +832,7 @@ export function Automations() {
             />
             {t("automations.dropRespectKeep")}
           </label>
-          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] text-zinc-400">
+          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-xs text-zinc-400">
             <input
               type="checkbox"
               checked={a.failIfMissing === true}
@@ -744,7 +841,7 @@ export function Automations() {
             {t("automations.dropFailIfMissing")}
           </label>
           {(a.dropMode ?? "count") === "count" && (
-            <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] text-zinc-400">
+            <label className="flex cursor-pointer items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-xs text-zinc-400">
               <input
                 type="checkbox"
                 checked={a.requireCount === true}
@@ -770,6 +867,7 @@ export function Automations() {
     if (triggerType === "item_gained")
       return `+${item || t("automations.summaryAny")} (≥${threshold || 1})`;
     if (triggerType === "item_count") return `${item} ${comparison} ${threshold}`;
+    if (triggerType === "clock") return `${at} ${days.length ? DAYS.filter((d) => days.includes(d)).map((d) => t(`automations.day${d}`)).join(" ") : t("automations.everyDay")}`;
     if (triggerType === "attacked") return t("automations.summaryAttacked", { source });
     if (triggerType === "player_far") return `${player || "@follow"} > ${radius}m`;
     if (triggerType === "follow_out_of_range")
@@ -859,7 +957,7 @@ export function Automations() {
               {editingId ? t("automations.editRule") : t("automations.createRule")}
             </div>
             {editingId && (
-              <span className="mono rounded bg-amber-950/50 px-2 py-0.5 text-[10px] text-amber-300/90">
+              <span className="mono rounded bg-amber-950/50 px-2 py-0.5 text-xs text-amber-300/90">
                 {t("automations.editingId", { id: editingId.slice(0, 8) })}
               </span>
             )}
@@ -867,7 +965,7 @@ export function Automations() {
               className={`ml-auto flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 select-none ${
                 ruleEnabled
                   ? "border-emerald-800/50 bg-emerald-950/30 text-emerald-200"
-                  : "border-zinc-700 bg-zinc-900 text-zinc-500"
+                  : "border-zinc-700 bg-zinc-900 text-zinc-400"
               }`}
             >
               <input
@@ -918,7 +1016,7 @@ export function Automations() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
-            <span className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+            <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">
               {t("automations.advanced.editorMode")}
             </span>
             <button
@@ -939,27 +1037,27 @@ export function Automations() {
             >
               {t("automations.advanced.advancedMode")}
             </button>
-            <span className="text-[10px] text-zinc-600">{t("automations.advanced.modeHint")}</span>
+            <span className="text-xs text-zinc-400">{t("automations.advanced.modeHint")}</span>
           </div>
 
           {editorMode === "advanced" && (
             <div className="grid gap-2 rounded-lg border border-indigo-900/40 bg-indigo-950/10 p-3 md:grid-cols-3">
-              <label className="flex flex-col gap-1 text-xs text-zinc-500">
+              <label className="flex flex-col gap-1 text-xs text-zinc-400">
                 {t("automations.advanced.concurrency")}
                 <select value={concurrency} onChange={(e) => setConcurrency(e.target.value as "skip" | "parallel")} className={fieldCls}>
                   <option value="skip">{t("automations.advanced.concurrencySkip")}</option>
                   <option value="parallel">{t("automations.advanced.concurrencyParallel")}</option>
                 </select>
               </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-500">
+              <label className="flex flex-col gap-1 text-xs text-zinc-400">
                 {t("automations.advanced.maxRuntimeMs")}
                 <input type="number" value={maxRuntimeMs} onChange={(e) => setMaxRuntimeMs(Number(e.target.value))} className={fieldCls} />
               </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-500">
+              <label className="flex flex-col gap-1 text-xs text-zinc-400">
                 {t("automations.advanced.maxSteps")}
                 <input type="number" value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} className={fieldCls} />
               </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-500 md:col-span-3">
+              <label className="flex flex-col gap-1 text-xs text-zinc-400 md:col-span-3">
                 {t("automations.advanced.initialVariables")}
                 <textarea
                   value={variablesJson}
@@ -979,7 +1077,7 @@ export function Automations() {
             <span className="mono text-zinc-300">{summaryTrigger()}</span>
             {editorMode === "advanced" ? (
               <>
-                <span className="text-zinc-600">→</span>
+                <span className="text-zinc-400">→</span>
                 <span className="rounded bg-indigo-950/60 px-2 py-1 font-semibold text-indigo-300">
                   {t("automations.advanced.advancedMode")}
                 </span>
@@ -989,7 +1087,7 @@ export function Automations() {
               </>
             ) : (
               <>
-                <span className="text-zinc-600">→</span>
+                <span className="text-zinc-400">→</span>
                 <span className="rounded bg-sky-950/50 px-2 py-1 font-semibold text-sky-300">
                   {t("automations.pipelineIf")}
                 </span>
@@ -998,7 +1096,7 @@ export function Automations() {
                     ? conditions.map((c) => metaLabel("conditions", c.type, c.type)).join(" · ")
                     : "—"}
                 </span>
-                <span className="text-zinc-600">→</span>
+                <span className="text-zinc-400">→</span>
                 <span className="rounded bg-emerald-950/50 px-2 py-1 font-semibold text-emerald-300">
                   {t("automations.pipelineThen")}
                 </span>
@@ -1007,7 +1105,7 @@ export function Automations() {
                 </span>
                 {elseActions.length > 0 && (
                   <>
-                    <span className="text-zinc-600">/</span>
+                    <span className="text-zinc-400">/</span>
                     <span className="rounded bg-violet-950/50 px-2 py-1 font-semibold text-violet-300">
                       {t("automations.pipelineElse")}
                     </span>
@@ -1020,7 +1118,7 @@ export function Automations() {
             )}
             {onErrorActions.length > 0 && (
               <>
-                <span className="text-zinc-600">·</span>
+                <span className="text-zinc-400">·</span>
                 <span className="rounded bg-red-950/50 px-2 py-1 font-semibold text-red-300">
                   {t("automations.pipelineOnErr")}
                 </span>
@@ -1033,7 +1131,7 @@ export function Automations() {
 
           {/* WHEN */}
           <div className="rounded-lg border border-amber-900/40 bg-amber-950/10 p-3">
-            <div className="mb-2 text-[10px] font-semibold tracking-wide text-amber-400/90 uppercase">
+            <div className="mb-2 text-xs font-semibold tracking-wide text-amber-400/90 uppercase">
               1 · {t("automations.when")}
             </div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -1078,11 +1176,11 @@ export function Automations() {
                         placeholder="!"
                         className={fieldCls}
                       />
-                      <span className="text-[10px] leading-relaxed text-zinc-500">
+                      <span className="text-xs leading-relaxed text-zinc-400">
                         {t("automations.commandPrefixHint")}
                       </span>
                       {commandPrefix.trim() === "/" && (
-                        <span className="text-[10px] leading-relaxed text-amber-400/90">
+                        <span className="text-xs leading-relaxed text-amber-400/90">
                           {t("automations.commandSlashWarning")}
                         </span>
                       )}
@@ -1180,6 +1278,34 @@ export function Automations() {
                 </label>
               )}
 
+              {triggerType === "clock" && (
+                <div className="flex flex-col gap-2 text-sm sm:col-span-2">
+                  <label className="flex flex-wrap items-center gap-2">
+                    <span className="text-zinc-400">{t("automations.clockAt")}</span>
+                    <input type="time" required value={at} onChange={(e) => setAt(e.target.value)} className={fieldCls} />
+                    {meta?.utcOffset !== undefined && (
+                      <span className="text-xs text-zinc-400">
+                        {t("automations.serverTime", { time: new Date(Date.now() + meta.utcOffset * 60_000).toISOString().slice(11, 16) })}
+                      </span>
+                    )}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("automations.clockDays")}>
+                    {DAYS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={days.includes(d)}
+                        onClick={() => setDays((list) => (list.includes(d) ? list.filter((x) => x !== d) : [...list, d]))}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs ${days.includes(d) ? "bg-indigo-600 text-white" : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"}`}
+                      >
+                        {t(`automations.day${d}`)}
+                      </button>
+                    ))}
+                    {days.length === 0 && <span className="ml-1 text-xs text-zinc-400">{t("automations.everyDay")}</span>}
+                  </div>
+                  <p className="text-xs text-zinc-400">{t("automations.clockHint")}</p>
+                </div>
+              )}
               {triggerType === "interval" && (
                 <label className="flex flex-col gap-1 text-sm">
                   <span className="text-zinc-400">{t("automations.everyMs")}</span>
@@ -1210,7 +1336,7 @@ export function Automations() {
                 </label>
               )}
               {triggerType === "follow_out_of_range" && (
-                <p className="sm:col-span-2 text-[10px] text-zinc-500">{t("automations.followOutHint")}</p>
+                <p className="sm:col-span-2 text-xs text-zinc-400">{t("automations.followOutHint")}</p>
               )}
 
               {triggerType === "window_opened" && (
@@ -1238,19 +1364,20 @@ export function Automations() {
               )}
             </div>
             {match === "command" && triggerType === "chat" && (
-              <p className="mt-2 text-[10px] text-amber-600/90">{t("automations.varsExample")}</p>
+              <p className="mt-2 text-xs text-amber-600/90">{t("automations.varsExample")}</p>
             )}
 
             {/* Context değişkenleri — bu tetik + sonraki aksiyon (i18n) */}
             <div className="mt-3 rounded-lg border border-zinc-700/80 bg-zinc-950/50 p-2.5">
-              <div className="mb-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
+              <div className="mb-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
                 {t("automations.varsTitle")}
               </div>
-              <p className="mb-1 text-[10px] leading-relaxed text-zinc-500">{t("automations.varsHow")}</p>
-              <p className="mb-2 text-[10px] leading-relaxed text-zinc-500">{t("automations.howToUseVars")}</p>
+              <Advanced id="rule-help" title={t("ui.examples")}>
+              <p className="mb-1 text-xs leading-relaxed text-zinc-400">{t("automations.varsHow")}</p>
+              <p className="mb-2 text-xs leading-relaxed text-zinc-400">{t("automations.howToUseVars")}</p>
               <div className="mb-2 rounded border border-zinc-800 bg-zinc-900/60 px-2 py-1.5">
-                <div className="mb-1 text-[10px] font-medium text-zinc-400">{t("automations.chainExamplesTitle")}</div>
-                <ul className="space-y-0.5 text-[10px] text-zinc-500">
+                <div className="mb-1 text-xs font-medium text-zinc-400">{t("automations.chainExamplesTitle")}</div>
+                <ul className="space-y-0.5 text-xs text-zinc-400">
                   <li>· {t("automations.chainEx1")}</li>
                   <li>· {t("automations.chainEx2")}</li>
                   <li>· {t("automations.chainEx3")}</li>
@@ -1258,16 +1385,17 @@ export function Automations() {
                   <li>· {t("automations.chainEx5")}</li>
                   <li>· {t("automations.chainEx6")}</li>
                 </ul>
-                <div className="mt-1.5 border-t border-zinc-800 pt-1.5 text-[10px] text-indigo-300/80">
+                <div className="mt-1.5 border-t border-zinc-800 pt-1.5 text-xs text-indigo-300/80">
                   <div className="font-medium text-indigo-300/90">{t("automations.statusRecipeTitle")}</div>
-                  <div className="text-zinc-500">{t("automations.statusRecipe")}</div>
+                  <div className="text-zinc-400">{t("automations.statusRecipe")}</div>
                   <div className="mt-1 font-medium text-indigo-300/90">{t("automations.taskEqualsRecipeTitle")}</div>
-                  <div className="text-zinc-500">{t("automations.taskEqualsRecipe")}</div>
+                  <div className="text-zinc-400">{t("automations.taskEqualsRecipe")}</div>
                 </div>
               </div>
-              <div className="mb-1 text-[10px] text-amber-500/90">{t("automations.varsForTrigger")}</div>
+              </Advanced>
+              <div className="mb-1 text-xs text-amber-500/90">{t("automations.varsForTrigger")}</div>
               {varsForTrigger.length === 0 ? (
-                <p className="mb-2 text-[10px] text-zinc-600 italic">{t("automations.varsNone")}</p>
+                <p className="mb-2 text-xs text-zinc-400 italic">{t("automations.varsNone")}</p>
               ) : (
                 <div className="mb-2 flex flex-wrap gap-1.5">
                   {varsForTrigger.map((v) => (
@@ -1278,15 +1406,15 @@ export function Automations() {
                       onClick={() => copyVar(v.name)}
                       className="max-w-[14rem] rounded border border-amber-900/40 bg-amber-950/30 px-2 py-1 text-left hover:border-amber-600/50"
                     >
-                      <span className="mono text-[11px] font-medium text-amber-200">{`{${v.name}}`}</span>
-                      <span className="mt-0.5 block text-[9px] leading-tight text-zinc-500">
+                      <span className="mono text-xs font-medium text-amber-200">{`{${v.name}}`}</span>
+                      <span className="mt-0.5 block text-xs leading-tight text-zinc-400">
                         {varDesc(v.name, v.desc)}
                       </span>
                     </button>
                   ))}
                 </div>
               )}
-              <div className="mb-1 text-[10px] text-zinc-500">{t("automations.varsAlways")}</div>
+              <div className="mb-1 text-xs text-zinc-400">{t("automations.varsAlways")}</div>
               <div className="flex flex-wrap gap-1.5">
                 {varsCommon.map((v) => (
                   <button
@@ -1296,8 +1424,8 @@ export function Automations() {
                     onClick={() => copyVar(v.name)}
                     className="max-w-[14rem] rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-left hover:border-zinc-500"
                   >
-                    <span className="mono text-[11px] font-medium text-zinc-300">{`{${v.name}}`}</span>
-                    <span className="mt-0.5 block text-[9px] leading-tight text-zinc-600">
+                    <span className="mono text-xs font-medium text-zinc-300">{`{${v.name}}`}</span>
+                    <span className="mt-0.5 block text-xs leading-tight text-zinc-400">
                       {varDesc(v.name, v.desc)}
                     </span>
                   </button>
@@ -1311,25 +1439,25 @@ export function Automations() {
           {/* IF */}
           <div className="rounded-lg border border-sky-900/40 bg-sky-950/10 p-3">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="text-[10px] font-semibold tracking-wide text-sky-400/90 uppercase">
+              <div className="text-xs font-semibold tracking-wide text-sky-400/90 uppercase">
                 2 · {t("automations.if")}
               </div>
               <button
                 type="button"
                 onClick={() => setConditions((c) => [...c, emptyCond()])}
-                className="ml-auto rounded bg-sky-900/40 px-2 py-0.5 text-[10px] text-sky-200 hover:bg-sky-900/60"
+                className="ml-auto rounded bg-sky-900/40 px-2 py-0.5 text-xs text-sky-200 hover:bg-sky-900/60"
               >
                 {t("automations.addCondition")}
               </button>
             </div>
             {conditions.length === 0 && (
-              <p className="text-[11px] text-zinc-600 italic">{t("automations.noCondition")}</p>
+              <p className="text-xs text-zinc-400 italic">{t("automations.noCondition")}</p>
             )}
             <div className="space-y-2">
               {conditions.map((c, i) => (
                 <div key={i} className="flex flex-wrap items-end gap-2 rounded border border-zinc-800/80 bg-zinc-950/40 p-2">
                   <label className="flex min-w-[10rem] flex-col gap-0.5 text-xs">
-                    <span className="text-zinc-500">{t("automations.typeLabel")}</span>
+                    <span className="text-zinc-400">{t("automations.typeLabel")}</span>
                     <select
                       value={c.type}
                       onChange={(e) => updateCond(i, { type: e.target.value })}
@@ -1356,7 +1484,7 @@ export function Automations() {
                   )}
                   {c.type === "item_count" && (
                     <label className="flex w-24 flex-col gap-0.5 text-xs">
-                      <span className="text-zinc-500">{t("automations.comparison")}</span>
+                      <span className="text-zinc-400">{t("automations.comparison")}</span>
                       <select
                         value={c.comparison ?? "gte"}
                         onChange={(e) => updateCond(i, { comparison: e.target.value })}
@@ -1376,7 +1504,7 @@ export function Automations() {
                     c.type === "food_above" ||
                     c.type === "item_count") && (
                     <label className="flex w-20 flex-col gap-0.5 text-xs">
-                      <span className="text-zinc-500">{t("automations.threshold")}</span>
+                      <span className="text-zinc-400">{t("automations.threshold")}</span>
                       <input
                         type="number"
                         value={c.threshold ?? 10}
@@ -1417,7 +1545,7 @@ export function Automations() {
                     c.type === "follow_player_is") && (
                     <>
                       <label className="flex min-w-[9rem] flex-1 flex-col gap-0.5 text-xs">
-                        <span className="text-zinc-500">
+                        <span className="text-zinc-400">
                           {c.type === "task_is"
                             ? t("automations.condTaskType")
                             : c.type === "task_label_is"
@@ -1457,7 +1585,7 @@ export function Automations() {
                         />
                       </label>
                       <label className="flex w-28 flex-col gap-0.5 text-xs">
-                        <span className="text-zinc-500">{t("automations.stringMatch")}</span>
+                        <span className="text-zinc-400">{t("automations.stringMatch")}</span>
                         <select
                           value={
                             c.match ??
@@ -1490,13 +1618,13 @@ export function Automations() {
           {/* THEN */}
           <div className="rounded-lg border border-emerald-900/40 bg-emerald-950/10 p-3">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="text-[10px] font-semibold tracking-wide text-emerald-400/90 uppercase">
+              <div className="text-xs font-semibold tracking-wide text-emerald-400/90 uppercase">
                 3 · {t("automations.then")}
               </div>
               <button
                 type="button"
                 onClick={() => setActions((a) => [...a, emptyAct()])}
-                className="ml-auto rounded bg-emerald-900/40 px-2 py-0.5 text-[10px] text-emerald-200 hover:bg-emerald-900/60"
+                className="ml-auto rounded bg-emerald-900/40 px-2 py-0.5 text-xs text-emerald-200 hover:bg-emerald-900/60"
               >
                 {t("automations.addAction")}
               </button>
@@ -1511,14 +1639,14 @@ export function Automations() {
           {/* ELSE — tek dal */}
           <div className="rounded-lg border border-violet-900/40 bg-violet-950/10 p-3">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="text-[10px] font-semibold tracking-wide text-violet-300/90 uppercase">
+              <div className="text-xs font-semibold tracking-wide text-violet-300/90 uppercase">
                 4 · {t("automations.else")}
               </div>
               {elseActions.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => setElseActions([emptyAct()])}
-                  className="ml-auto rounded bg-violet-900/40 px-2 py-0.5 text-[10px] text-violet-200 hover:bg-violet-900/60"
+                  className="ml-auto rounded bg-violet-900/40 px-2 py-0.5 text-xs text-violet-200 hover:bg-violet-900/60"
                 >
                   {t("automations.addElse")}
                 </button>
@@ -1526,14 +1654,14 @@ export function Automations() {
                 <button
                   type="button"
                   onClick={() => setElseActions([])}
-                  className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-200"
+                  className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400 hover:text-zinc-200"
                 >
                   {t("automations.removeElse")}
                 </button>
               )}
             </div>
             {elseActions.length === 0 ? (
-              <p className="text-[11px] text-zinc-600 italic">{t("automations.noElse")}</p>
+              <p className="text-xs text-zinc-400 italic">{t("automations.noElse")}</p>
             ) : (
               <div className="space-y-2">
                 {elseActions.map((a, i) =>
@@ -1543,7 +1671,7 @@ export function Automations() {
                   <button
                     type="button"
                     onClick={() => setElseActions((a) => [...a, emptyAct()])}
-                    className="text-[10px] text-violet-400 hover:underline"
+                    className="text-xs text-violet-400 hover:underline"
                   >
                     {t("automations.addElseAction")}
                   </button>
@@ -1569,7 +1697,7 @@ export function Automations() {
           {/* ON ERROR — tek blok */}
           <div className="rounded-lg border border-red-900/40 bg-red-950/10 p-3">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="text-[10px] font-semibold tracking-wide text-red-300/90 uppercase">
+              <div className="text-xs font-semibold tracking-wide text-red-300/90 uppercase">
                 5 · {t("automations.onError")}
               </div>
               {onErrorActions.length === 0 ? (
@@ -1584,7 +1712,7 @@ export function Automations() {
                       }
                     ])
                   }
-                  className="ml-auto rounded bg-red-900/40 px-2 py-0.5 text-[10px] text-red-200 hover:bg-red-900/60"
+                  className="ml-auto rounded bg-red-900/40 px-2 py-0.5 text-xs text-red-200 hover:bg-red-900/60"
                 >
                   {t("automations.addOnError")}
                 </button>
@@ -1592,17 +1720,17 @@ export function Automations() {
                 <button
                   type="button"
                   onClick={() => setOnErrorActions([])}
-                  className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-200"
+                  className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400 hover:text-zinc-200"
                 >
                   {t("automations.removeOnError")}
                 </button>
               )}
             </div>
             {onErrorActions.length === 0 ? (
-              <p className="text-[11px] text-zinc-600 italic">{t("automations.noOnError")}</p>
+              <p className="text-xs text-zinc-400 italic">{t("automations.noOnError")}</p>
             ) : (
               <div className="space-y-2">
-                <p className="text-[10px] text-red-400/80">{t("automations.onErrorHint")}</p>
+                <p className="text-xs text-red-400/80">{t("automations.onErrorHint")}</p>
                 {onErrorActions.map((a, i) =>
                   renderActRow(a, i, updateOnError, () =>
                     setOnErrorActions((rows) => rows.filter((_, j) => j !== i))
@@ -1612,7 +1740,7 @@ export function Automations() {
                   <button
                     type="button"
                     onClick={() => setOnErrorActions((a) => [...a, emptyAct()])}
-                    className="text-[10px] text-red-400 hover:underline"
+                    className="text-xs text-red-400 hover:underline"
                   >
                     {t("automations.addErrorAction")}
                   </button>
@@ -1647,7 +1775,7 @@ export function Automations() {
                 {t("automations.clearForm")}
               </button>
             )}
-            <p className="text-[10px] text-zinc-600">
+            <p className="text-xs text-zinc-400">
               {t("automations.variables")}:{" "}
               {(
                 meta?.vars ?? [
@@ -1669,11 +1797,11 @@ export function Automations() {
 
       {/* ── Mevcut kurallar (düzenle / sil) ── */}
       <div className="space-y-2">
-        <div className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("automations.savedRules")}
         </div>
         {rules.length === 0 && (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-800 py-12 text-zinc-500">
+          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-800 py-12 text-zinc-400">
             <Settings2 className="h-8 w-8" />
             <p className="text-sm">{t("automations.empty")}</p>
           </div>
@@ -1703,17 +1831,17 @@ export function Automations() {
               />
               <span
                 className={`text-xs font-medium ${
-                  r.enabled ? "text-emerald-300" : "text-zinc-500"
+                  r.enabled ? "text-emerald-300" : "text-zinc-400"
                 }`}
               >
                 {r.enabled ? t("automations.enabled") : t("automations.disabled")}
               </span>
             </label>
             <div className="min-w-0 flex-1">
-              <div className={`font-medium ${r.enabled ? "text-zinc-200" : "text-zinc-500"}`}>
+              <div className={`font-medium ${r.enabled ? "text-zinc-200" : "text-zinc-400"}`}>
                 {r.name}
               </div>
-              <div className="mono mt-0.5 truncate text-[11px] text-zinc-500">
+              <div className="mono mt-0.5 truncate text-xs text-zinc-400">
                 {t("automations.pipelineWhen")}{" "}
                 {metaLabel(
                   "triggers",
@@ -1723,9 +1851,11 @@ export function Automations() {
                 {r.conditions?.length
                   ? ` · ${t("automations.pipelineIf")} ${r.conditions.length}`
                   : ""}
-                {` · ${t("automations.pipelineThen")} ${r.actions
-                  ?.map((a) => metaLabel("actions", String((a as { type?: string }).type ?? ""), String((a as { type?: string }).type ?? "")))
-                  .join(", ")}`}
+                {r.flow?.length
+                  ? ` · ${t("automations.advanced.advancedMode")}`
+                  : ` · ${t("automations.pipelineThen")} ${r.actions
+                      ?.map((a) => metaLabel("actions", String((a as { type?: string }).type ?? ""), String((a as { type?: string }).type ?? "")))
+                      .join(", ")}`}
                 {(r.elseActions?.length ?? 0) > 0
                   ? ` · ${t("automations.pipelineElse")}`
                   : ""}

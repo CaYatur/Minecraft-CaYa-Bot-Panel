@@ -40,7 +40,17 @@ const files = build.files ?? [];
 const excluded = files.filter((f) => f.startsWith("!"));
 check("bedrock version data is left out", excluded.some((f) => f.includes("minecraft-data/data/bedrock/{0,1")));
 check("bedrock common data still ships", !excluded.some((f) => /bedrock\/(\*\*|common)/.test(f)));
-check("viewer build-time textures are left out", excluded.some((f) => f.includes("prismarine-viewer/public/textures/*/{blocks")));
+check("viewer build-time textures are left out", excluded.some((f) => f.includes("prismarine-viewer/public/textures/*/{gui")));
+// item pictures come from one texture set; every other version's copy stays out
+const iconSet = /const SET = "([^"]+)"/.exec(fs.readFileSync(path.join(root, "server/src/modules/view/icons.ts"), "utf8"))?.[1];
+const iconRule = excluded.find((f) => f.endsWith("/{blocks,items}/**")) ?? "";
+const leftOut = /textures\/\{([^}]+)\}/.exec(iconRule)?.[1].split(",") ?? [];
+check("item icons ship", Boolean(iconSet) && leftOut.length > 0 && !leftOut.includes(iconSet), iconRule);
+const texDir = path.join(root, "node_modules/prismarine-viewer/public/textures");
+if (fs.existsSync(texDir)) {
+  const sets = fs.readdirSync(texDir, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== iconSet).map((e) => e.name);
+  check("block textures of other versions are left out", sets.every((v) => leftOut.includes(v)), sets.filter((v) => !leftOut.includes(v)).join(", "));
+}
 check("viewer entity textures still ship", !excluded.some((f) => /entity/.test(f)));
 check("dist:win writes checksums", dist.includes("scripts/checksums.mjs"));
 check(

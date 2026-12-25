@@ -2,21 +2,37 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
-import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
+import { EventEmitter } from "node:events";
+import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat, swimAtSurface } from "../server/src/modules/movement/water";
+import { underRoof, wayToAir } from "../server/src/modules/survival/air";
+import { installDoorMovementAssist, isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
-import { limitReturnPos } from "../server/src/modules/movement";
+import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
+import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
+import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
+import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
+import { SurvivalService } from "../server/src/modules/survival";
+import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import {
+  addWaterExits,
+  dropPath,
+  lockParkour,
+  unlockParkour,
+  whenGrounded,
   findGapLanding,
   GoalFollowAtHeight,
   isLongSprintGap,
   parkourFromMovement,
   preferFirmFooting,
+  pruneVineHops,
+  pruneJumpsIntoWater,
   pruneObservedJumps,
   pushObservedJump,
   type ObservedJump
 } from "../server/src/modules/movement/parkour";
+import { takeHand } from "../server/src/core/hand";
 import { fallDamageHp } from "../server/src/modules/survival/fallGuard";
 import { foodScore, isFood, isRawMeat } from "../server/src/modules/survival/foods";
 import type { MovementConfig } from "../server/src/types";
@@ -28,6 +44,127 @@ const fail = (name: string, detail?: string) => {
   console.log(`  FAIL ${name}${detail ? " — " + detail : ""}`);
 };
 const assert = (name: string, cond: boolean, detail?: string) => (cond ? ok(name) : fail(name, detail));
+
+/**
+ * A bot in front of a door, or in it, with its route. Returns how often the door assist clicks a door in one step.
+ * The door is in 0,0 and faces south: shut it blocks north-south. Walls west and east of it unless `open` ground.
+ * With `digs` set the bot still stands there a second later, digging or not: is it pushed on?
+ */
+function doorClicks(at: [number, number], route: Array<[number, number]>, o: { doors?: Record<string, boolean>; ground?: boolean; gate?: boolean; digs?: boolean } = {}): { clicks: number; isOpen: boolean; pushed: boolean } {
+  const doors = new Map(Object.entries(o.doors ?? { "0,0": false }));
+  let clicks = 0;
+  let pushed = false;
+  const blockAt = (p: Vec3) => {
+    const { x, y, z } = p.floored();
+    const key = `${x},${z}`;
+    const position = new Vec3(x, y, z);
+    const name = y < 64 ? "stone" : y > 65 ? "air" : doors.has(key) && (!o.gate || y === 64) ? (o.gate ? "oak_fence_gate" : "oak_door") : z === 0 && !o.ground && !doors.has(key) ? "stone" : "air";
+    const props = { facing: "south", hinge: x ? "right" : "left", half: y === 64 ? "lower" : "upper", open: doors.get(key) };
+    return { name, position, boundingBox: name === "air" ? "empty" : "block", getProperties: () => props };
+  };
+  const goal = route[route.length - 1]!;
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { position: new Vec3(at[0] + 0.5, 64, at[1] + 0.5), yaw: 0, onGround: true },
+    pathfinder: { goal: { x: goal[0] + 0.5, y: 64, z: goal[1] + 0.5 } },
+    blockAt,
+    targetDigBlock: o.digs ? {} : null,
+    setControlState: (key: string, on: boolean) => {
+      if (key === "forward" && on) pushed = true;
+    },
+    lookAt: () => {},
+    activateBlock: async (b: { position: Vec3 }) => {
+      clicks++;
+      const key = `${b.position.x},${b.position.z}`;
+      doors.set(key, !doors.get(key));
+    }
+  });
+  installDoorMovementAssist(bot as never);
+  bot.emit("path_update", { path: route.map(([x, z]) => ({ x: x + 0.5, y: 64, z: z + 0.5 })) });
+  bot.emit("physicsTick");
+  if (o.digs !== undefined) {
+    const { now } = Date;
+    Date.now = () => now() + 1000;
+    bot.emit("physicsTick");
+    Date.now = now;
+  }
+  return { clicks, isOpen: doors.get("0,0")!, pushed };
+}
+
+function doors() {
+  const once = (at: [number, number], route: Array<[number, number]>, o?: Parameters<typeof doorClicks>[2]) => {
+    const r = doorClicks(at, route, o);
+    return r.clicks === 1 && r.isOpen;
+  };
+  const never = (at: [number, number], route: Array<[number, number]>, o?: Parameters<typeof doorClicks>[2]) => doorClicks(at, route, o).clicks === 0;
+  const open = { doors: { "0,0": true } };
+
+  assert("a shut door on a straight way is opened, from inside and outside", once([0, 1], [[0, 0], [0, -1], [0, -2]]) && once([0, -1], [[0, 0], [0, 1], [0, 2]]));
+  assert("an open one is left alone", never([0, 1], [[0, 0], [0, -1], [0, -2]], open) && never([0, -1], [[0, 0], [0, 1], [0, 2]], open));
+  for (const [side, x] of [["left", -1], ["right", 1]] as const) {
+    assert(`the way turns ${side} right behind the door: it is opened, from inside and outside`, once([0, 1], [[0, 0], [x, -1], [x, -2]]) && once([0, -1], [[0, 0], [x, 1], [x, 2]]));
+    assert(`and from within the door`, once([0, 0], [[x, -1], [x, -2]]) && once([0, 0], [[x, 1], [x, 2]]));
+    assert(`an open one stays open there`, never([0, 1], [[0, 0], [x, -1], [x, -2]], open) && never([0, 0], [[x, -1], [x, -2]], open));
+  }
+  assert("a door without walls is walked around", never([0, 0], [[1, -1], [1, -2]], { ground: true }) && never([0, 0], [[-1, -1], [-1, -2]], { ground: true }));
+  assert("a shut door the way jumps into over a gap is opened from the edge", once([0, 2], [[0, 0], [0, -1]]) && once([0, -3], [[0, 0], [0, 1]]));
+  assert("not when it stands open, and not before its turn", never([0, 2], [[0, 0], [0, -1]], open) && never([0, 2], [[0, 1], [0, 0], [0, -1]]));
+  const pair = (left: boolean, right: boolean) => ({ doors: { "0,0": left, "1,0": right } });
+  assert("of a shut double door one half is opened when the way crosses to the other", once([0, 1], [[0, 0], [1, -1], [1, -2]], pair(false, false)) && once([0, 0], [[1, -1], [1, -2]], pair(false, false)));
+  assert("not when the other half stands open", never([0, 0], [[1, -1], [1, -2]], pair(false, true)));
+  assert("a gate is opened on a straight way and on one that turns", once([0, 1], [[0, 0], [0, -1]], { gate: true }) && once([0, 1], [[0, 0], [1, -1]], { gate: true }));
+  assert("an open gate is left alone", never([0, 1], [[0, 0], [1, -1]], { gate: true, ...open }));
+  const pushed = (digs: boolean) => doorClicks([0, 1], [[0, 0], [0, -1]], { digs, ...open }).pushed;
+  assert("a bot that got stuck in front of a door is pushed on, one that stands there and digs is not", pushed(false) && !pushed(true));
+}
+
+/** Real doors in all eight positions: the way leads past the leaf, and a bot that got stuck in an open one is pushed past it. */
+function leaves() {
+  const Block = require("prismarine-block")("1.21.11");
+  const into: string[] = [];
+  const tight: string[] = [];
+  for (const facing of ["north", "south", "west", "east"]) {
+    for (const hinge of ["left", "right"]) {
+      const door = (half: string, open = true) => Block.fromProperties("oak_door", { facing, hinge, half, open, powered: false }, 1);
+      const blockAt = (p: Vec3) => {
+        const { x, y, z } = p.floored();
+        const block = x || z || y < 64 || y > 65 ? Block.fromStateId(y < 64 ? 1 : 0, 1) : door(y === 64 ? "lower" : "upper");
+        return Object.assign(block, { position: new Vec3(x, y, z) });
+      };
+      const [gx, gz] = facing === "north" || facing === "south" ? [0, 3] : [3, 0];
+      const position = new Vec3(0.5, 64, 0.5);
+      let push = new Vec3(0, 0, 0);
+      const bot = Object.assign(new EventEmitter(), {
+        entity: { position, yaw: 0, onGround: true },
+        pathfinder: { goal: { x: gx, y: 64, z: gz } },
+        blockAt,
+        setControlState: () => {},
+        lookAt: (at: Vec3) => (push = at.minus(position)),
+        activateBlock: async () => {}
+      });
+      installDoorMovementAssist(bot as never);
+      const way = [{ x: 0.5, y: 64, z: 0.5 }];
+      bot.emit("path_update", { path: way });
+      const { x, z } = way[0]!;
+      for (const open of [true, false]) {
+        const [x1, , z1, x2, , z2] = door("lower", open).shapes[0] as number[];
+        const gap = Math.max(x - 0.3 - x2!, x1! - x - 0.3, z - 0.3 - z2!, z1! - z - 0.3);
+        const wall = Math.min(x - 0.3, z - 0.3, 0.7 - x, 0.7 - z);
+        if (gap < 0.05 || wall < 0.05) tight.push(`${facing} ${hinge} ${open ? "open" : "shut"} ${gap.toFixed(3)}`);
+      }
+      bot.emit("path_update", { path: [] });
+      bot.emit("physicsTick");
+      const { now } = Date;
+      Date.now = () => now() + 1000;
+      bot.emit("physicsTick");
+      Date.now = now;
+      const [x1, , z1, x2, , z2] = door("lower").shapes[0] as number[];
+      const leaf = [(x1! + x2!) / 2 - 0.5, (z1! + z2!) / 2 - 0.5];
+      if (push.x * leaf[0]! + push.z * leaf[1]! >= 0) into.push(`${facing} ${hinge}`);
+    }
+  }
+  assert("through a doorway the way keeps away from the leaf and from the walls", !tight.length, tight.join(", "));
+  assert("a bot that got stuck in an open door is pushed away from the leaf, not into it", !into.length, into.join(", "));
+}
 
 const move = (patch: Partial<MovementConfig> = {}): MovementConfig =>
   ({
@@ -56,7 +193,7 @@ const row = (x0: number, x1: number, y: number, z: number) => {
   return out;
 };
 
-function main() {
+async function main() {
   {
     const at = (cells: Record<string, object>) => ({
       getBlock: (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) =>
@@ -145,8 +282,11 @@ function main() {
   pruneObservedJumps(jumps, 45_000);
   assert("only jumps older than 45 seconds are forgotten", jumps.length === kept);
 
+  doors();
+  leaves();
   assert("wooden doors can be opened", isWoodenOpenableBlock({ name: "oak_door" }));
   assert("fence gates can be opened", isWoodenOpenableBlock({ name: "oak_fence_gate" }));
+  assert("also the oak one of servers before 1.13", isWoodenOpenableBlock({ name: "fence_gate" }) && !isWoodenOpenableBlock({ name: "fence" }));
   assert("wooden trapdoors can be opened", isWoodenOpenableBlock({ name: "oak_trapdoor" }));
   assert("iron doors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_door" }));
   {
@@ -161,6 +301,8 @@ function main() {
     assert("an open iron door is walkable", (mv.getBlock() as { safe: boolean }).safe);
     next = cell("oak_door", false);
     assert("a closed wooden door is walkable (opened on the way)", (mv.getBlock() as { safe: boolean }).safe);
+    next = cell("fence_gate", false);
+    assert("and so is an old oak gate, it is not dug out", (mv.getBlock() as { safe: boolean }).safe);
     // with a button beside it the door assist presses it on the way: walkable again
     const withButton = { blockAt: (v: Vec3) => (v.x === 11 && v.y === 65 && v.z === 4 ? { name: "stone_button" } : { name: "stone" }) };
     const mv2 = { getBlock: () => ({ ...cell("iron_door", false), position: new Vec3(10, 64, 5) }) };
@@ -177,6 +319,393 @@ function main() {
     grounded = true;
     assert("follow goal re-plans once the bot stands", g.hasChanged());
     assert("and only once for the same move", !g.hasChanged());
+  }
+  {
+    // a long way in legs
+    let known = 200;
+    const bot = { entity: { position: new Vec3(0.5, 64, 0.5) }, blockAt: (p: Vec3) => (Math.hypot(p.x - bot.entity.position.x, p.z) < known ? {} : null) };
+    const at = (x: number, y = 64) => new Vec3(x, y, 0) as never;
+    const close = new goals.GoalNear(50, 64, 0, 2);
+    assert("a goal 50 blocks away is searched for as a whole", inLegs(bot as never, close) === close);
+    let stands = true;
+    let begun = 0;
+    const way = inLegs(bot as never, new goals.GoalNear(300, 64, 0, 2), () => stands) as LegGoal;
+    way.onLeg = () => begun++;
+    assert("one 300 blocks away in legs of 48", way instanceof LegGoal && !way.last && way.isEnd(at(48)) && !way.isEnd(at(47)) && way.heuristic(at(0)) === 48);
+    assert("nothing changes on the first blocks of a leg", (bot.entity.position.x = 30.5) > 0 && !way.hasChanged());
+    bot.entity.position.x = 40.5;
+    stands = false;
+    assert("nor in the middle of a jump", !way.hasChanged());
+    stands = true;
+    assert("the next leg begins before the end of this one", way.hasChanged() && begun === 1 && !way.isEnd(at(48)) && way.isEnd(at(88)));
+    known = 30;
+    bot.entity.position.x = 80.5;
+    assert("a leg ends where the known world does", way.hasChanged() && !way.isEnd(at(99)) && way.isEnd(at(100)));
+    known = 200;
+    bot.entity.position.x = 240.5;
+    assert("the last one at the goal", way.hasChanged() && way.last && !way.isEnd(at(290)) && way.isEnd(at(299)) && !way.hasChanged());
+
+    // a player who is followed from far away, and walks
+    const leader = { position: new Vec3(200.5, 64, 0.5) };
+    bot.entity.position.x = 0.5;
+    const after = new LegGoal(new GoalFollowAtHeight(leader as never, 2), bot as never);
+    leader.position.x = 210.5;
+    assert("a few steps of a far player change nothing", !after.hasChanged());
+    leader.position.x = 240.5;
+    assert("many do", after.hasChanged() && after.isEnd(at(48)) && after.entity === leader);
+  }
+  {
+    // where players out of sight are
+    const join = (username: string, server: string, world = "minecraft:overworld") => {
+      const bot = Object.assign(new EventEmitter(), {
+        _client: new EventEmitter(),
+        username,
+        entity: { position: new Vec3(0, 64, 0) },
+        players: { Ann: { uuid: "a" }, Bob: { uuid: "b" }, Scout: { uuid: "s" } } as Record<string, { uuid: string; entity?: unknown }>
+      });
+      installLocator(bot as never, () => server);
+      bot._client.emit("login", { worldState: { name: world, hashedSeed: 7n } });
+      return bot;
+    };
+    const bot = join("Me", "home");
+    const find = (player: string) => whereabouts(bot as never, player);
+    const tell = (operation: string, uuid: string, type: string, data?: unknown) => bot._client.emit("tracked_waypoint", { operation, waypoint: { uuid, type, data } });
+    assert("nobody is reported at first", find("Ann") === null && towardsUnseen(bot as never, "Ann") === null);
+    tell("track", "a", "chunk", { chunkX: -13, chunkZ: 2 });
+    assert("a player 200 blocks away is reported by chunk", find("Ann")?.x === -200 && find("Ann")?.z === 40);
+    const goal = towardsUnseen(bot as never, "Ann")!;
+    assert("the bot goes there", goal.x === -200 && goal.z === 40 && goal.isEnd(new Vec3(-195, 80, 44)) && !goal.isEnd(new Vec3(-180, 64, 40)));
+    tell("update", "a", "chunk", { chunkX: -15, chunkZ: 2 });
+    assert("and after them when they walk on", goal.hasChanged() && goal.x === -232 && !goal.hasChanged());
+    tell("track", "b", "azimuth", Math.PI / 2);
+    const west = towardsUnseen(bot as never, "Bob")!;
+    assert("farther away only the direction is known", Math.abs(west.x + 200) < 0.01 && Math.abs(west.z) < 0.01);
+    bot.entity.position = new Vec3(-20, 64, 0);
+    assert("the bot keeps going that way", !west.hasChanged());
+    bot.entity.position = new Vec3(-120, 64, 0);
+    assert("and looks farther ahead in time", west.hasChanged() && Math.abs(west.x + 320) < 0.01);
+
+    const scout = join("Scout", "home");
+    const nether = join("Miner", "home", "minecraft:the_nether");
+    const away = join("Tourist", "elsewhere");
+    for (const other of [nether, away]) other.players.Ann!.entity = { position: new Vec3(1, 64, 1) };
+    assert("a bot in another world or on another server knows nothing", find("Ann")?.x === -232);
+    scout.players.Ann!.entity = { position: new Vec3(150, 70, 20) };
+    assert("another bot of the panel that sees the player knows better", find("Ann")?.x === 150 && find("Ann")?.z === 20);
+    scout.entity.position = new Vec3(-90, 64, 300);
+    assert("and a bot of the panel knows where it is itself", find("Scout")?.z === 300);
+    scout.emit("end");
+    assert("one that left says nothing any more", find("Ann")?.x === -232 && find("Scout") === null);
+
+    tell("untrack", "a", "empty");
+    const gone = (player: string, x: number) => bot.emit("entityGone", { type: "player", username: player, position: new Vec3(x, 64, 9) });
+    gone("Ann", 9);
+    assert("a player who hides is looked for where the bot saw them last", find("Ann")?.x === 9);
+    lookedFor(bot as never, "Ann");
+    assert("but there only once", find("Ann") === null);
+    const now = Date.now;
+    Date.now = () => now() + 1000;
+    gone("Ann", 40);
+    assert("until they were seen again", find("Ann")?.x === 40);
+    Date.now = () => now() + 6 * 60_000;
+    assert("and not after some minutes", find("Ann") === null);
+    let clock = now();
+    Date.now = () => clock;
+    const runner = { type: "player", id: 5, username: "Ann", position: new Vec3(0, 64, 9) };
+    for (let i = 0; i < 100; i++) {
+      runner.position = runner.position.offset(0.28, 0, 0);
+      clock += 50;
+      bot.emit("entityMoved", runner);
+    }
+    bot.emit("entityGone", runner);
+    assert("somebody who ran out of sight is looked for further on", Math.abs(find("Ann")!.x - 28) < 0.1 && (clock += 10_000) > 0 && Math.abs(find("Ann")!.x - 84) < 1);
+    clock += 60_000;
+    assert("but not without end", Math.abs(find("Ann")!.x - 140) < 1.5);
+    Date.now = now;
+    gone("Ann", 50);
+    delete bot.players.Ann;
+    assert("nor when they left the server", find("Ann") === null);
+  }
+  {
+    // the steps the walker could not make
+    const step = (x: number, y: number, z: number, more: object = {}) => ({ x: x + 0.5, y, z: z + 0.5, hash: `${x},${y},${z}`, toBreak: [], toPlace: [], ...more });
+    const up = [step(1, 65, 0), step(0, 66, -1), step(-1, 67, -2)];
+    const cut = up.slice(1);
+    putBackSteps(cut, up, 64, true);
+    assert("in the middle of a jump onto a block that block stays the next step", cut[0] === up[0] && cut.length === 3);
+    const there = up.slice(1);
+    putBackSteps(there, up, 65, false);
+    assert("standing on it the one after it is", there[0] === up[1]);
+    const flat = [step(1, 64, 0), step(2, 64, 0)];
+    const past = flat.slice(1);
+    putBackSteps(past, flat, 64, false);
+    assert("a step on the level the bot has passed is not taken again", past.length === 1);
+    const pool = [step(1, 70, 0), step(2, 60, 0), step(2, 60, 1), step(2, 61, 2), step(3, 61, 2)];
+    const beside = pool.slice(3);
+    putBackSteps(beside, pool, 70, false);
+    assert("a deep drop goes to the water it was planned for, not to the ground beside it", beside[0] === pool[1] && beside.length === 4);
+    const falling = pool.slice(3);
+    putBackSteps(falling, pool, 70, true);
+    assert("also when the new way comes during the fall", falling[0] === pool[1]);
+    const landed = pool.slice(3);
+    putBackSteps(landed, pool, 60, false);
+    assert("and not again once the bot is down", landed.length === 2);
+    const stairs = [step(1, 63, 0), step(2, 62, 0), step(3, 61, 0)];
+    const run = stairs.slice(2);
+    putBackSteps(run, stairs, 64, true);
+    assert("running down a stair the bot does not turn round", run.length === 1);
+
+    const plants = (names: Record<string, string>) => (x: number, y: number, z: number) => ({ name: names[`${x},${y},${z}`] ?? "air", boundingBox: (names[`${x},${y},${z}`] ?? "vine") === "vine" ? "empty" : "block" });
+    const wall = plants({ "0,65,0": "vine", "1,65,0": "stone", "0,66,0": "vine", "0,67,0": "vine" });
+    assert("vines on a wall are climbed", vinesOnWall(wall, 0, 65, 0));
+    assert("vines that hang in the air are not", !vinesOnWall(wall, 0, 66, 0));
+    const climb = [step(0, 65, 0), { ...step(0, 66, 0), y: 64 }, { ...step(0, 67, 0), y: 63 }, step(1, 67, 0)];
+    aimInVines(climb, wall);
+    {
+      // two columns of vines on one wall, the left one with a hole, and a ledge beside the right one
+      const trunk = plants({ "0,64,0": "vine", "0,65,0": "vine", "0,67,0": "vine", "1,64,0": "vine", "1,65,0": "vine", "1,66,0": "vine", "2,65,0": "stone" });
+      const ways = (x: number, y: number, to: number[][]) => {
+        const list = to.map(([a, b, c]) => ({ x: a!, y: b!, z: c! }));
+        pruneVineHops({ getBlock: (n, dx, dy, dz) => trunk(n.x + dx, n.y + dy, n.z + dz) }, { x, y, z: 0 }, list);
+        return list.map((n) => `${n.x},${n.y}`).join(" ");
+      };
+      assert("vines are climbed up and sideways, not in hops", ways(0, 65, [[0, 66, 0], [1, 65, 0], [1, 66, 0], [1, 67, 0]]) === "0,66 1,65");
+      assert("nobody jumps off the top of a vine to the next one", ways(1, 67, [[0, 68, 0], [0, 67, 0]]) === "0,67");
+      assert("the way from vines onto a ledge stays", ways(1, 65, [[2, 66, 0]]) === "2,66");
+    }
+    assert("the way up vines ends as high as the way out", climb[0]!.y === 65 && climb[1]!.y === 67 && climb[2]!.y === 68);
+    const down = [{ ...step(0, 67, 0), y: 66 }, step(0, 66, 0)];
+    aimInVines(down, wall);
+    assert("and the way down at the cell itself", down[0]!.y === 67);
+
+    const pads = [{ x: 0.5, y: 60, z: 0.5 }, { x: 1.5, y: 62, z: 0.5 }];
+    liftToSurface(pads, (_x, y) => (y <= 62 ? { name: "water", boundingBox: "empty" } : y === 63 ? { name: "lily_pad", boundingBox: "block" } : { name: "air", boundingBox: "empty" }));
+    assert("under a lily pad the way leads over it", pads[0]!.y === 63 && pads[1]!.y === 63);
+
+    let goal: unknown = { entity: undefined };
+    let planned = 0;
+    const entity = { position: new Vec3(0.5, 64, 0.5), velocity: new Vec3(0, 0, 0), onGround: true };
+    const bot = Object.assign(new EventEmitter(), {
+      entity,
+      blockAt: () => ({ name: "air", boundingBox: "empty" }),
+      pathfinder: {
+        get goal() {
+          return goal;
+        },
+        setGoal: (g: unknown) => {
+          goal = g;
+          planned++;
+          bot.emit("goal_updated");
+        },
+        isMining: () => false,
+        isBuilding: () => false
+      }
+    });
+    const said: string[] = [];
+    installStepGuard({ bot, getLogger: () => ({ debug: (_: string, m: string) => said.push(m) }) } as never);
+    const plan = (path: ReturnType<typeof step>[], more: object = {}) => bot.emit("path_update", { status: "success", path: path.slice(), whole: path, start: "0,64,0", ...more });
+    const ticks = (n: number) => {
+      for (let i = 0; i < n; i++) bot.emit("physicsTick");
+    };
+    const left = () => {
+      const steps = [step(1, 64, 0), step(0, 64, 1)];
+      leaveOutFailed(bot as never, { hash: "0,64,0" }, steps);
+      return steps.length;
+    };
+    const way = [step(1, 64, 0), step(2, 64, 0)];
+    plan(way);
+    ticks(9);
+    assert("a moment of standing is nothing", planned === 0 && left() === 2);
+    ticks(6);
+    assert("after half a second the step is given up and left out of the next plan", planned === 1 && left() === 1);
+    ticks(100);
+    assert("without a path the bot just stands", planned === 1);
+    plan(way, { status: "noPath" });
+    assert("when there is no other way the step may be tried again", left() === 2);
+    entity.position = new Vec3(0.5, 62, 3.5);
+    plan(way);
+    ticks(15);
+    assert("somewhere else than the step begins it is planned again first", planned === 2 && left() === 2);
+    plan(way);
+    ticks(15);
+    assert("and left out the second time", planned === 3 && left() === 1);
+    Object.assign(bot, { targetDigBlock: {} });
+    plan([step(1, 64, 0, { toBreak: [{}] })]);
+    ticks(200);
+    assert("digging takes its time", planned === 3);
+    Object.assign(bot, { targetDigBlock: null });
+    ticks(20);
+    entity.onGround = false;
+    ticks(60);
+    entity.onGround = true;
+    assert("a fall before it is no reason to give up", planned === 3);
+    ticks(12);
+    assert("a step at which nobody digs is", planned === 4);
+    planned = 3;
+    plan(way);
+    for (let i = 0; i < 40; i++) {
+      entity.position = entity.position.offset(0.1, 0, 0);
+      ticks(1);
+    }
+    assert("a bot that gets on is left alone", planned === 3);
+    plan(way);
+    const placed = await takeHand(bot as never, "build");
+    ticks(100);
+    assert("neither is one that stands still to place a block of its build", planned === 3);
+    placed?.();
+    ticks(15);
+    assert("only when it does not get on after that", planned === 4);
+    planned = 3;
+    const hop = (n: number, step: ReturnType<typeof way.at>) => {
+      for (let i = 0; i < n; i++) {
+        if (i % 8 === 0) plan([step!, way[1]!]);
+        entity.position = new Vec3(4.5, 62 + (i % 5) / 6, 3.5);
+        ticks(1);
+      }
+    };
+    hop(20, way[0]);
+    assert("neither is one that hops for a second", planned === 3);
+    hop(20, step(4, 63, 4));
+    assert("but hopping in one place through plan after plan is not getting on", planned === 4);
+
+    const keys = new Set<string>();
+    Object.assign(bot, { getControlState: (key: string) => keys.has(key) });
+    const mine = { mine: true };
+    let held = false;
+    goal = mine;
+    const stop = keepGoal(bot as never, () => (goal = mine), () => held);
+    ticks(30);
+    goal = null;
+    ticks(8);
+    assert("a goal that is gone for a moment is left to whoever took it", goal === null);
+    keys.add("forward");
+    ticks(40);
+    held = true;
+    keys.clear();
+    ticks(40);
+    held = false;
+    entity.onGround = false;
+    ticks(40);
+    assert("nor is it set while somebody steers or holds the bot, or in the air", goal === null);
+    entity.onGround = true;
+    ticks(12);
+    assert("half a second after that the bot goes on to its goal", goal === mine);
+    const other = {};
+    goal = other;
+    ticks(40);
+    assert("the goal of somebody else is not touched", goal === other);
+    stop();
+    goal = null;
+    ticks(40);
+    assert("and with the task the care for its goal ends", goal === null);
+  }
+  {
+    // over a lake: a sunken block one down made the route finder jump three far into the water
+    const lake = (dry: number[] = []) => ({
+      getBlock: (n: { x: number; y: number }, dx: number, dy: number) => ({ liquid: n.y + dy <= 62 && n.x + dx > 0 && !dry.includes(n.x + dx), safe: n.y + dy >= 62 })
+    });
+    const jumps = () => [{ x: 1, y: 62, z: 0 }, { x: 3, y: 62, z: 0, parkour: true }, { x: 3, y: 63, z: 0, parkour: true }];
+    const left = (m: ReturnType<typeof lake>) => {
+      const list = jumps();
+      pruneJumpsIntoWater(m as never, { x: 0, y: 63, z: 0 } as never, list);
+      return list.length;
+    };
+    assert("from the shore the bot walks into the water, it only jumps to dry ground", left(lake()) === 2);
+    assert("it still jumps over a bank into the water behind", left(lake([2])) === 3);
+  }
+  {
+    // digging in water: the walker wants ground under its feet for it
+    const pool = (depth: number, bank: number) => (x: number, y: number) =>
+      x >= 1 ? (y < 63 + bank ? "dirt" : "air") : y >= 63 ? "air" : y > 62 - depth ? "water" : "dirt";
+    const scene = (depth: number) => {
+      const name = pool(depth, 1);
+      const keys: Record<string, boolean> = {};
+      const dug: string[] = [];
+      let finish = () => {};
+      const bot = Object.assign(new EventEmitter(), {
+        entity: { position: new Vec3(0.5, 62.4, 0.5), velocity: new Vec3(0, 0, 0), yaw: 0, onGround: false, isInWater: true },
+        blockAt: (p: Vec3) => ({ name: name(p.x, p.y), boundingBox: name(p.x, p.y) === "dirt" ? "block" : "empty", position: p.floored(), metadata: 0 }),
+        setControlState: (key: string, on: boolean) => (keys[key] = on),
+        dig: (b: { position: Vec3 }) => new Promise<void>((done, abort) => {
+          dug.push(b.position.toString());
+          finish = done;
+          bot.stopDigging = () => (dug.push("stopped"), abort(new Error("aborted")));
+        }),
+        stopDigging: () => {},
+        pathfinder: { goal: {} as object | null, isMoving: () => true, isMining: () => false }
+      });
+      installWaterMovementAssist(bot as never);
+      const path = [{ x: 1, y: 63, z: 0, toBreak: [new Vec3(1, 63, 0)], toPlace: [] }];
+      const tick = (n: number) => {
+        for (let i = 0; i < n; i++) bot.emit("physicsTick");
+      };
+      return { bot, keys, dug, path, tick, plan: () => bot.emit("path_update", { status: "success", path }), done: () => finish() };
+    };
+    const low = scene(1);
+    low.plan();
+    low.tick(3);
+    assert("where the bot can stand it goes down to dig the bank", low.keys.jump === false && low.keys.sneak === true && low.dug.length === 0);
+    low.bot.entity.position.y = 62;
+    low.bot.entity.onGround = true;
+    low.tick(1);
+    assert("and digs from there, the walker does", low.keys.sneak === false && low.keys.jump === false && low.dug.length === 0);
+    low.path[0]!.toBreak.length = 0;
+    low.tick(1);
+    assert("then it swims on", low.keys.jump === true);
+
+    const deep = scene(3);
+    deep.plan();
+    deep.tick(30);
+    assert("in deep water it digs while it swims, once", deep.keys.jump === true && !deep.keys.sneak && deep.dug.join() === "(1, 63, 0)");
+    deep.done();
+    await new Promise((done) => setTimeout(done, 5));
+    assert("that block is done with", deep.path[0]!.toBreak.length === 0);
+    const away = scene(3);
+    away.plan();
+    away.tick(2);
+    away.bot.pathfinder.goal = null;
+    away.tick(2);
+    assert("no goal any more, no digging", away.dug.at(-1) === "stopped");
+
+    const cells = (bank: number) => {
+      const name = pool(3, bank);
+      const cell = (n: { x: number; y: number }, dx: number, dy: number) => name(n.x + dx, n.y + dy);
+      return {
+        getBlock: (n: { x: number; y: number }, dx: number, dy: number) => ({ name: cell(n, dx, dy), liquid: cell(n, dx, dy) === "water", physical: cell(n, dx, dy) === "dirt", safe: cell(n, dx, dy) !== "dirt" }),
+        safeOrBreak: (b: { safe: boolean }, out: unknown[]) => (b.safe ? 0 : (out.push(b), 3))
+      };
+    };
+    const outs = (bank: number) => {
+      const list: Array<{ x: number; y: number; cost: number; toBreak: unknown[] }> = [];
+      addWaterExits(cells(bank) as never, { x: 0, y: 62, z: 0 } as never, list);
+      slowDiggingAfloat(cells(bank), { x: 0, y: 62, z: 0 }, list);
+      return list.filter((mv) => mv.x === 1);
+    };
+    assert("out of deep water: a level bank is climbed", outs(0).length === 1 && outs(0)[0]!.toBreak.length === 0 && outs(0)[0]!.cost === 2.5);
+    assert("a higher one is dug down, and that is dear", outs(1).length === 1 && outs(1)[0]!.toBreak.length === 1 && outs(1)[0]!.cost > 15);
+    assert("two blocks higher it takes two", outs(2)[0]!.toBreak.length === 2);
+
+    // a pool three deep with a waterfall at x = -2, ice over x = -3
+    const water = (x: number, y: number) => {
+      if (y < 60 || x > 2) return { name: "stone", boundingBox: "block" };
+      if (y < 63) return { name: "water", boundingBox: "empty", metadata: 0 };
+      if (x === -2 && y < 70) return { name: "water", boundingBox: "empty", metadata: 8 };
+      return x === -3 && y === 63 ? { name: "ice", boundingBox: "block" } : { name: "air", boundingBox: "empty" };
+    };
+    let wanted = "";
+    const search = (from: [number, number], ...to: Array<[number, number]>) => {
+      const list = to.map(([x, y]) => ({ x, y, z: 0, hash: `${x},${y},0` }));
+      swimAtSurface({ getBlock: (n, dx, dy) => water(n.x + dx, n.y + dy) }, { x: from[0], y: from[1], z: 0 }, list, (c) => `${c.x},${c.y}` === wanted);
+      return list.map((mv) => mv.hash).join(" ");
+    };
+    assert("the search swims at the surface", search([1, 63], [0, 61], [1, 60]) === "0,62,0 1,62,0");
+    assert("from the ground of a pool it goes up", search([1, 60], [0, 60]) === "0,62,0 1,62,0");
+    assert("not up a waterfall, and not through ice", search([0, 62], [-2, 61], [-3, 61]) === "-2,62,0 -3,61,0");
+    wanted = "0,61";
+    assert("a goal under water stays where it is", search([1, 63], [0, 61], [1, 61]) === "0,61,0 1,62,0");
+    const foot = [{ x: -1.5, y: 61, z: 0.5 }];
+    liftToSurface(foot, (x, y) => water(x, y));
+    assert("nor does the walker climb the waterfall", foot[0]!.y === 62);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));
@@ -210,8 +739,89 @@ function main() {
   assert("nearest point to the bot comes first", trail.get(trail.nearestIndices({ x: 19, y: 64, z: 0 }, 5)[0])!.x > 17);
   trail.record({ x: 60, y: 64, z: 0 }, true);
   assert("a teleport starts a new trail", trail.size === 1 && trail.get(trail.start)!.x === 60);
+
+  const dropped = (onGround: boolean) => {
+    let released = false;
+    const path = [1, 2, 3];
+    dropPath({ entity: { onGround, velocity: { x: 0, z: 0 } }, clearControlStates: () => (released = true) } as never, { path });
+    return { released, left: path.length };
+  };
+  assert("a path that is dropped takes its keys with it", dropped(true).released && dropped(true).left === 0);
+  assert("in the air the keys stay down until the bot lands", !dropped(false).released && dropped(false).left === 0);
+  {
+    const steps: Array<() => void> = [];
+    const flier = {
+      entity: { onGround: false },
+      on: (_: string, fn: () => void) => steps.push(fn),
+      removeListener: () => (steps.length = 0)
+    };
+    const step = () => steps.slice().forEach((fn) => fn());
+    let done = 0;
+    whenGrounded(flier as never, () => done++);
+    step();
+    assert("what waits for the landing does not come in the air", done === 0);
+    flier.entity.onGround = true;
+    lockParkour(flier as never);
+    step();
+    assert("nor before a planned jump has stopped the bot", done === 0);
+    unlockParkour(flier as never);
+    step();
+    step();
+    assert("but once after it", done === 1);
+  }
+  {
+    // eating slows a player down, in the air too
+    const steps: Array<() => void> = [];
+    const hungry = {
+      entity: { onGround: false, position: new Vec3(0.5, 65.4, 0.5) },
+      food: 10,
+      health: 20,
+      blockAt: () => null,
+      on: (_: string, fn: () => void) => steps.push(fn),
+      removeListener: () => (steps.length = 0)
+    };
+    const survival = new SurvivalService({ status: "online", config: { survival: { autoEat: true, eatAtFood: 14 } }, combat: { getRuntime: () => ({ fighting: false }) } } as never);
+    let meals = 0;
+    Object.assign(survival, { bot: hungry, eatBest: async () => ++meals > 0 });
+    void survival.maybeAutoEat();
+    void survival.maybeAutoEat();
+    assert("no meal in the middle of a jump", meals === 0 && steps.length === 1);
+    hungry.entity.onGround = true;
+    steps.slice().forEach((fn) => fn());
+    assert("it comes when the bot has landed", meals === 1 && steps.length === 0);
+  }
+  {
+    const speedAfterStop = (gravity: number) => {
+      const velocity = new Vec3(0, -0.0784, 0);
+      stopMovement({ tasks: { cancelAll: () => {} }, bot: { physics: { gravity }, entity: { velocity }, clearControlStates: () => {} } } as never);
+      return velocity.y;
+    };
+    assert("a stop leaves a standing bot on the ground", speedAfterStop(0.08) === -0.0784);
+    assert("and ends a flight in creative mode", speedAfterStop(0) === 0);
+  }
+  // a river two to four deep, ice over it with one hole
+  const river = (x: number, y: number, z: number) => {
+    const block = (name: string) => ({ name, boundingBox: name === "water" || name === "air" ? "empty" : "block" });
+    if (y < 60 + (x > 5 ? 2 : 0)) return block("gravel");
+    if (Math.abs(z) > 3 || Math.abs(x) > 12) return block("stone");
+    if (y < 64) return block("water");
+    return y === 64 && !(x === 9 && z === 2) ? block("ice") : block("air");
+  };
+  const noIce = (x: number, y: number, z: number) => (y >= 64 && Math.abs(z) <= 3 && Math.abs(x) <= 12 ? { name: "air", boundingBox: "empty" } : river(x, y, z));
+  const steps = [{ x: 0.5, y: 60, z: 0.5 }, { x: 7.5, y: 62, z: 0.5 }, { x: 14.5, y: 65, z: 0.5 }];
+  const bottom = steps[0];
+  liftToSurface(steps, noIce);
+  assert("a way along the bottom of a river moves up to the surface", steps[0]!.y === 63 && steps[1]!.y === 63 && steps[2]!.y === 65);
+  assert("the planner's own nodes stay as they were", bottom!.y === 60);
+  const iced = [{ x: 0.5, y: 60, z: 0.5 }];
+  liftToSurface(iced, river);
+  assert("no step moves up under ice", iced[0]!.y === 60);
+  assert("ice is a roof, open water is none", underRoof(river, { x: 0, y: 61, z: 0 }) && !underRoof(noIce, { x: 0, y: 61, z: 0 }));
+  const out = wayToAir(river, { x: 0, y: 60, z: 0 });
+  assert("the way out ends below the hole", out?.at(-1)?.x === 9 && out?.at(-1)?.z === 2 && out?.at(-1)?.y === 63);
+  assert("no way out of a closed pool", wayToAir((x, y, z) => (y === 64 ? { name: "ice", boundingBox: "block" } : river(x, y, z)), { x: 0, y: 60, z: 0 }) === null);
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
 }
 
-main();
+void main();

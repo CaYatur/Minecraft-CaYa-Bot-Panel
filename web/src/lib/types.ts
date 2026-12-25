@@ -359,6 +359,8 @@ export interface BuildRuntime {
   /** kopunca spawn'da otomatik devam */
   resumePending?: boolean;
   storage?: { containers: number; lastScanAt: number | null };
+  /** the bots building together and the progress of all of them */
+  team?: { id: string; done: number; total: number; members: Array<{ id: string; name: string; placed: number; working: boolean }> } | null;
   /** anlık: Toplanıyor / Kondu / Craft… */
   activity?: string | null;
   activityMaterial?: string | null;
@@ -487,6 +489,8 @@ export interface McpBotStatus {
 export interface McpStatusPayload {
   settings: McpSettings;
   endpoint: string;
+  /** A panel password is set: the key is always needed. */
+  tokenForced?: boolean;
   claudeCommand: string;
   bots: McpBotStatus[];
   tools: Array<{ name: string; category: string; description: string; enabled: boolean }>;

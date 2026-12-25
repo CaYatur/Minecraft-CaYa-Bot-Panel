@@ -1,3 +1,4 @@
+import { knownVillagers } from "../village/trade";
 import { Vec3 } from "vec3";
 import { accounts } from "../auth/accounts";
 import { redactGameCommand } from "../alwaysOn/loginPrompt";
@@ -82,6 +83,12 @@ function aStr(args: Record<string, unknown>, key: string, fallback?: string): st
   }
   return s;
 }
+/** Coordinates or a player without a mode mean just that, and not the place the bot stands on. */
+function givenOrigin(args: Record<string, unknown>): string {
+  if ([args.x, args.y, args.z].every((v) => v != null && Number.isFinite(Number(v)))) return "coords";
+  return args.player ? "player" : "here";
+}
+
 function aNum(args: Record<string, unknown>, key: string, fallback: number, min?: number, max?: number): number {
   const v = args[key];
   let n = v == null || v === "" ? fallback : Number(v);
@@ -633,6 +640,29 @@ const mineOre: AgentToolDef = {
   }
 };
 
+const digArea: AgentToolDef = {
+  name: "dig_area",
+  description:
+    "Dig out everything between two corners (x1 y1 z1 x2 y2 z2), or a tunnel: length with optional width (1), height (2) and direction (north/south/east/west, default where the bot looks). Leaves containers and blocks next to lava. Up to 32768 blocks. Async task.",
+  category: "gather",
+  inputSchema: S.obj({
+    x1: S.num("first corner"),
+    y1: S.num(""),
+    z1: S.num(""),
+    x2: S.num("opposite corner"),
+    y2: S.num(""),
+    z2: S.num(""),
+    length: S.num("tunnel length, instead of corners"),
+    width: S.num("tunnel width (default 1)"),
+    height: S.num("tunnel height (default 2)"),
+    direction: S.str("tunnel direction")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ ...args, type: "dig-area" }));
+  }
+};
+
 const collectBlocks: AgentToolDef = {
   name: "collect_blocks",
   description:
@@ -739,6 +769,85 @@ const harvestCrops: AgentToolDef = {
   async execute(ctx, args) {
     requireOnline(ctx);
     const task = ctx.inst.enqueueAction({ type: "harvest", ...farmAreaArgs(args), replant: aBool(args, "replant", true) });
+    return taskReply(task);
+  }
+};
+
+const breedAnimals: AgentToolDef = {
+  name: "breed_animals",
+  description:
+    "Feed pairs of grown animals nearby so they have young (cow, sheep, goat, pig, chicken, rabbit, turtle …). Uses the food in the inventory and closes gates behind it. Async task.",
+  category: "farm",
+  inputSchema: S.obj({
+    animal: S.str("one kind, e.g. cow; empty = every kind there is food for"),
+    pairs: S.num("pairs to breed; empty = all that are ready"),
+    limit: S.num("no more once this many of the kind are around (default 24)")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ type: "breed", animal: args.animal, count: args.pairs, limit: args.limit }));
+  }
+};
+
+const lookTrades: AgentToolDef = {
+  name: "look_at_trades",
+  description:
+    "What villagers nearby offer. Returns the offers seen so far; with refresh=true the bot walks to every villager with a job within 32 blocks and looks again (async task, call this again afterwards).",
+  category: "inventory",
+  inputSchema: S.obj({ refresh: S.bool("visit the villagers again (default: only when nothing is known)") }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    const known = knownVillagers(ctx.inst.bot!);
+    if (aBool(args, "refresh", known.length === 0)) return taskReply(ctx.inst.enqueueAction({ type: "look-trades" }), "Call look_at_trades again when it is done.");
+    return known
+      .map((v) => `villager ${v.id} ${v.profession} @${v.x},${v.y},${v.z}\n` + v.offers.map((o) => `  offer ${o.index}: ${o.give.map((g) => `${g.count} ${g.name}`).join(" + ")} -> ${o.get.count} ${o.get.name}${o.get.detail ? ` (${o.get.detail})` : ""}, ${o.left} left`).join("\n"))
+      .join("\n");
+  }
+};
+
+const tradeVillager: AgentToolDef = {
+  name: "trade_with_villager",
+  description:
+    "Trade with villagers nearby. Say what to receive (get) and/or what to hand over (give), or one offer by villager and offer number from look_at_trades. Items on the protected list are not given away. Async task.",
+  category: "inventory",
+  inputSchema: S.obj({
+    get: S.str("item to receive, e.g. bread"),
+    give: S.str("item to hand over, e.g. wheat"),
+    villager: S.num("villager number"),
+    offer: S.num("offer number of that villager"),
+    count: S.num("trades (default 1, 0 = as many as possible)"),
+    max_price: S.num("highest price in the first item")
+  }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    if (!args.get && !args.give && args.offer === undefined) return "Say what to get or give, or an offer. See look_at_trades.";
+    return taskReply(
+      ctx.inst.enqueueAction({ type: "trade", get: args.get, give: args.give, villager: args.villager, offer: args.offer, count: args.count, maxPrice: args.max_price })
+    );
+  }
+};
+
+const enchantItem: AgentToolDef = {
+  name: "enchant_item",
+  description:
+    "Enchant an item from the inventory at an enchanting table within 32 blocks. Takes the best offer that experience and lapis lazuli allow; min_level 30 refuses weaker ones. Async task.",
+  category: "craft",
+  inputSchema: S.obj({ item: S.str("item name, e.g. diamond_sword"), min_level: S.num("lowest level to accept (default any)") }, ["item"]),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    return taskReply(ctx.inst.enqueueAction({ type: "enchant", item: normName(aStr(args, "item")), minLevel: args.min_level }));
+  }
+};
+
+const goFishing: AgentToolDef = {
+  name: "go_fishing",
+  description:
+    "Fish with a rod until stopped or until `count` catches. Finds open water within 32 blocks, walks there and stores the catch in the nearest chest when the inventory is full. Needs a fishing_rod. Async task.",
+  category: "gather",
+  inputSchema: S.obj({ count: S.num("catches; empty or 0 = until stopped"), deposit: S.bool("store the catch when full (default true)") }),
+  async execute(ctx, args) {
+    requireOnline(ctx);
+    const task = ctx.inst.enqueueAction({ type: "fishing", count: aNum(args, "count", 0, 0, 100_000), deposit: aBool(args, "deposit", true) });
     return taskReply(task);
   }
 };
@@ -1067,7 +1176,7 @@ const buildStructure: AgentToolDef = {
     {
       name: S.str("short name for the structure"),
       shapes: shapesSchema,
-      origin_mode: S.str("where to anchor the build (default here = bot position)", ["here", "coords", "player"]),
+      origin_mode: S.str("where to anchor the build (default: coords when x/y/z are given, otherwise here = bot position)", ["here", "coords", "player"]),
       x: S.num("origin x (origin_mode=coords)"),
       y: S.num("origin y (origin_mode=coords)"),
       z: S.num("origin z (origin_mode=coords)"),
@@ -1087,7 +1196,7 @@ const buildStructure: AgentToolDef = {
     const task = ctx.inst.enqueueAction({
       type: "build-schematic",
       schematicId: meta.id,
-      originMode: aStr(args, "origin_mode", "here"),
+      originMode: aStr(args, "origin_mode", givenOrigin(args)),
       x: args.x,
       y: args.y,
       z: args.z,
@@ -1111,12 +1220,13 @@ const buildSchematic: AgentToolDef = {
   inputSchema: S.obj(
     {
       schematic: S.str("schematic name or id (from list_schematics)"),
-      origin_mode: S.str("anchor (default here = bot position)", ["here", "coords", "player"]),
+      origin_mode: S.str("anchor (default: coords when x/y/z are given, otherwise here = bot position)", ["here", "coords", "player"]),
       x: S.num("origin x (coords)"),
       y: S.num("origin y (coords)"),
       z: S.num("origin z (coords)"),
       player: S.str("anchor player (origin_mode=player)"),
       rotate_y: S.num("rotate 0/90/180/270"),
+      helpers: S.str("names of other online bots that build along, separated by commas"),
       collect_missing: S.bool("gather/craft missing materials (default true)"),
       allow_partial: S.bool("start even if materials missing (default true)")
     },
@@ -1131,15 +1241,22 @@ const buildSchematic: AgentToolDef = {
       metas.find((m) => m.name.toLowerCase() === q) ??
       metas.find((m) => m.name.toLowerCase().includes(q));
     if (!meta) return `Schematic "${q}" not found. Use list_schematics.`;
+    const helpers: string[] = [];
+    for (const n of String(args.helpers ?? "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean)) {
+      const mate = [...ctx.manager.bots.values()].find((b) => b.config.username.toLowerCase() === n);
+      if (!mate) return `Bot "${n}" not found. See list_bots.`;
+      helpers.push(mate.config.id);
+    }
     const task = ctx.inst.enqueueAction({
       type: "build-schematic",
       schematicId: meta.id,
-      originMode: aStr(args, "origin_mode", "here"),
+      originMode: aStr(args, "origin_mode", givenOrigin(args)),
       x: args.x,
       y: args.y,
       z: args.z,
       player: args.player,
       rotateY: args.rotate_y != null ? Number(args.rotate_y) : 0,
+      helpers,
       collectMissing: aBool(args, "collect_missing", true),
       allowPartial: aBool(args, "allow_partial", true)
     });
@@ -1149,11 +1266,11 @@ const buildSchematic: AgentToolDef = {
 
 const stopBuild: AgentToolDef = {
   name: "stop_build",
-  description: "Stop the current build (scaffolds are cleaned up).",
+  description: "Stop the current build (scaffolds are cleaned up). When several bots build together the others go on, unless team=true.",
   category: "build",
-  inputSchema: S.obj({}),
-  async execute(ctx) {
-    ctx.inst.enqueueAction({ type: "stop-build" });
+  inputSchema: S.obj({ team: S.bool("also stop the other bots of this build") }),
+  async execute(ctx, args) {
+    ctx.inst.enqueueAction({ type: "stop-build", team: aBool(args, "team", false) });
     return "Build stop requested.";
   }
 };
@@ -1453,6 +1570,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   // gather
   collectWood,
   mineOre,
+  digArea,
   collectBlocks,
   collectDrops,
   huntAnimals,
@@ -1460,6 +1578,11 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tillSoil,
   plantCrops,
   harvestCrops,
+  goFishing,
+  breedAnimals,
+  lookTrades,
+  tradeVillager,
+  enchantItem,
   farmCycle,
   // craft / survival
   craftItem,

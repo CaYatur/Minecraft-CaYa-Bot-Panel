@@ -4,6 +4,7 @@ import { accounts } from "../modules/auth/accounts";
 import type { BotInstance } from "../core/BotInstance";
 import type { BotManager } from "../core/BotManager";
 import type { AgentService } from "../modules/agent";
+import { driveAct, driveInput, dropDriver, isDriveAct, startDrive, stopDrive } from "../modules/drive";
 import { runGuiOp, type GuiOpInput } from "../modules/window";
 import { createLogger, logHub } from "../utils/logger";
 
@@ -108,6 +109,29 @@ export function setupSocket(io: Server, manager: BotManager, supportedVersions: 
         });
     });
 
-    socket.on("disconnect", () => log.debug(`Panel disconnected (${socket.id})`));
+    // Driving a bot by hand. This page is the driver until it says stop or goes away.
+    socket.on(EV.BOT_DRIVE, (payload: { botId?: string; op?: string; act?: unknown; slot?: unknown } | undefined, ack?: (reply: unknown) => void) => {
+      const reply = typeof ack === "function" ? ack : () => undefined;
+      const fail = (err: unknown) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      const inst = payload?.botId ? manager.get(payload.botId) : undefined;
+      if (!payload || !inst) return fail("Bot not found.");
+      try {
+        if (payload.op === "start") reply({ ok: true, ...startDrive(inst, socket.id) });
+        else if (payload.op === "input") reply({ ok: driveInput(inst, socket.id, payload) });
+        else if (payload.op === "act" && isDriveAct(payload.act))
+          driveAct(inst, socket.id, payload.act, payload.slot === undefined ? undefined : Number(payload.slot)).then((done) => reply({ ok: true, ...done }), fail);
+        else if (payload.op === "stop") {
+          stopDrive(inst.config.id, socket.id);
+          reply({ ok: true });
+        } else fail("Unknown action.");
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+    socket.on("disconnect", () => {
+      dropDriver(socket.id);
+      log.debug(`Panel disconnected (${socket.id})`);
+    });
   });
 }

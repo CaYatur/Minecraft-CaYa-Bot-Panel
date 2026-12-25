@@ -3,6 +3,7 @@ import { BotLogo } from "../components/BotLogo";
 import { useI18n } from "../i18n/useI18n";
 import type { LocalePreference } from "../i18n";
 import { useAppStore } from "../stores/useAppStore";
+import { AccessCard } from "../components/AccessCard";
 import { DiscordCard } from "../components/OpsPanels";
 
 /** Faz 12 — Ayarlar (+ dil seçimi) */
@@ -31,12 +32,13 @@ export function Settings() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <AccessCard />
         {/* Language */}
         <div className="rounded-xl border border-indigo-900/40 bg-indigo-950/15 p-4 lg:col-span-2">
           <div className="mb-1 flex items-center gap-1 text-xs font-semibold tracking-wide text-indigo-300/90 uppercase">
             <Globe className="h-3.5 w-3.5" /> {t("language.title")}
           </div>
-          <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">{t("language.fallbackNote")}</p>
+          <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("language.fallbackNote")}</p>
 
           <div className="mb-3 flex flex-wrap gap-2">
             {langOptions.map((o) => (
@@ -76,7 +78,7 @@ export function Settings() {
         <DiscordCard />
 
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("settings.system")}</div>
+          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("settings.system")}</div>
           <ul className="space-y-2 text-sm text-zinc-300">
             <li className="flex items-center justify-between gap-2">
               <span className="text-zinc-400">{t("connection.apiConnected")}</span>
@@ -113,8 +115,8 @@ export function Settings() {
         </div>
 
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("settings.roles")}</div>
-          <p className="mb-3 text-xs leading-relaxed text-zinc-500">{t("settings.rolesHint")}</p>
+          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("settings.roles")}</div>
+          <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("settings.rolesHint")}</p>
           <div className="flex flex-wrap gap-2">
             {[
               t("settings.roleLogger"),
@@ -131,12 +133,12 @@ export function Settings() {
               </span>
             ))}
           </div>
-          <p className="mt-4 text-[11px] leading-relaxed text-zinc-600">{t("settings.backlogNote")}</p>
+          <p className="mt-4 text-xs leading-relaxed text-zinc-400">{t("settings.backlogNote")}</p>
         </div>
       </div>
 
       <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("settings.principles")}</div>
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("settings.principles")}</div>
         <ul className="space-y-1.5 text-sm text-zinc-400">
           <li>
             <span className="text-zinc-300">İ1</span> — {t("settings.p1")}
@@ -156,7 +158,7 @@ export function Settings() {
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-sm">
         <BotLogo className="h-6 w-6 shrink-0" />
         <span className="font-semibold text-zinc-300">{t("app.name")}</span>
-        <span className="text-zinc-600">·</span>
+        <span className="text-zinc-400">·</span>
         <a
           href="https://cayadev.com"
           target="_blank"
@@ -165,7 +167,7 @@ export function Settings() {
         >
           cayadev.com
         </a>
-        <span className="text-zinc-600">·</span>
+        <span className="text-zinc-400">·</span>
         <a
           href="https://github.com/CaYatur"
           target="_blank"
@@ -174,7 +176,7 @@ export function Settings() {
         >
           github.com/CaYatur
         </a>
-        <span className="ml-auto text-xs text-zinc-600">
+        <span className="ml-auto text-xs text-zinc-400">
           © {new Date().getFullYear()} ÇAĞAN TURGUT (CaYatur) — {t("settings.aboutLicense")}
         </span>
       </div>

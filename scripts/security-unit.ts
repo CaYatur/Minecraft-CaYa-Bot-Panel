@@ -66,6 +66,32 @@ async function main() {
   }
   assert("tampered data is rejected (GCM tag)", tampered);
 
+  console.log("own key");
+  process.env.CAYA_SECRET_KEY = "a-long-text-of-my-own";
+  assert("CAYA_SECRET_KEY switches encryption on", (await box.initSecretBox()).encrypted);
+  const ownSealed = box.sealString("discord");
+  await box.initSecretBox();
+  assert("the same text opens it after a restart", box.openString(ownSealed) === "discord");
+  process.env.CAYA_SECRET_KEY = "short";
+  let refused = false;
+  try {
+    await box.initSecretBox();
+  } catch {
+    refused = true;
+  }
+  assert("a short CAYA_SECRET_KEY is refused", refused);
+  delete process.env.CAYA_SECRET_KEY;
+
+  console.log("network");
+  const network = await import("../server/src/security/network");
+  assert("this computer only by default", network.bindHost(undefined, false, true) === "127.0.0.1");
+  assert("network use needs a password", network.bindHost(undefined, true, false) === "127.0.0.1" && network.bindHost(undefined, true, true) === "0.0.0.0");
+  assert("CAYA_HOST wins", network.bindHost("10.0.0.2", false, false) === "10.0.0.2");
+
+  console.log("docker files");
+  const ignore = fs.readFileSync(path.join(__dirname, "..", ".dockerignore"), "utf8").split(/\r?\n/).filter((l) => l && !l.startsWith("#"));
+  assert("only listed files reach the image", ignore[0] === "*" && !ignore.some((l) => /^!(\.|\*|data|test-server|server\/?$)/.test(l)));
+
   console.log("migration");
   const dir = path.join(tmpRoot, "mig");
   fs.mkdirSync(dir, { recursive: true });

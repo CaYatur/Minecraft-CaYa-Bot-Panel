@@ -2,6 +2,8 @@ import type { Bot } from "mineflayer";
 import { goals } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { ensureMovement } from "../movement";
+import { isWaterName } from "../movement/water";
+import { roofed, swimOut } from "./air";
 import { v3 } from "../build/vec3util";
 
 export interface WaterGuardConfig {
@@ -29,6 +31,9 @@ export interface WaterGuardState {
   action: string;
 }
 
+/** So long a job may stop between two steps or blocks and still be at work. */
+const PAUSE_MS = 1_200;
+
 /**
  * Suda doğma / boğulma koruması:
  * - su altındayken swim up (jump = swim up)
@@ -37,12 +42,16 @@ export interface WaterGuardState {
  * - yüzeydeyken yüzebilir, boğulmaz (nefes alıyorsa jump drop)
  */
 export class WaterGuardService {
+  /** A job is under water on purpose and minds its air itself. */
+  diving = false;
+  private leaving = false;
   private bot: Bot | null = null;
   private timer: NodeJS.Timeout | null = null;
   private busyLand = false;
   private lastLandSeek = 0;
   private lastLog = 0;
   private holdingSwimUp = false;
+  private workedAt = 0;
   private state: WaterGuardState = idleState();
 
   constructor(private readonly instance: BotInstance) {}
@@ -124,6 +133,18 @@ export class WaterGuardService {
     }
 
     this.state.active = true;
+    // A task on its way through water, or digging there, holds its own course while there is air enough:
+    // swimming up and looking elsewhere ten times a second kept it from ever arriving.
+    if (this.diving && oxygen >= 4) {
+      this.state.action = "diving";
+      return;
+    }
+    const atWork = oxygen >= cfg.surfaceOxygenBelow && this.isWorking(bot);
+    if (atWork) {
+      this.releaseSwimControls();
+      this.state.action = "a task is swimming";
+      return;
+    }
     const needAir = submerged || oxygen < cfg.surfaceOxygenBelow;
     // combat/MLG sırasında sadece boğulma engelle; karaya path + jump spam yok
     const yieldToCombat = combatBusy && oxygen >= 8 && !submerged;
@@ -139,6 +160,16 @@ export class WaterGuardService {
           /* */
         }
       }
+      return;
+    }
+
+    if (this.leaving) return;
+    if (submerged && roofed(bot)) {
+      this.releaseSwimControls();
+      this.state.action = "swimming out from under a roof";
+      this.log().info("Water guard", `oxygen=${oxygen} · ${this.state.action}`);
+      this.leaving = true;
+      void swimOut(bot, () => this.bot !== bot || !this.cfg().enabled, this.instance.config.movement.canDig !== false).finally(() => (this.leaving = false));
       return;
     }
 
@@ -189,6 +220,14 @@ export class WaterGuardService {
     }
   }
 
+  /** A task moves the bot along a route or digs right now. */
+  private isWorking(bot: Bot): boolean {
+    if (this.busyLand || !this.instance.tasks.currentSummary) return false;
+    if (bot.pathfinder?.goal || (bot as unknown as { targetDigBlock?: unknown }).targetDigBlock) this.workedAt = Date.now();
+    // between two blocks there is a pause: a jump in it left the bot floating, and digging afloat takes five times as long
+    return Date.now() - this.workedAt < PAUSE_MS;
+  }
+
   /** Dövüş / savunma / fleeing aktif mi? */
   private isCombatBusy(): boolean {
     try {
@@ -207,6 +246,9 @@ export class WaterGuardService {
   private async trySeekLand(bot: Bot, cfg: WaterGuardConfig) {
     if (this.busyLand) return;
     if (this.isCombatBusy()) return;
+
+    const task = this.instance.tasks.currentSummary;
+    if (task && !["water-escape", "flee"].includes(task.type) && readOxygen(bot) > 8) return;
 
     const land = findNearbyLand(bot, cfg.landSearchRadius);
     if (!land) {
@@ -352,8 +394,8 @@ function findNearbyLand(bot: Bot, radius: number): { x: number; y: number; z: nu
         const above2 = bot.blockAt(v3(x, y + 2, z));
         if (!ground || ground.boundingBox !== "block") continue;
         if (ground.name.includes("water") || ground.name === "lava" || ground.name.includes("lava")) continue;
-        if (above && (above.name === "water" || above.boundingBox === "block")) continue;
-        if (above2 && above2.boundingBox === "block") continue;
+        if (above && (isWaterName(above.name) || above.boundingBox === "block")) continue;
+        if (above2 && (isWaterName(above2.name) || above2.boundingBox === "block")) continue;
         const d = dx * dx + dy * dy + dz * dz;
         if (!best || d < best.d) best = { x, y: y + 1, z, d };
       }

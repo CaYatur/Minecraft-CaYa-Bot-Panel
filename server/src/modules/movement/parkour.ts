@@ -1,3 +1,4 @@
+import { avoidLavaCorners } from "./lavaCorners";
 import type { Bot } from "mineflayer";
 import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
 import type { Entity } from "prismarine-entity";
@@ -5,6 +6,10 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
+import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
+import { canSprint } from "./jumpSolver";
+import { leaveOutFailed } from "./steps";
+import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
 
 /**
@@ -47,6 +52,17 @@ export function isParkourLocked(bot: Bot | null | undefined): boolean {
   return Boolean(bot && parkourLocks.has(bot));
 }
 
+/** Take the keys for one jump. False when another jump already has them. */
+export function lockParkour(bot: Bot): boolean {
+  if (parkourLocks.has(bot)) return false;
+  parkourLocks.add(bot);
+  return true;
+}
+
+export function unlockParkour(bot: Bot): void {
+  parkourLocks.delete(bot);
+}
+
 /** circular import yok — parkour kendi Movements kurar */
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
@@ -83,7 +99,7 @@ function clearControls(bot: Bot) {
 
 // caya-rubberband-fix-v1: Pathfinder ile manuel kontrol arasında tek sahipli safe devir.
 const caya_rubberband_fix_v1 = true;
-async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<void> {
+export async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<void> {
   try {
     bot.pathfinder.setGoal(null);
   } catch {
@@ -105,6 +121,71 @@ async function handoffToManualControl(bot: Bot, settleMs = 140): Promise<void> {
   // En az iki fizik tick'i: eski pathfinder kontrol paketlerinin boşalması for.
   await sleep(50);
   clearControls(bot);
+}
+
+/**
+ * Run `fn` once the bot stands on something. pathfinder.setGoal releases every key at
+ * once; done in mid-air it cut a jump short and the bot fell into the gap (a follow
+ * re-plan while the followed player moved on).
+ */
+export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
+  // the keys of a planned jump also stop the bot on its landing: not before they are done
+  const ready = () => !bot.entity || (bot.entity.onGround && !parkourLocks.has(bot));
+  if (ready()) {
+    fn();
+    return;
+  }
+  let n = 0;
+  const onTick = () => {
+    n++;
+    if (ready() || n >= maxTicks) {
+      bot.removeListener("physicsTick", onTick);
+      fn();
+    }
+  };
+  bot.on("physicsTick", onTick);
+}
+
+const isSteered = (bot: Bot) => parkourLocks.has(bot) || (["forward", "back", "left", "right", "jump"] as const).some((k) => bot.getControlState(k));
+const braking = new WeakSet<Bot>();
+/**
+ * Let go of the keys and come to a stand. A bot that has just landed on a small block would slide on
+ * over its far edge: crouched it stays on it, like any player.
+ */
+export function brake(bot: Bot): void {
+  bot.clearControlStates();
+  const speed = () => Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
+  if (!bot.entity?.onGround || speed() < 0.05) return;
+  bot.setControlState("sneak", true);
+  if (braking.has(bot)) return;
+  braking.add(bot);
+  let n = 0;
+  const onTick = () => {
+    // on ice a stop takes two seconds
+    if (!isSteered(bot) && bot.entity?.onGround && speed() > 0.003 && ++n < 45) return;
+    bot.removeListener("physicsTick", onTick);
+    braking.delete(bot);
+    if (!parkourLocks.has(bot)) bot.setControlState("sneak", false);
+  };
+  bot.on("physicsTick", onTick);
+}
+
+/**
+ * Drops the best-guess path of a search that found no way. Its keys stay down otherwise and the bot
+ * walks on without a path, over an edge too, until something else takes over. In the air they are
+ * still needed to land.
+ */
+export function dropPath(bot: Bot, result: { path?: unknown[] }): void {
+  if (result.path) result.path.length = 0;
+  if (bot.entity?.onGround) brake(bot);
+}
+
+/** Between take-off and landing, not in water or on a ladder. */
+export function isAirborne(bot: Bot): boolean {
+  const e = bot.entity as (typeof bot.entity & { isInWater?: boolean; isInLava?: boolean }) | undefined;
+  if (!e || e.onGround || e.isInWater || e.isInLava) return false;
+  const p = e.position;
+  return !isLadder(bot, Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
 }
 
 async function alignManualLookAt(bot: Bot, target: ReturnType<typeof v3>): Promise<void> {
@@ -152,7 +233,7 @@ function isOpenableCell(bot: Bot, x: number, y: number, z: number): boolean {
     const b = bot.blockAt(v3(x, y + dy, z));
     const n = String(b?.name ?? "").toLowerCase();
     if (!n || n.includes("iron_")) continue;
-    if (n.endsWith("_door") || n.endsWith("_fence_gate") || n.endsWith("_trapdoor")) return true;
+    if (n.endsWith("_door") || n.endsWith("fence_gate") || n.endsWith("_trapdoor")) return true;
   }
   return false;
 }
@@ -320,11 +401,19 @@ export function patchMovementsForTurningLadders(movements: unknown) {
   m.getNeighbors = (node: PathNode) => {
     const neighbors = orig(node);
     addTurningLadderMoves(m, node, neighbors);
-    addWaterExits(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } }, node, neighbors);
+    addWaterExits(m as unknown as Parameters<typeof addWaterExits>[0], node, neighbors);
+    slowDiggingAfloat(m as unknown as Parameters<typeof slowDiggingAfloat>[0], node, neighbors);
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
+    pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
+    pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
+    avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
+    pruneVineHops(m as unknown as Parameters<typeof pruneVineHops>[0], node, neighbors);
+    const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
+    swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
+    if (m.bot) leaveOutFailed(m.bot, node, neighbors);
     return neighbors;
   };
 }
@@ -352,6 +441,75 @@ export function preferFirmFooting(
     if (mv.y > node.y && mv.x !== node.x && mv.z !== node.z && m.getBlock(mv, 0, -1, 0)?.name?.endsWith("_door")) {
       neighbors.splice(i, 1);
     }
+  }
+}
+
+/**
+ * Nobody jumps off a vine, and nobody stands on one. Ways up a jungle tree went from one column of vines
+ * to the next, up to two blocks higher each time: the bot hopped at the foot of the trunk for good.
+ * Vines are climbed straight up and sideways; what lies higher beside them has to be firm ground.
+ */
+export function pruneVineHops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { name?: string } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const vine = (at: PathNode, dy: number) => m.getBlock(at, 0, dy, 0)?.name === "vine";
+  if (!vine(node, 0) && !vine(node, -1)) return;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode;
+    if (mv.y <= node.y || (mv.x === node.x && mv.z === node.z)) continue;
+    if (mv.y > node.y + 1 || vine(mv, 0) || vine(mv, -1)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * Pathfinder takes a single pane, bar or rod for a whole block and sprint-jumps at it; the bot
+ * slid off the thin top again and again. The planned jumps hit such tops, so leave them to those.
+ */
+export function pruneJumpsOnThinTops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const thin = (at: PathNode) => {
+    const shapes = m.getBlock(at, 0, -1, 0)?.shapes;
+    if (!shapes?.length) return false;
+    const top = Math.max(...shapes.map((s) => s[4]!));
+    const tops = shapes.filter((s) => s[4] === top);
+    const width = (a: number, b: number) => Math.max(...tops.map((s) => s[b]!)) - Math.min(...tops.map((s) => s[a]!));
+    return width(0, 3) < 0.4 && width(2, 5) < 0.4;
+  };
+  let from: boolean | null = null;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    if (!mv.parkour) continue;
+    from ??= thin(node);
+    if (from || thin(mv)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * Over open water to a spot that is just as wet: the bot can walk in and swim. The jump only made it
+ * look for a run-up on the shore.
+ */
+export function pruneJumpsIntoWater(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    if (!mv.parkour) continue;
+    const dx = mv.x - node.x;
+    const dz = mv.z - node.z;
+    const steps = Math.max(Math.abs(dx), Math.abs(dz));
+    let wet = steps > 0;
+    for (let k = 1; k <= steps && wet; k++) {
+      const cell = m.getBlock(node, (dx * k) / steps, mv.y - node.y, (dz * k) / steps);
+      wet = Boolean(cell?.liquid && cell.safe);
+    }
+    if (wet) neighbors.splice(i, 1);
   }
 }
 
@@ -730,9 +888,13 @@ function addLadderTopExits(
  * Out of water onto a bank one block up. Pathfinder never plans a jump from water,
  * so a pool two blocks deep with a ledge at the far side had no way across: the bot
  * swam back to where it came in. Swimming up against the ledge lifts a player out.
+ * Nobody climbs out over a bank that is higher still: that one is dug down to the ledge.
  */
-function addWaterExits(
-  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } },
+export function addWaterExits(
+  m: {
+    getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string };
+    safeOrBreak?: (block: unknown, toBreak: unknown[]) => number;
+  },
   node: PathNode,
   neighbors: unknown[]
 ) {
@@ -756,13 +918,17 @@ function addWaterExits(
       const feet = m.getBlock(node, dir.x, 1, dir.z);
       const head = m.getBlock(node, dir.x, 2, dir.z);
       const over = m.getBlock(node, 0, 2, 0);
-      if (!bank?.physical || bank.liquid || !feet?.safe || feet.liquid || !head?.safe || !over?.safe) continue;
+      if (!bank?.physical || bank.liquid || !feet || feet.liquid || !head || !over?.safe) continue;
       const exists = neighbors.some((n) => {
         const mv = n as PathNode;
         return mv.x === node.x + dir.x && mv.y === node.y + 1 && mv.z === node.z + dir.z;
       });
       if (exists) continue;
-      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5, [], [], false));
+      const toBreak: unknown[] = [];
+      let labour = 0;
+      if (!feet.safe || !head.safe) labour = m.safeOrBreak ? m.safeOrBreak(feet, toBreak) + m.safeOrBreak(head, toBreak) : 100;
+      if (labour >= 100) continue;
+      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5 + labour, toBreak, [], false));
     } catch {
       /* */
     }
@@ -1147,10 +1313,16 @@ async function prepareRunUp(
   await alignManualLookAt(bot, v3(bx, pos.y + 0.4, bz));
   bot.setControlState("forward", true);
   const t0 = Date.now();
+  let last = pos.clone();
+  let movedAt = t0;
   while (Date.now() - t0 < 750 && !token.cancelled && bot.entity) {
     const p = bot.entity.position;
     if (Math.hypot(p.x - bx, p.z - bz) < 0.38) break;
     if (distToFrontEdge(bot, -dir.ux, -dir.uz) < 0.18) break;
+    if (p.distanceTo(last) > 0.01) {
+      last = p.clone();
+      movedAt = Date.now();
+    } else if (Date.now() - movedAt > 250) break; // against a wall
     await sleep(20);
   }
   clearControls(bot);
@@ -1160,26 +1332,31 @@ async function prepareRunUp(
 /**
  * Sprint toward the committed landing and jump on the last half of the takeoff block.
  * Jumping at 0.16 is too late at sprint speed — we skip the window and walk off.
+ * `lands`: does the jump work from where the bot stands? False when it does not and there is no
+ * room for a run-up: then nothing was tried.
  */
 async function sprintJumpAtEdge(
   bot: Bot,
   dir: { ux: number; uz: number },
   gap: number,
   token: TaskToken,
-  sprint = true
-): Promise<void> {
+  sprint: boolean,
+  lands: () => boolean
+): Promise<boolean> {
   const maxTicks = Math.ceil((400 + gap * 220) / 50) + 6;
   // Where the last tick on the lip falls depends on where the run starts: from one
   // spot it is 0.01 past the support edge, from another 0.16, and a 4-gap needs the
   // far one. Shift the start back a little (sneaking, before the run) so it lands at
   // the far end. Sprint is not toggled during the run: anti-cheats flag that.
   if (gap >= 3) {
+    let blocked = false;
     try {
-      for (let round = 0; round < 3 && !token.cancelled; round++) {
+      for (let round = 0; round < 3 && !blocked && !token.cancelled; round++) {
       const shift = planBackShift(bot, dir);
       if (shift < 0.05) break;
-      await sneakBack(bot, dir, shift, token);
+      blocked = !(await sneakBack(bot, dir, shift, token));
       }
+      if (blocked && !token.cancelled && !lands()) return false;
     } catch {
       /* run from here */
     }
@@ -1257,7 +1434,7 @@ async function sprintJumpAtEdge(
   }
   if (gaveUp || token.cancelled) {
     clearControls(bot); // stopped or teleported: no jump at all
-    return;
+    return true;
   }
   // keep jump held until a tick actually lifts us
   for (let i = 0; i < 3 && bot.entity?.onGround && !token.cancelled; i++) {
@@ -1270,6 +1447,7 @@ async function sprintJumpAtEdge(
   } catch {
     /* */
   }
+  return true;
 }
 
 type PlayerStateCtor = new (bot: Bot, control: Record<string, boolean>) => { onGround: boolean };
@@ -1316,9 +1494,10 @@ function lastGroundReach(bot: Bot, dir: { ux: number; uz: number }, shift: numbe
     jump: false,
     sprint: true,
     sneak: false
-  }) as unknown as { pos: { x: number; y: number; z: number }; vel: { x: number; z: number }; onGround: boolean };
+  }) as unknown as { pos: { x: number; y: number; z: number }; vel: { x: number; z: number }; onGround: boolean; sneakedBefore?: boolean };
   state.pos.x -= dir.ux * shift;
   state.pos.z -= dir.uz * shift;
+  state.sneakedBefore = false; // it crouched back to here, but stands up before the run
   state.vel.x = 0;
   state.vel.z = 0;
   let last: { x: number; z: number } | null = null;
@@ -1349,19 +1528,24 @@ export function planBackShift(bot: Bot, dir: { ux: number; uz: number }): number
   return best.shift;
 }
 
-/** Sneak straight back (still facing the jump) by about `dist` blocks. */
-async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<void> {
+/** Sneak straight back (still facing the jump) by about `dist` blocks. False when something stands behind the bot. */
+export async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<boolean> {
   const p0 = bot.entity.position.clone();
   bot.setControlState("sprint", false);
   bot.setControlState("forward", false);
   bot.setControlState("sneak", true);
+  await waitTicks(bot, 1); // the slow walk begins a step after the key, and a full step is too long here
   bot.setControlState("back", true);
-  for (let t = 0; t < 30 && !token.cancelled && bot.entity; t++) {
+  let last = p0;
+  let idle = 0;
+  for (let t = 0; t < 30 && idle < 5 && !token.cancelled && bot.entity; t++) {
     await waitTicks(bot, 1);
     const p = bot.entity.position;
     const moved = -((p.x - p0.x) * dir.ux + (p.z - p0.z) * dir.uz);
     if (moved >= dist - 0.015) break;
     if (distToFrontEdge(bot, -dir.ux, -dir.uz) < 0.2) break;
+    idle = p.distanceTo(last) < 0.002 ? idle + 1 : 0;
+    last = p.clone();
   }
   bot.setControlState("back", false);
   // let the sneak step come to rest so the run starts from standstill
@@ -1369,6 +1553,7 @@ async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number
     await waitTicks(bot, 1);
   }
   bot.setControlState("sneak", false);
+  return idle < 5;
 }
 
 /**
@@ -1407,12 +1592,14 @@ export function rehearseGapJump(
       control: Record<string, boolean>;
       jumpTicks: number;
       jumpQueued: boolean;
+      sneakedBefore?: boolean;
     };
     st.vel.x = 0;
     st.vel.z = 0;
-    // the real run waits a few ticks first: a jump cooldown from the last landing is gone
+    // the real run waits a few ticks first: a jump cooldown from the last landing is gone, and it stands upright
     st.jumpTicks = 0;
     st.jumpQueued = false;
+    st.sneakedBefore = false;
     st.yaw = Math.atan2(-ux, -uz);
     return st;
   };
@@ -1503,6 +1690,7 @@ export async function executeGapJump(
     await handoffToManualControl(bot);
     // plan from the ground: a bot still in the air (a jump already under way) has no lip
     for (let i = 0; i < 20 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
+    if (bot.entity) await finishMeal(bot, () => token.cancelled);
     if (!bot.entity?.onGround) return false;
 
     const lx = landing.x + 0.5;
@@ -1526,6 +1714,16 @@ export async function executeGapJump(
     const crossed = (p: { x: number; z: number }) => p.x * dir.ux + p.z * dir.uz >= landProj - 0.8 && landProj > startProj;
     // A short hop down onto a beam: a sprint jump flew right over it (issue #34).
     const gentle = drop >= 1.5 && g <= 2;
+    // nothing behind the landing: a pillar, a beam end
+    const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    let planned: boolean | "none" | null = null;
+    if (narrow) {
+      // The keys have to change in the right step of the flight here, and the loop below looks every
+      // 30 ms at best: on a busy computer it flew past. A planned jump is played step by step.
+      planned = await takePlannedJump(instance, landing, token);
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      if (typeof planned === "boolean") return planned;
+    }
     await prepareRunUp(bot, dir, g, token);
     if (token.cancelled) {
       clearControls(bot);
@@ -1534,8 +1732,7 @@ export async function executeGapJump(
 
     // Look toward landing XZ at takeoff eye height — staring down kills sprint distance.
     await alignManualLookAt(bot, v3(lx, pos0.y + 0.3, lz));
-    // brake over a landing with nothing behind it (a pillar, a beam end) or below us
-    const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    // brake over a landing with nothing behind it or below us
     const brake = drop >= 1 || narrow;
     // onto a 1x1 or a beam end a walking jump is enough and much easier to stop
     let sprintMode = !(gentle || (narrow && g <= 2));
@@ -1547,15 +1744,31 @@ export async function executeGapJump(
         plan = other;
       }
     }
-    // A long jump a few centimetres short is fixed by the run-up shift below; anything
+    if (!plan.lands) {
+      // The straight sprint jump does not make it. A planned one may: another take-off
+      // spot, a hop for more speed, a curve round what is in the way.
+      planned ??= await takePlannedJump(instance, landing, token);
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      if (typeof planned === "boolean") return planned;
+      if (planned === "none" || outOfReach(bot, landing)) {
+        clearControls(bot);
+        instance.getLogger().debug("Parkour jump skipped", `no jump from here reaches ${landing.x},${landing.y},${landing.z}`);
+        return false;
+      }
+    }
+    // A long sprint jump a few centimetres short is fixed by the run-up shift below; anything
     // else that does not land (a ceiling, a pillar overshot) is not attempted at all.
-    if (!plan.lands && !(g >= 3 && plan.short > 0 && plan.short <= 0.45)) {
+    if (!plan.lands && !(g >= 3 && plan.short > 0 && plan.short <= 0.45 && canSprint(bot))) {
       clearControls(bot);
       const bp = bot.entity.position;
       instance.getLogger().debug("Parkour jump skipped", `would not land (gap=${g} short=${plan.short.toFixed(2)} from ${bp.x.toFixed(2)},${bp.y.toFixed(2)},${bp.z.toFixed(2)} v=${bot.entity.velocity.x.toFixed(2)},${bot.entity.velocity.z.toFixed(2)} → ${landing.x},${landing.y},${landing.z} sprint=${sprintMode})`);
       return false;
     }
-    await sprintJumpAtEdge(bot, dir, g, token, sprintMode);
+    if (!(await sprintJumpAtEdge(bot, dir, g, token, sprintMode, () => rehearseGapJump(bot, landing, sprintMode, brake).lands))) {
+      clearControls(bot);
+      instance.getLogger().debug("Parkour jump skipped", `no room for a run-up to ${landing.x},${landing.y},${landing.z}`);
+      return false;
+    }
     if (token.cancelled) {
       clearControls(bot);
       throw new Error(token.reason ?? "cancelled");
@@ -1952,7 +2165,7 @@ function ladderIntoWall(bot: Bot, lx: number, ly: number, lz: number): { x: numb
 /**
  * Düşüş: kontrol drop, MLG'ye drop, lookAt yok.
  */
-async function yieldFallToMlg(
+export async function yieldFallToMlg(
   instance: BotInstance,
   bot: Bot,
   token: TaskToken,
@@ -2377,6 +2590,8 @@ export interface ParkourGotoOpts {
    * null = target kayboldu → çık.
    */
   liveTarget?: () => { x: number; y: number; z: number } | null;
+  /** Walks and planned jumps all the way to a goal; false when there is no such way. */
+  route?: (goal: goals.Goal) => Promise<boolean>;
 }
 
 /**
@@ -2496,6 +2711,8 @@ export async function runParkourGoto(
 
       if (!refreshTarget()) return;
       if (cfg.enabled) {
+        if (await opts?.route?.(new goals.GoalNear(gx, gy, gz, Math.max(1, range)))) continue;
+        if (token.cancelled) break;
         if (opts?.liveTarget) {
           const live = {
             get position() {
@@ -2543,7 +2760,9 @@ async function runPathOnce(
         /* */
       }
     };
+    let done = false;
     const cleanup = () => {
+      done = true;
       clearInterval(watch);
       clearTimeout(deadline);
       bot.removeListener("goal_reached", onReached);
@@ -2553,16 +2772,20 @@ async function runPathOnce(
       cleanup();
       resolve();
     };
-    const onPath = (r: { status: string }) => {
-      if (r.status === "noPath") {
+    const onPath = (r: { status: string; path?: unknown[] }) => {
+      if (r.status !== "noPath" && r.status !== "timeout") return;
+      const over = () => {
+        if (done) return;
         cleanup();
         stop();
-        reject(new Error("noPath"));
-      } else if (r.status === "timeout") {
-        cleanup();
-        stop();
-        reject(new Error("path timeout"));
-      }
+        brake(bot);
+        reject(new Error(r.status === "noPath" ? "noPath" : "path timeout"));
+      };
+      // pathfinder would go on along its best guess, and jump, while a way with jumps is looked for
+      dropPath(bot, r);
+      // in the middle of a jump: letting go of the keys now made it fall short
+      if (isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     };
     const watch = setInterval(() => {
       if (token.cancelled) {
@@ -2600,6 +2823,30 @@ export function installParkourKick(instance: BotInstance): void {
   const bot = instance.bot;
   if (!bot || parkourKicked.has(bot)) return;
   parkourKicked.add(bot);
+  // The engine remembers a press of jump until the next step, also when the key is up again by then:
+  // a bot that was stopped in the step it pressed jump hopped into the gap with no other key down.
+  const release = bot.clearControlStates.bind(bot);
+  /** Steps in which a bot whose keys were let go may still be on the move. */
+  let rolling = 0;
+  bot.clearControlStates = () => {
+    release();
+    (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
+    rolling = 60;
+  };
+  /**
+   * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every
+   * step that is taken back, and the bot slid over the far edge of the small block it had jumped onto.
+   */
+  const stayOn = () => {
+    rolling--;
+    const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
+    if (!e || braking.has(bot)) return;
+    // somebody has the keys again, or crouches for a reason of his own
+    if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
+    if (!rolling || !e.onGround) return;
+    if (Math.hypot(e.velocity.x, e.velocity.z) >= 0.05 && slidesOff(bot)) brake(bot);
+    else rolling = 0;
+  };
   let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;
   let still = 0;
   let busy = false;
@@ -2626,16 +2873,78 @@ export function installParkourKick(instance: BotInstance): void {
       still = 0;
     }) as never);
   }
+  /** Do a jump in pathfinder's place, then hand its goal back. */
+  const jumpInstead = (jump: Promise<boolean>, goal: goals.Goal, dynamic: boolean, nodeKey: string) => {
+    busy = true;
+    const kickEpoch = instance.controlEpoch;
+    const kickTeleports = teleportCount;
+    void jump
+      .catch(() => false)
+      .then((ok) => {
+        if (!ok) declined = { key: nodeKey, until: Date.now() + 5000 };
+      })
+      .finally(() => {
+        busy = false;
+        path = null;
+        try {
+          if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
+          // a stop or a teleport meanwhile: the old goal is not ours to restore
+          if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
+            bot.pathfinder.setGoal(goal, dynamic);
+          }
+        } catch {
+          /* */
+        }
+      });
+  };
+  /** The node pathfinder is jumping to, until the bot stands on something again. */
+  let leaping: { x: number; y: number; z: number; parkour?: boolean } | null = null;
+  /** Would the jump pathfinder makes right now miss its landing? Then take it over in the same tick. */
+  const watchLeap = (): boolean => {
+    if (!path || !bot.entity) return false;
+    const n = path[0];
+    const jumps = bot.getControlState("jump");
+    const forward = bot.getControlState("forward");
+    if (bot.entity.onGround) leaping = n?.parkour && jumps && forward ? n : null;
+    if (!leaping) return false;
+    // The path was taken away in the air: the search ended without a way. Nothing steers the bot
+    // any more, and with the keys still down it ran on over the far edge of a small landing.
+    const over = !bot.entity.onGround && !n;
+    if (over && !forward && Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) < 0.05) return false;
+    // in the air it lets go of the keys when it has no way on from the cell it believes to have reached
+    if (!bot.entity.onGround && !over && (n === leaping || forward)) return false;
+    const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
+    const to = leaping;
+    if (!goal) return false;
+    if (!bot.entity.onGround) leaping = null; // one try
+    const saved = saveJump(instance, to, n === to ? path[1] : n, over);
+    if (!saved) return false;
+    leaping = null;
+    jumpInstead(saved, goal, goal.entity !== undefined, `${Math.floor(to.x)},${Math.floor(to.y)},${Math.floor(to.z)}`);
+    return true;
+  };
   bot.on("physicsTick", () => {
     try {
-      if (busy || !path || path.length === 0 || !bot.entity || parkourLocks.has(bot)) {
+      if (rolling) stayOn();
+      if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
+        still = 0;
+        leaping = null;
+        return;
+      }
+      if (watchLeap()) return;
+      if (path.length === 0) {
         still = 0;
         return;
       }
       const n = path[0]!;
       const v = bot.entity.velocity;
+      // Hanging on a ladder pathfinder cannot jump at all: it lets go of the keys and slides down.
+      const feet = bot.entity.position;
+      const hanging = !bot.entity.onGround && isLadder(bot, Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z));
+      // on slime the feet leave the ground every other tick, also when standing still
+      const wobbling = !bot.entity.onGround && Math.abs(v.y) < 0.1 && bot.blockAt(feet.offset(0, -0.2, 0))?.name === "slime_block";
       // never cut into a jump pathfinder has already started (it fell short into lava)
-      if (!n.parkour || !bot.entity.onGround || bot.getControlState("jump")) {
+      if (!n.parkour || !(bot.entity.onGround || wobbling || (hanging && !bot.getControlState("forward"))) || bot.getControlState("jump")) {
         still = 0;
         return;
       }
@@ -2649,14 +2958,14 @@ export function installParkourKick(instance: BotInstance): void {
       // the braked run-up took 5 s each time and left it at the edge of a 1-wide strip. From a
       // standstill (a pillar or ladder top) it cannot jump at all.
       const running = Math.hypot(v.x, v.z) > 0.06;
-      const takeOver = narrowLanding && (!running || !path[1]);
+      const takeOver = !hanging && narrowLanding && (!running || !path[1]);
       if (!takeOver && Math.hypot(v.x, v.z) > 0.03) {
         still = 0;
         return;
       }
       const nodeKey = `${Math.floor(n.x)},${Math.floor(n.y)},${Math.floor(n.z)}`;
       if (declined && declined.key === nodeKey && Date.now() < declined.until) return;
-      if (++still < (takeOver ? 1 : 12)) return;
+      if (++still < (takeOver ? 1 : hanging ? 3 : 12)) return;
       still = 0;
       const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
       if (!goal) return;
@@ -2674,34 +2983,18 @@ export function installParkourKick(instance: BotInstance): void {
       const gap = Math.max(1, Math.round(d) - 1);
       // only a jump pathfinder could have planned from here: never a stale or far node
       const maxGap = parkourFromMovement(instance.config.movement).maxGap;
-      if (gap > maxGap || Math.abs(n.y - p.y) > 1.6) return;
+      if (gap > maxGap || Math.abs(n.y - p.y) > (hanging ? 3.2 : 1.6)) return;
       // On a best-guess path only a jump that gets nearer the goal: it once leapt away from the
       // player onto a ledge with no way on, again and again.
       if (!pathComplete && typeof goal.heuristic === "function") {
         const here = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
         if (goal.heuristic(landing as never) > goal.heuristic(here as never) - 1) return;
       }
-      busy = true;
-      const kickEpoch = instance.controlEpoch;
-      const kickTeleports = teleportCount;
-      instance.getLogger().info("Parkour assist", `pathfinder stopped at a ${gap}-gap lip — taking the jump with a run-up`);
-      void executeGapJump(instance, landing, gap, { cancelled: false })
-        .catch(() => false)
-        .then((ok) => {
-          if (!ok) declined = { key: nodeKey, until: Date.now() + 5000 };
-        })
-        .finally(() => {
-          busy = false;
-          path = null;
-          try {
-            // a stop or a teleport meanwhile: the old goal is not ours to restore
-            if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
-              bot.pathfinder.setGoal(goal, dynamic);
-            }
-          } catch {
-            /* */
-          }
-        });
+      instance.getLogger().info("Parkour assist", hanging ? `taking the jump from the ladder → ${landing.x},${landing.y},${landing.z}` : `pathfinder stopped at a ${gap}-gap lip — taking the jump with a run-up`);
+      const jump = hanging
+        ? takePlannedJump(instance, landing, { cancelled: false }).then((r) => r === true)
+        : executeGapJump(instance, landing, gap, { cancelled: false });
+      jumpInstead(jump, goal, dynamic, nodeKey);
     } catch {
       /* never break the physics loop */
     }

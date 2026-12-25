@@ -18,6 +18,8 @@ import {
 } from "./flow.js";
 
 const FILE = "rules.json";
+/** The inventory comes a moment after the login. */
+const ITEMS_SETTLE_MS = 4_000;
 const log = createLogger("rules");
 
 type AutomationContext = Record<string, unknown>;
@@ -51,6 +53,8 @@ export type TriggerType =
   | "health_below"
   | "food_below"
   | "interval"
+  /** at a time of day, on chosen weekdays */
+  | "clock"
   | "bot_spawned"
   | "bot_died"
   | "item_count"
@@ -87,6 +91,10 @@ export interface RuleTrigger {
   ore?: string;
   comparison?: "lt" | "lte" | "gt" | "gte" | "eq";
   everyMs?: number;
+  /** clock: "HH:MM" in the server's time zone */
+  at?: string;
+  /** clock: 0 = Sunday … 6 = Saturday; empty = every day */
+  days?: number[];
   radius?: number;
   /** attacked: mob | player | all */
   source?: "mob" | "player" | "all";
@@ -176,15 +184,29 @@ export interface AutomationRule {
   maxTriggersPerMinute: number;
 }
 
+/** Chat and players coming and going reach every bot; one answer is enough. */
+const SEEN_BY_ALL: ReadonlySet<string> = new Set(["chat", "player_joined", "player_left"]);
+
+/** Is this the minute? A wrong or missing time never is. */
+export function clockDue(trigger: { at?: string; days?: number[] }, now: Date): boolean {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(trigger.at ?? "").trim());
+  if (!m || Number(m[1]) !== now.getHours() || Number(m[2]) !== now.getMinutes()) return false;
+  return !Array.isArray(trigger.days) || trigger.days.length === 0 || trigger.days.includes(now.getDay());
+}
+
 export class RuleEngine {
   rules: AutomationRule[] = [];
   private lastFire = new Map<string, number>();
   private minuteHits = new Map<string, number[]>();
   private intervals = new Map<string, NodeJS.Timeout>();
+  /** clock: rule id -> the minute it last ran in; survives editing the rule */
+  private clockRan = new Map<string, string>();
   private dryRun = false;
   private knownPlayers = new Map<string, Set<string>>(); // botId -> names
   /** item_gained: botId -> itemName -> last count */
   private itemSnapshots = new Map<string, Map<string, number>>();
+  /** botId -> from then on a new item was gained and did not just arrive with the login */
+  private itemsSettledAt = new Map<string, number>();
   /** window_opened: botId -> son açık pencere id'si (aynı menü tekrar tetiklemesin) */
   private openWindows = new Map<string, number>();
   /** ruleId:botId -> çalışan gelişmiş akış sayısı */
@@ -463,8 +485,6 @@ export class RuleEngine {
         log.error(`item_count rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
       }
     }
-    // inventorye yeni eşya / adet artışı
-    this.onItemGainedTick(botId);
   }
 
   /**
@@ -474,9 +494,14 @@ export class RuleEngine {
    */
   onItemGainedTick(botId: string) {
     const inst = this.manager.get(botId);
-    if (!inst || inst.status !== "online") return;
+    if (!inst || inst.status !== "online") {
+      this.itemSnapshots.delete(botId);
+      this.itemsSettledAt.delete(botId);
+      return;
+    }
     const snap = inst.getSnapshot().inventory;
     if (!snap) return;
+    if (!this.itemsSettledAt.has(botId)) this.itemsSettledAt.set(botId, Date.now() + ITEMS_SETTLE_MS);
 
     const nowMap = new Map<string, number>();
     for (const s of snap.slots) {
@@ -492,7 +517,8 @@ export class RuleEngine {
     }
     this.itemSnapshots.set(botId, nowMap);
     // ilk snapshot — tetikleme (yanlış “allni aldı” spam’i olmasın)
-    if (prev.size === 0) return;
+    // what a bot brings along when it joins is not gained; an empty inventory is a start like any other
+    if (Date.now() < this.itemsSettledAt.get(botId)!) return;
     if (!gains.length) return;
 
     for (const rule of this.rules) {
@@ -545,8 +571,8 @@ export class RuleEngine {
    * IF tutmazsa elseActions (varsa); THEN hata verirse onErrorActions.
    * Her ateşte canlı bot durumu (görev, takip, can…) context’e eklenir → {task} sohbette de dolar.
    */
-  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>) {
-    if (!this.rateOk(rule)) return;
+  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>, unlimited = false) {
+    if (!unlimited && !this.rateOk(rule, botId)) return;
     const full: AutomationContext = {
       ...this.liveBotContext(botId),
       ...(rule.variables ?? {}),
@@ -664,12 +690,35 @@ export class RuleEngine {
       for (const id of this.manager.bots.keys()) this.onItemCountTick(id);
     }, 20_000);
     this.intervals.set("__item_count_poll__", itemTimer);
+    const gainTimer = setInterval(() => {
+      for (const id of this.manager.bots.keys()) this.onItemGainedTick(id);
+    }, 3_000);
+    this.intervals.set("__item_gained_poll__", gainTimer);
 
     // oyuncu uzak / takip menzil dışı — sık poll
     const distTimer = setInterval(() => {
       for (const id of this.manager.bots.keys()) this.onDistanceTick(id);
     }, 2_500);
     this.intervals.set("__distance_poll__", distTimer);
+
+    this.intervals.set("__clock_poll__", setInterval(() => this.onClockTick(new Date()), 5_000));
+  }
+
+  /** Runs each due clock rule once in its minute, for every bot it belongs to, online or not. */
+  onClockTick(now: Date) {
+    for (const rule of this.rules) {
+      if (!rule.enabled || rule.trigger.type !== "clock" || !clockDue(rule.trigger, now)) continue;
+      const minute = `${now.toDateString()} ${now.getHours()}:${now.getMinutes()}`;
+      if (this.clockRan.get(rule.id) === minute) continue;
+      this.clockRan.set(rule.id, minute);
+      for (const botId of rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds) {
+        try {
+          this.tryFire(rule, botId, {}, true);
+        } catch (e) {
+          log.error(`Clock rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
   }
 
   /**
@@ -850,15 +899,18 @@ export class RuleEngine {
     return lower.includes(pat.toLowerCase()) ? {} : null;
   }
 
-  private rateOk(rule: AutomationRule): boolean {
+  /** The limits count for each bot on its own, else a rule for all bots only ever ran on the first one. */
+  private rateOk(rule: AutomationRule, botId: string): boolean {
     const now = Date.now();
-    const last = this.lastFire.get(rule.id) ?? 0;
+    // what every bot sees at once is answered by one of them
+    const key = SEEN_BY_ALL.has(rule.trigger.type) ? rule.id : `${rule.id}|${botId}`;
+    const last = this.lastFire.get(key) ?? 0;
     if (now - last < (rule.cooldownMs ?? 0)) return false;
-    const hits = (this.minuteHits.get(rule.id) ?? []).filter((t) => now - t < 60_000);
+    const hits = (this.minuteHits.get(key) ?? []).filter((t) => now - t < 60_000);
     if (hits.length >= (rule.maxTriggersPerMinute ?? 10)) return false;
     hits.push(now);
-    this.minuteHits.set(rule.id, hits);
-    this.lastFire.set(rule.id, now);
+    this.minuteHits.set(key, hits);
+    this.lastFire.set(key, now);
     return true;
   }
 
@@ -1335,6 +1387,26 @@ export class RuleEngine {
     }
     if (type === "fish") {
       enqueueFish(inst);
+      return;
+    }
+    if (type === "fishing") {
+      const count = Number(interpolate(String(action.count ?? 0), ctx));
+      if (!Number.isFinite(count)) throw new Error("fishing: count is not a number");
+      inst.enqueueAction({ type, count, deposit: action.deposit });
+      return;
+    }
+    if (type === "breed" || type === "trade" || type === "enchant" || type === "dig-area") {
+      const filled: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(action)) filled[k] = typeof v === "string" ? interpolate(v, ctx) : v;
+      inst.enqueueAction({ ...filled, type });
+      return;
+    }
+    if (type === "start_bot") {
+      this.manager.startBot(botId);
+      return;
+    }
+    if (type === "stop_bot") {
+      this.manager.stopBot(botId);
       return;
     }
     if (type === "sleep") {
@@ -2057,6 +2129,12 @@ export const TRIGGER_META: Array<{ type: TriggerType; label: string; fields: str
   },
   { type: "inventory_full", label: "Inventory full", fields: [] },
   { type: "interval", label: "Timer", fields: ["everyMs"] },
+  {
+    type: "clock",
+    label: "At a time of day",
+    fields: ["at", "days"],
+    hint: "at = HH:MM in the server's time zone; days = 0 (Sunday) to 6, empty = every day. Also runs for bots that are offline, e.g. with start_bot"
+  },
   { type: "bot_spawned", label: "Bot spawned", fields: [] },
   { type: "bot_died", label: "Bot died", fields: [] },
   {
@@ -2151,6 +2229,43 @@ export const ACTION_META: Array<{ type: string; label: string; fields: string[];
   { type: "panel_notify", label: "Panel notification", fields: ["message", "level"], category: "Chat" },
   { type: "discord_notify", label: "Discord notification", fields: ["message"], category: "Chat" },
   { type: "fish", label: "Fish once", fields: [], category: "Survival" },
+  {
+    type: "fishing",
+    label: "Keep fishing",
+    fields: ["count", "deposit"],
+    hint: "count = catches, 0 = until stopped. deposit=false: stop when the inventory is full instead of using a chest",
+    category: "Work"
+  },
+  {
+    type: "breed",
+    label: "Breed animals",
+    fields: ["animal", "count", "limit", "radius"],
+    hint: "animal empty = every kind there is food for; count = pairs, 0 = all that are ready; limit = no more once that many of the kind are around",
+    category: "Farm"
+  },
+  {
+    type: "trade",
+    label: "Trade with villagers",
+    fields: ["get", "give", "count", "maxPrice", "radius"],
+    hint: "get = item to receive and/or give = item to hand over; count = trades, 0 = as many as possible; maxPrice = highest price",
+    category: "Work"
+  },
+  {
+    type: "enchant",
+    label: "Enchant an item",
+    fields: ["item", "minLevel"],
+    hint: "Needs an enchanting table within 32 blocks, lapis lazuli and experience. minLevel 30 = only the best offers",
+    category: "Work"
+  },
+  {
+    type: "dig-area",
+    label: "Dig out an area",
+    fields: ["x1", "y1", "z1", "x2", "y2", "z2"],
+    hint: "Digs everything between the two corners; or length, width, height and direction for a tunnel. Leaves containers and what lies next to lava",
+    category: "Work"
+  },
+  { type: "start_bot", label: "Connect the bot", fields: [], category: "Work" },
+  { type: "stop_bot", label: "Disconnect the bot", fields: [], category: "Work" },
   { type: "sleep", label: "Sleep in a nearby bed", fields: [], category: "Survival" },
   {
     type: "report_status",
@@ -2323,7 +2438,7 @@ export const CONTEXT_VARS_COMMON: ContextVarDoc[] = [
   { name: "error", desc: "ON ERROR: error message" },
   { name: "failedAction", desc: "ON ERROR: failed action type" },
   { name: "runId", desc: "Advanced flow run id" },
-  { name: "last.status", desc: "Son aksiyon: completed | queued | done | failed | cancelled | timeout" },
+  { name: "last.status", desc: "Last action: completed | queued | done | failed | cancelled | timeout" },
   { name: "last.taskId", desc: "Task id created by last action" },
   { name: "last.taskType", desc: "Last action task type" },
   { name: "last.label", desc: "Last action task label" },
@@ -2360,7 +2475,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   follow_out_of_range: [
     { name: "player", desc: "Followed player" },
-    { name: "distance", desc: "Mesafe veya ∞" },
+    { name: "distance", desc: "Distance or ∞" },
     { name: "radius", desc: "Distance threshold" },
     { name: "followDistance", desc: "Configured follow distance" }
   ],
@@ -2411,6 +2526,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   inventory_full: [],
   interval: [],
+  clock: [],
   bot_spawned: [],
   bot_died: [],
   window_opened: [

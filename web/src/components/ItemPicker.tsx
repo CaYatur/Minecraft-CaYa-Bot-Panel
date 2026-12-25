@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
+import { ItemIcon } from "./ItemIcon";
 
 export type CatalogKind = "items" | "blocks" | "ores" | "foods" | "tools" | "weapons";
 
@@ -42,6 +43,7 @@ export function ItemPicker({
   value,
   onChange,
   placeholder,
+  clearable = false,
   className = ""
 }: {
   version?: string;
@@ -49,6 +51,8 @@ export function ItemPicker({
   value: string;
   onChange: (name: string) => void;
   placeholder?: string;
+  /** An emptied field counts as "no item" instead of keeping the last one. */
+  clearable?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -92,6 +96,7 @@ export function ItemPicker({
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
+          if (clearable && !e.target.value.trim()) onChange("");
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}
@@ -100,18 +105,18 @@ export function ItemPicker({
         className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
       />
       {cat && (
-        <div className="mt-0.5 text-[10px] text-zinc-600">
+        <div className="mt-0.5 text-xs text-zinc-400">
           {cat.resolvedVersion} · {list.length} {kind}
         </div>
       )}
-      {err && <div className="text-[10px] text-red-400">{err}</div>}
+      {err && <div className="text-xs text-red-400">{err}</div>}
       {open && filtered.length > 0 && (
         <div className="absolute z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 shadow-xl">
           {filtered.map((i) => (
             <button
               key={i.name}
               type="button"
-              className={`flex w-full flex-col px-2 py-1.5 text-left text-xs hover:bg-zinc-800 ${
+              className={`flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs hover:bg-zinc-800 ${
                 value === i.name ? "bg-indigo-950/40 text-indigo-200" : "text-zinc-300"
               }`}
               onMouseDown={(e) => e.preventDefault()}
@@ -121,8 +126,13 @@ export function ItemPicker({
                 setOpen(false);
               }}
             >
-              <span className="font-medium">{i.displayName}</span>
-              <span className="mono text-[10px] text-zinc-500">{i.name}</span>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+                <ItemIcon name={i.name} size={24} />
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="font-medium">{i.displayName}</span>
+                <span className="mono text-xs text-zinc-400">{i.name}</span>
+              </span>
             </button>
           ))}
         </div>

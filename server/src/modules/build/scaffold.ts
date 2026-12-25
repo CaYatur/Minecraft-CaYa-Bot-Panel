@@ -1,6 +1,7 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
+import { withHand } from "./hands";
 import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
@@ -25,6 +26,14 @@ export class ScaffoldTracker {
   private protectedCells = new Set<string>();
   /** cells the finished build fills; towers stay out of them */
   private plannedCells = new Map<string, string>();
+
+  /** How much of an item the build itself still takes. */
+  needs: (item: string) => number = () => 0;
+  /** How often there was nothing to climb or bridge with. */
+  lacked = 0;
+
+  /** slabs of the ground that made room for a tower */
+  readonly putBack: Array<{ x: number; y: number; z: number; name: string; props: Record<string, string | number | boolean> }> = [];
 
   get count(): number {
     return this.stack.length;
@@ -94,6 +103,7 @@ export class ScaffoldTracker {
   clear() {
     this.stack = [];
     this.history.clear();
+    this.putBack.length = 0;
     this.protectedCells.clear();
   }
 }
@@ -103,6 +113,7 @@ export interface ScaffoldCleanupResult {
   cleared: number;
   /** could not be removed — reported honestly, not silently counted */
   left: number;
+  stuck: ScaffoldRecord[];
 }
 
 /** Which temporary block to dig next, seen from where the bot stands; null when none is in reach. */
@@ -150,9 +161,12 @@ export async function cleanupScaffolds(
   const bot = instance.bot;
   let cleared = 0;
   if (!bot || instance.status !== "online") {
-    return { cleared: 0, left: tracker.drain().length };
+    return { cleared: 0, left: tracker.drain().length, stuck: [] };
   }
-  const tries = new Map<ScaffoldRecord, number>();
+  // walking to it and digging it are counted apart: one out of reach from up here may be easy from below
+  const walks = new Map<ScaffoldRecord, number>();
+  const digs = new Map<ScaffoldRecord, number>();
+  let secondLook = false;
   const failed: ScaffoldRecord[] = [];
   let digsSinceSweep = 0;
   const done = (rec: ScaffoldRecord) => {
@@ -184,7 +198,16 @@ export async function cleanupScaffolds(
   let rechecks = 0;
   while (!token.cancelled && instance.status === "online") {
     if (!tracker.count) {
-      if (rechecks++ >= 3 || failed.length) break;
+      if (failed.length) {
+        if (secondLook) break;
+        // the bot stands somewhere else by now: look once more at what it left
+        secondLook = true;
+        walks.clear();
+        digs.clear();
+        for (const r of failed.splice(0)) tracker.record(r.x, r.y, r.z, r.name);
+        continue;
+      }
+      if (rechecks++ >= 3) break;
       await sleep(500);
       const back = tracker.recheck((x, y, z) => bot.blockAt(v3(x, y, z))?.name);
       if (!back) break;
@@ -203,6 +226,7 @@ export async function cleanupScaffolds(
     const next = nextToClear(tracker.records, bot.entity.position, reach, fallBelow, creative ? 99 : 4);
     const rec =
       next ?? [...tracker.records].sort((a, b) => underFeet(a) - underFeet(b) || dist3(bot, a.x + 0.5, a.y, a.z + 0.5) - dist3(bot, b.x + 0.5, b.y, b.z + 0.5))[0]!;
+    const tries = next ? digs : walks;
     const n = (tries.get(rec) ?? 0) + 1;
     tries.set(rec, n);
     if (n > 3) {
@@ -223,8 +247,10 @@ export async function cleanupScaffolds(
       }
       const b = bot.blockAt(pos);
       if (!b || !bot.canDigBlock(b)) continue;
-      await equipBestToolForBlock(bot, b);
-      await digCancelable(bot, b, token);
+      await withHand(bot, "build", async () => {
+        await equipBestToolForBlock(bot, b);
+        await digCancelable(bot, b, token);
+      });
       await sleep(40);
       const after = bot.blockAt(pos);
       if (after && !isAirLike(after.name)) continue;
@@ -248,7 +274,7 @@ export async function cleanupScaffolds(
       /* */
     }
   }
-  return { cleared, left: failed.length + tracker.count };
+  return { cleared, left: failed.length + tracker.count, stuck: failed };
 }
 
 // re-exports for compatibility (helpers moved to ./tools)

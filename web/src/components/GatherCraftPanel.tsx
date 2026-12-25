@@ -2,8 +2,10 @@ import { useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { useAppStore } from "../stores/useAppStore";
+import { AreaPanel } from "./AreaPanel";
 import { ItemPicker } from "./ItemPicker";
 import { RememberedChests } from "./RememberedChests";
+import { VillagePanel } from "./VillagePanel";
 
 export function GatherCraftPanel({ botId }: { botId: string }) {
   const { t } = useI18n();
@@ -28,6 +30,8 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
   const [farmX, setFarmX] = useState("");
   const [farmY, setFarmY] = useState("");
   const [farmZ, setFarmZ] = useState("");
+  const [fishCount, setFishCount] = useState("0");
+  const [fishDeposit, setFishDeposit] = useState(true);
 
   if (!bot) return null;
   const online = bot.status === "online";
@@ -108,11 +112,11 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
             {t("gatherCraft.gather")}
           </div>
           <div className="mb-2">
-            <span className="mb-1 block text-[10px] text-zinc-500">{t("gatherCraft.woodCatalog")}</span>
+            <span className="mb-1 block text-xs text-zinc-400">{t("gatherCraft.woodCatalog")}</span>
             <ItemPicker version={version} kind="blocks" value={gatherItem} onChange={setGatherItem} placeholder="oak_log, dirt, sand…" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -148,7 +152,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
             </button>
           </div>
 
-          <div className="mt-3 mb-1 text-[10px] text-zinc-500">{t("gatherCraft.oreCatalog")}</div>
+          <div className="mt-3 mb-1 text-xs text-zinc-400">{t("gatherCraft.oreCatalog")}</div>
           <ItemPicker version={version} kind="ores" value={ore} onChange={setOre} placeholder="iron_ore…" />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <input value={oreN} onChange={(e) => setOreN(e.target.value)} className={`mono w-14 ${inputCls}`} />
@@ -180,18 +184,18 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
             </button>
           </div>
           {mode === "utility" && (
-            <p className="mt-2 text-[11px] text-amber-300/90">{t("gatherCraft.utilityWarn")}</p>
+            <p className="mt-2 text-xs text-amber-300/90">{t("gatherCraft.utilityWarn")}</p>
           )}
-          <p className="mt-2 text-[11px] text-zinc-500">{t("gatherCraft.gatherHint")}</p>
-          <p className="mono mt-1 text-[10px] text-zinc-600">{t("gatherCraft.cmdGather")}</p>
+          <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.gatherHint")}</p>
+          <p className="mono mt-1 text-xs text-zinc-400">{t("gatherCraft.cmdGather")}</p>
         </div>
 
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
             {t("gatherCraft.craft")}
           </div>
           <div className="mb-2">
-            <span className="mb-1 block text-[10px] text-zinc-500">{t("gatherCraft.craftItem")}</span>
+            <span className="mb-1 block text-xs text-zinc-400">{t("gatherCraft.craftItem")}</span>
             <ItemPicker version={version} kind="items" value={craftItem} onChange={setCraftItem} placeholder="stick…" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -214,21 +218,23 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
           </div>
           <div className="mt-3 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-2 py-2">
             {plan.length === 0 && (
-              <div className="py-2 text-center text-xs text-zinc-600 italic">{t("gatherCraft.planEmpty")}</div>
+              <div className="py-2 text-center text-xs text-zinc-400 italic">{t("gatherCraft.planEmpty")}</div>
             )}
             {plan.map((p, i) => (
-              <div key={i} className="mono text-[11px] text-zinc-400">
-                <span className="text-zinc-600">#{i + 1}</span> {p.kind} · {p.item}×{p.count}
-                {p.note ? <span className="text-zinc-600"> ({p.note})</span> : ""}
+              <div key={i} className="mono text-xs text-zinc-400">
+                <span className="text-zinc-400">#{i + 1}</span> {p.kind} · {p.item}×{p.count}
+                {p.note ? <span className="text-zinc-400"> ({p.note})</span> : ""}
               </div>
             ))}
           </div>
-          <p className="mono mt-2 text-[10px] text-zinc-600">{t("gatherCraft.cmdCraft")}</p>
+          <p className="mono mt-2 text-xs text-zinc-400">{t("gatherCraft.cmdCraft")}</p>
         </div>
       </div>
 
+      <AreaPanel botId={botId} />
+
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("gatherCraft.storage")}
         </div>
         <div className="flex flex-wrap gap-2">
@@ -261,17 +267,40 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
             {t("gatherCraft.fetch")}
           </button>
         </div>
-        <p className="mt-2 text-[11px] text-zinc-500">{t("gatherCraft.keepItemsHint")}</p>
+        <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.keepItemsHint")}</p>
         <RememberedChests botId={botId} />
+      </div>
+
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
+        <h3 className="mb-2 text-sm font-semibold text-zinc-200">{t("gatherCraft.fishing")}</h3>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm text-zinc-300">
+            {t("gatherCraft.fishCount")}
+            <input type="number" min={0} value={fishCount} onChange={(e) => setFishCount(e.target.value)} className={`mono w-20 ${inputCls}`} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+            <input type="checkbox" checked={fishDeposit} onChange={(e) => setFishDeposit(e.target.checked)} />
+            {t("gatherCraft.fishDeposit")}
+          </label>
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => act({ type: "fishing", count: Number(fishCount) || 0, deposit: fishDeposit }, t("gatherCraft.fishToast"))}
+            className={btnPrimary}
+          >
+            {t("gatherCraft.fishStart")}
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.fishHint")}</p>
       </div>
 
       {/* Faz 19 tarım (issue #5): çapala → ek → hasat → sandığa depola döngüsü */}
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("gatherCraft.farm")}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-[11px] text-zinc-500">
+          <label className="text-xs text-zinc-400">
             {t("gatherCraft.farmCrop")}
             <select value={farmCrop} onChange={(e) => setFarmCrop(e.target.value)} className={`ml-1 ${inputCls} text-zinc-300`}>
               <option value="wheat_seeds">wheat</option>
@@ -282,7 +311,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
               <option value="pumpkin_seeds">pumpkin</option>
             </select>
           </label>
-          <label className="text-[11px] text-zinc-500">
+          <label className="text-xs text-zinc-400">
             {t("gatherCraft.farmRadius")}
             <input
               value={farmR}
@@ -295,7 +324,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
           </label>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-zinc-500">{t("gatherCraft.farmWhere")}</span>
+          <span className="text-xs text-zinc-400">{t("gatherCraft.farmWhere")}</span>
           {(
             [
               ["bot", t("gatherCraft.farmWhereBot")],
@@ -307,7 +336,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
               key={id}
               type="button"
               onClick={() => setFarmAt(id)}
-              className={`rounded px-2 py-0.5 text-[11px] ${
+              className={`rounded px-2 py-0.5 text-xs ${
                 farmAt === id ? "bg-indigo-600 text-white" : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
               }`}
             >
@@ -362,7 +391,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
           </button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <label className="text-[11px] text-zinc-500">
+          <label className="text-xs text-zinc-400">
             {t("gatherCraft.farmChest")}
             <input
               value={farmChest}
@@ -371,7 +400,7 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
               className={`mono ml-1 w-32 ${inputCls}`}
             />
           </label>
-          <label className="flex items-center gap-1 text-[11px] text-zinc-500">
+          <label className="flex items-center gap-1 text-xs text-zinc-400">
             <input type="checkbox" checked={farmNearest} onChange={(e) => setFarmNearest(e.target.checked)} />
             {t("gatherCraft.farmDepositNearest")}
           </label>
@@ -402,13 +431,15 @@ export function GatherCraftPanel({ botId }: { botId: string }) {
           </button>
         </div>
         {farmBusy && bot.tasks.current && (
-          <p className="mt-2 text-[11px] text-amber-300">
+          <p className="mt-2 text-xs text-amber-300">
             {bot.tasks.current.label}
             {bot.tasks.current.progress?.label ? ` · ${bot.tasks.current.progress.label}` : ""}
           </p>
         )}
-        <p className="mt-2 text-[11px] text-zinc-500">{t("gatherCraft.farmHint")}</p>
+        <p className="mt-2 text-xs text-zinc-400">{t("gatherCraft.farmHint")}</p>
       </div>
+
+      <VillagePanel botId={botId} />
     </div>
   );
 }

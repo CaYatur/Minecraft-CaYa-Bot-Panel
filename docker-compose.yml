@@ -1,0 +1,22 @@
+services:
+  caya-bot-panel:
+    build: .
+    image: caya-bot-panel
+    init: true
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      # Time zone for rules that run at a time of day, e.g. Europe/Istanbul
+      TZ: ${TZ:-UTC}
+      # At least 8 characters. Without it a password is generated and printed once in the log.
+      CAYA_PASSWORD: ${CAYA_PASSWORD:-}
+      # Encrypts stored tokens and passwords. Keep it: they cannot be read without it.
+      CAYA_SECRET_KEY: ${CAYA_SECRET_KEY:-}
+      # Host names you open the panel with, e.g. panel.example.com (plain IP addresses always work)
+      CAYA_ALLOWED_HOSTS: ${CAYA_ALLOWED_HOSTS:-}
+    volumes:
+      - caya-data:/data
+
+volumes:
+  caya-data:

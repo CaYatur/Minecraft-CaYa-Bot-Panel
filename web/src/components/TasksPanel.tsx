@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { fmtPos } from "../lib/format";
 import type { TaskSummary, Waypoint } from "../lib/types";
+import { taskName } from "../lib/taskName";
 import { useAppStore } from "../stores/useAppStore";
 
 // zustand kuralı: seçici içinde yeni dizi/obje ÜRETME (sonsuz render döngüsü yapar).
@@ -155,13 +156,13 @@ export function TasksPanel({ botId }: { botId: string }) {
             <RotateCcw className="h-3.5 w-3.5" /> {t("tasks.reset")}
           </button>
         </div>
-        <p className="mono mt-1 text-[10px] text-zinc-600">{t("tasks.commandList")}</p>
+        <p className="mono mt-1 text-xs text-zinc-400">{t("tasks.commandList")}</p>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* hızlı hareket */}
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.quickMove")}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.quickMove")}</div>
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
@@ -212,7 +213,7 @@ export function TasksPanel({ botId }: { botId: string }) {
 
         {/* waypointler */}
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.waypointsLabel")}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.waypointsLabel")}</div>
           <div className="mb-2 flex gap-2">
             <input
               value={wpName}
@@ -231,11 +232,11 @@ export function TasksPanel({ botId }: { botId: string }) {
             </button>
           </div>
           <div className="max-h-40 space-y-1 overflow-y-auto">
-            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-600">{t("tasks.noWaypoints")}</div>}
+            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-400">{t("tasks.noWaypoints")}</div>}
             {waypoints.map((wp) => (
               <div key={wp.id} className="flex items-center gap-2 rounded-lg bg-zinc-900/60 px-2 py-1.5 text-sm">
                 <span className="font-medium text-zinc-200">{wp.name}</span>
-                <span className="mono text-[11px] text-zinc-500">
+                <span className="mono text-xs text-zinc-400">
                   {fmtPos(wp)} · {wp.dimension}
                 </span>
                 <div className="ml-auto flex gap-1.5">
@@ -255,7 +256,7 @@ export function TasksPanel({ botId }: { botId: string }) {
       {/* görev kuyruğu */}
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
         <div className="mb-2 flex items-center">
-          <span className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.taskQueueLabel")}</span>
+          <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.taskQueueLabel")}</span>
           <div className="ml-auto flex gap-1.5">
             <button
               onClick={() => api.post(`/api/bots/${botId}/tasks/pause`).catch(() => {})}
@@ -284,8 +285,8 @@ export function TasksPanel({ botId }: { botId: string }) {
           <div className="rounded-lg border border-indigo-900/60 bg-indigo-950/30 p-2.5">
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-400" />
-              <span className="text-sm font-medium text-zinc-100">{tasks.current.label}</span>
-              <span className="text-[11px] text-zinc-500">({tasks.current.type})</span>
+              <span className="text-sm font-medium text-zinc-100">{taskName(tasks.current, t)}</span>
+              <span className="text-xs text-zinc-400">({tasks.current.type})</span>
               <button
                 onClick={() => cancelTask(tasks.current!)}
                 className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
@@ -295,7 +296,7 @@ export function TasksPanel({ botId }: { botId: string }) {
             </div>
             {tasks.current.progress && (
               <div className="mt-2">
-                <div className="mb-1 flex justify-between text-[11px] text-zinc-500">
+                <div className="mb-1 flex justify-between text-xs text-zinc-400">
                   <span>{tasks.current.progress.label}</span>
                   {tasks.current.progress.total > 0 && (
                     <span className="mono">
@@ -317,18 +318,18 @@ export function TasksPanel({ botId }: { botId: string }) {
             )}
           </div>
         ) : (
-          <div className="py-2 text-center text-xs text-zinc-600 italic">{t("tasks.idleNoTask")}</div>
+          <div className="py-2 text-center text-xs text-zinc-400 italic">{t("tasks.idleNoTask")}</div>
         )}
 
         {tasks.queue.length > 0 && (
           <div className="mt-2 space-y-1">
             {tasks.queue.map((task, i) => (
               <div key={task.id} className="flex items-center gap-2 rounded bg-zinc-900/60 px-2 py-1 text-xs text-zinc-400">
-                <span className="mono text-zinc-600">#{i + 1}</span>
-                <span>{task.label}</span>
+                <span className="mono text-zinc-400">#{i + 1}</span>
+                <span>{taskName(task, t)}</span>
                 <button
                   onClick={() => cancelTask(task)}
-                  className="ml-auto rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-zinc-700"
+                  className="ml-auto rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
                 >
                   {t("tasks.cancelButton")}
                 </button>

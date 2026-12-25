@@ -112,7 +112,7 @@ export function Schematics() {
     <div className="flex h-full flex-col gap-4 p-6">
       <div>
         <h1 className="text-xl font-bold text-zinc-100">{t("schematics.title")}</h1>
-        <p className="mt-1 text-sm text-zinc-500">
+        <p className="mt-1 text-sm text-zinc-400">
           {t("schematics.subtitle", { schem: ".schem", litematic: ".litematic", caya: ".caya.json" })
             .split(/(\.schem|\.litematic|\.caya\.json)/)
             .map((part, i) =>
@@ -130,9 +130,9 @@ export function Schematics() {
       <div className="grid gap-4 lg:grid-cols-2">
         {/* liste + upload */}
         <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("schematics.library")}</div>
+          <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("schematics.library")}</div>
           <div className="max-h-72 space-y-1 overflow-y-auto">
-            {items.length === 0 && <p className="text-xs text-zinc-600 italic">{t("schematics.empty")}</p>}
+            {items.length === 0 && <p className="text-xs text-zinc-400 italic">{t("schematics.empty")}</p>}
             {items.map((it) => (
               <button
                 key={it.id}
@@ -145,7 +145,7 @@ export function Schematics() {
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate font-medium">{it.name}</span>
-                <span className="mono shrink-0 text-[10px] text-zinc-500">
+                <span className="mono shrink-0 text-xs text-zinc-400">
                   {it.blockCount != null ? `${it.blockCount} ${t("schematics.blocks")}` : it.format}
                 </span>
               </button>
@@ -153,7 +153,7 @@ export function Schematics() {
           </div>
 
           <div className="border-t border-zinc-800 pt-3 space-y-2">
-            <div className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("schematics.upload")}</div>
+            <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("schematics.upload")}</div>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -187,21 +187,21 @@ export function Schematics() {
 
         {/* detay */}
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("schematics.detailMaterials")}</div>
-          {!detail && <p className="text-xs text-zinc-600 italic">{t("schematics.selectFromLeft")}</p>}
+          <div className="mb-3 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("schematics.detailMaterials")}</div>
+          {!detail && <p className="text-xs text-zinc-400 italic">{t("schematics.selectFromLeft")}</p>}
           {detail && (
             <div className="space-y-3">
               <div>
                 <div className="text-lg font-semibold text-zinc-100">{detail.meta.name}</div>
-                {detail.meta.note && <p className="text-xs text-zinc-500">{detail.meta.note}</p>}
-                <p className="mono mt-1 text-[11px] text-zinc-500">
+                {detail.meta.note && <p className="text-xs text-zinc-400">{detail.meta.note}</p>}
+                <p className="mono mt-1 text-xs text-zinc-400">
                   {detail.size.w}×{detail.size.h}×{detail.size.l} · {detail.blockCount} {t("schematics.blocks")} · {detail.meta.format} ·{" "}
                   {(detail.meta.sizeBytes / 1024).toFixed(1)} KB
                 </p>
               </div>
               <div className="max-h-64 overflow-y-auto rounded-lg border border-zinc-800">
                 <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 bg-zinc-900 text-zinc-500">
+                  <thead className="sticky top-0 bg-zinc-900 text-zinc-400">
                     <tr>
                       <th className="px-2 py-1.5 font-medium">{t("schematics.blockColumn")}</th>
                       <th className="px-2 py-1.5 font-medium text-right">{t("schematics.countColumn")}</th>
@@ -226,7 +226,7 @@ export function Schematics() {
                 >
                   {t("schematics.delete")}
                 </button>
-                <span className="text-[10px] leading-relaxed text-zinc-600">
+                <span className="text-xs leading-relaxed text-zinc-400">
                   {t("schematics.buildTabHint", { tab: ".build." })
                     .split(".build.")
                     .map((part, i, arr) =>

@@ -21,7 +21,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
         <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
           <OctagonAlert className="h-10 w-10 text-red-400" />
           <h1 className="text-lg font-semibold text-red-300">{translate(locale, "errorBoundary.title")}</h1>
-          <p className="mono max-w-xl text-xs break-all text-zinc-500">{this.state.error.message}</p>
+          <p className="mono max-w-xl text-xs break-all text-zinc-400">{this.state.error.message}</p>
           <button
             onClick={() => {
               this.setState({ error: null });

@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { BotInstance } from "../../core/BotInstance";
 import type { TaskToken } from "../../core/TaskQueue";
 import { sleep } from "./maneuver";
+import { namesToday, viewOf } from "./oldNames";
 import { boundedOp } from "./place";
 import { fetchFromStorage, scanNearbyStorage } from "./stock";
 
@@ -61,14 +62,17 @@ async function openContainer(bot: Bot, block: unknown): Promise<OpenContainer> {
  * temporarily placed on a safe spot and reclaimed afterwards.
  */
 export async function withdrawBuildMaterials(
-  instance: BotInstance,
+  caller: BotInstance,
   itemNames: string[],
   count: number,
   token: TaskToken,
   onActivity: (label: string) => void = () => {}
 ): Promise<number> {
+  const instance = viewOf(caller);
   const bot = requireBot(instance);
-  const names = new Set(itemNames.map((name) => name.replace(/^minecraft:/, "")));
+  const wants = itemNames.map((name) => name.replace(/^minecraft:/, ""));
+  // before 1.13 others ask for "planks" and take any
+  const names = new Set(instance === caller ? wants : wants.flatMap((name) => namesToday(bot, name)));
   const wanted = Math.max(0, Math.floor(count));
   if (!wanted || !names.size) return 0;
 

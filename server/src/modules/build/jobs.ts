@@ -1,3 +1,4 @@
+import { materialsOf } from "./finish";
 import type { SchematicBlock } from "./types";
 
 /**
@@ -21,8 +22,34 @@ export interface BuildJob {
   retryAt: number;
   /** walk-then-still-out-of-reach count — poison target detection */
   unreachable: number;
+  /** team: when it was first put off because material for it has to be searched for */
+  putOff?: number;
+  /** what it still takes, as it was counted into the need of the build */
+  owed?: ReadonlyArray<readonly [string, number]>;
+  /** part of it stands, or it stands the wrong way round: work goes on there without the item */
+  begun?: boolean;
+  /** out of reach the last time, and nothing in the bag to climb or bridge with */
+  noTemp?: boolean;
+  /** the server does not let the bot build there */
+  denied?: boolean;
+  /** how often it was gone again */
+  repairs?: number;
+  /** it failed, and has had its second try at the end */
+  again?: boolean;
   /** re-opened by a repair sweep at least once */
   reopened: boolean;
+}
+
+/** What a block still takes is counted once, and comes off again when it stands. */
+export function owe(need: Map<string, number>, job: BuildJob, items: BuildJob["owed"] = materialsOf(job.name, job.block.properties)) {
+  settle(need, job);
+  job.owed = items;
+  for (const [n, c] of items!) need.set(n, (need.get(n) ?? 0) + c);
+}
+
+export function settle(need: Map<string, number>, job: BuildJob) {
+  for (const [n, c] of job.owed ?? []) need.set(n, Math.max(0, (need.get(n) ?? 0) - c));
+  job.owed = [];
 }
 
 const CELL = 8;
@@ -86,6 +113,7 @@ export class JobBoard {
     job.unreachable = 0;
     job.retryAt = 0;
     job.reopened = true;
+    job.begun = false;
     this.open.add(job);
     const ck = cellKey(job.wx, job.wy, job.wz);
     let cell = this.cells.get(ck);
@@ -195,6 +223,52 @@ export class JobBoard {
     }
     return best;
   }
+}
+
+/** How an open block stands at a moment when none can be placed the normal way. */
+export interface OpenBlock<T> {
+  job: T;
+  hasItem: boolean;
+  /** the neighbour it has to be clicked against is still to come */
+  waits: boolean;
+  /** there is a block beside it at all, else it hangs in the air */
+  touches: boolean;
+  /** it is in one of the layers being worked on */
+  inWork: boolean;
+  retryAt: number;
+}
+
+export type Move<T> =
+  | { kind: "place"; from: T[] }
+  | { kind: "wait"; until: number }
+  | { kind: "acquire" }
+  | { kind: "giveUp" };
+
+/**
+ * What to do when no block can be placed the normal way: try one of these, wait until then, look for material, or
+ * give up because nothing left has any. Material comes before the layers above, those before the blocks that wait
+ * for a neighbour: when only such blocks are left it is not coming any more, and they go in as well as they can.
+ */
+export function nextMove<T>(open: ReadonlyArray<OpenBlock<T>>, now: number, search: { /** not tried in vain yet */ first: boolean; again: boolean }): Move<T> {
+  const able = open.filter((b) => b.hasItem);
+  const lacking = able.length < open.length;
+  // blocks in the air wait for the ones that touch something, even while those wait to be retried
+  const touching = able.some((b) => b.touches && !b.waits);
+  const oneOf = (accept: (b: OpenBlock<T>) => boolean): Move<T> | null => {
+    const group = able.filter(accept);
+    if (!group.length) return null;
+    const due = group.filter((b) => b.retryAt <= now);
+    return due.length ? { kind: "place", from: due.map((b) => b.job) } : { kind: "wait", until: group.reduce((t, b) => Math.min(t, b.retryAt), Infinity) };
+  };
+  const ready = (b: OpenBlock<T>) => !b.waits && (b.touches || !touching);
+  return (
+    oneOf((b) => b.inWork && ready(b)) ??
+    (lacking && search.first ? { kind: "acquire" } : null) ??
+    oneOf(ready) ??
+    oneOf((b) => b.inWork) ??
+    oneOf(() => true) ??
+    (lacking && search.again ? { kind: "acquire" } : { kind: "giveUp" })
+  );
 }
 
 /**

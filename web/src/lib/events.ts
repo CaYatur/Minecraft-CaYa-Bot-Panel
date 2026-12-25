@@ -23,5 +23,6 @@ export const EV = {
   AUTH_DONE: "auth:done",
   SEND_CHAT: "bot:sendChat",
   BOT_ACTION: "bot:action",
-  BOT_GUI: "bot:gui"
+  BOT_GUI: "bot:gui",
+  BOT_DRIVE: "bot:drive"
 } as const;

@@ -1,18 +1,23 @@
 import type { Block } from "prismarine-block";
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
+import type { TaskSummary } from "../../types";
 import { runSmartCollectDrops } from "../gather/smartGather";
-import { shouldSkipBlock } from "./blocks";
+import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
-import { JobBoard, orderBlocksPrinter, type BuildJob } from "./jobs";
+import { nameOf, namesToday, nameThere, viewOf } from "./oldNames";
+import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
-import { isReplaceableBlock, namesMatch, sleep } from "./maneuver";
-import { closeOpened, distToBlock, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, standFor, walkToward } from "./place";
+import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
+import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
+import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
-import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
+import { comesBack } from "./tools";
+import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, remembered, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
-import { attachOffset, preferredOffsets, wantedHalf } from "./attach";
+import { materialsOf } from "./finish";
+import { attachOffset, doorSides, goesAfterDoor, hingeNeighbors, hingeSpoiledBy, isTurned, needsNeighbor, preferredOffsets, type BlockProps, type Offset } from "./attach";
 import { normalizeRotateY, type BuildTransform, type RotateY } from "./transform";
 import {
   emptyBuildRuntime,
@@ -24,6 +29,7 @@ import {
   type MaterialNeed,
   type SchematicBlock
 } from "./types";
+import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
 import { v3 } from "./vec3util";
 
 /**
@@ -46,15 +52,46 @@ interface BuildOpts {
   mirrorZ?: boolean;
   /** auto-resume this build after a disconnect (default true) */
   resumeOnReconnect?: boolean;
+  /** other bots that build along (bot ids) */
+  helpers?: string[];
+  /** set for each bot of a team */
+  teamId?: string;
 }
+
+/** The five materials most is needed of: "stone×8, oak_planks×3" */
+const amounts = (need: Map<string, number>) => [...need].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, c]) => `${n}×${c}`).join(", ");
+
+/** Every bot's build service, so the bots of a team find each other. */
+const services = new Map<string, BuildService>();
+
+export function forgetBuilder(botId: string) {
+  services.get(botId)?.stopBuild("bot removed");
+  services.delete(botId);
+}
+
+/** The bot has none of what the open blocks need; in a team another one may. */
+class OutOfMaterial extends Error {}
 
 interface BuildSession {
   schematicId: string;
+  dimension: string;
   origin: { x: number; y: number; z: number };
   opts: BuildOpts;
   resumeOnReconnect: boolean;
   startedAt: number;
+  /** it got past the material check: after an interruption it goes on with what there is */
+  begun: boolean;
+  /** cells that are done, and whether this build placed the block */
+  done: Map<string, "placed" | "skipped">;
+  /** temporary blocks taken down before the end because their material was needed, and how many blocks stood then */
+  reclaimed: number;
+  reclaimedAt: number;
+  saidNoTemp: boolean;
 }
+
+const jobKey = (job: BuildJob) => `${job.wx},${job.wy},${job.wz}`;
+/** The cell holds the planned block, or what becomes it with one more click (dirt for a field, a pot without its flower). */
+const stands = (now: Block, name: string) => holds(now, name) || itemNameForBlock(name).some((n) => namesMatch(now.name, n));
 
 /** Everything the placement loop needs (also reused by the verify pass). */
 interface LoopCtx {
@@ -67,9 +104,14 @@ interface LoopCtx {
   collectMissing: boolean;
   placeOrder: BuildPlaceOrder;
   schematicName: string;
+  /** only when several bots build together */
+  team?: { team: BuildTeam; forced: boolean };
 }
 
 const ACTIVE_PHASES = new Set(["preparing", "acquiring", "building", "verifying", "cleanup"]);
+const BUILD_TASKS = new Set(["build", "build-acquire", "build-acquire-plan", "build-scan", "collect-build-materials"]);
+/** A block that is gone again so often does not stay: ice beside a torch, or somebody takes it. */
+const MAX_REPAIRS = 5;
 /**
  * Issue #6 — watchdog latency: the old fixed 25s window meant 75s+ before a
  * poison block was dropped. First stall waits STALL_MS; once in recovery mode
@@ -77,6 +119,8 @@ const ACTIVE_PHASES = new Set(["preparing", "acquiring", "building", "verifying"
  * or failed in ≤ ~40s wall time (18 + 10 + 10).
  */
 const NEIGHBORS = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
+/** printer order: how many layers from the lowest open one are worked on */
+const LAYERS_AHEAD = 4;
 const STALL_MS = 18_000;
 const STALL_RECOVERY_MS = 10_000;
 /** Recovery-step sub-op budgets (issue #6: 6–8s awaits made cancel feel dead). */
@@ -85,6 +129,8 @@ const RECOVERY_COLLECT_MS = 5_000;
 const REPAIR_TICK_MS = 12_000;
 /** World-search budget per material — an unfindable block must not eat the whole build (issue #3 "loop" feel). */
 const MATERIAL_GATHER_BUDGET_MS = 120_000;
+/** In a team the others may be waiting for this bot: no search for one material goes on longer. */
+const TEAM_SEARCH_MS = 240_000;
 
 /** Token that also cancels when a time budget runs out (structural TaskToken). */
 function budgetToken(parent: TaskToken, budgetMs: number, reason: string): TaskToken {
@@ -103,7 +149,7 @@ export class BuildService {
   private runtime: BuildRuntime = emptyBuildRuntime();
   private scaffolds = new ScaffoldTracker();
   /** live chest/shulker stock ledger (survival material planning) */
-  readonly stock = new ChestStockIndex();
+  readonly stock = new ChestStockIndex(() => ({ dimension: this.instance.runtime.dimension, position: this.instance.bot?.entity?.position ?? null }));
   private session: BuildSession | null = null;
   private lastScanAt: number | null = null;
   private resumeTimer: NodeJS.Timeout | null = null;
@@ -120,7 +166,21 @@ export class BuildService {
   /** True while runBuild is on the call stack (including hung dig/pathNear). */
   private runnerActive = false;
 
-  constructor(private readonly instance: BotInstance) {}
+  /** The team this bot is building with right now. */
+  private team: BuildTeam | null = null;
+  /** the user paused the tasks of this bot */
+  private paused = false;
+
+  /** the bot the build works with; names of blocks and items are those of today on every server (oldNames.ts) */
+  private get instance(): BotInstance {
+    return viewOf(this.raw);
+  }
+
+  constructor(private readonly raw: BotInstance) {
+    services.set(raw.config.id, this);
+    raw.tasks.on("held", (held: boolean) => this.onHeld(held));
+    raw.tasks.on("update", () => this.onTasks());
+  }
 
   // ---------------------------------------------------------------- runtime & UI
 
@@ -132,7 +192,8 @@ export class BuildService {
       lastBlock: this.runtime.lastBlock ? { ...this.runtime.lastBlock } : null,
       recentBlocks: this.runtime.recentBlocks.map((b) => ({ ...b })),
       transform: { ...this.runtime.transform },
-      storage: this.stock.toInfo(this.lastScanAt)
+      storage: this.stock.toInfo(this.lastScanAt),
+      team: this.team?.info() ?? this.runtime.team ?? null
     };
   }
 
@@ -163,6 +224,7 @@ export class BuildService {
     this.runtime.phase = phase;
     if (label != null) this.runtime.label = label;
     if (error != null) this.runtime.error = error;
+    if (phase === "verifying" || phase === "cleanup") this.runtime.activity = this.runtime.activityMaterial = null;
     // terminal phases must not keep a stall badge / activity strip
     if (phase === "failed" || phase === "cancelled" || phase === "done" || phase === "idle") {
       this.runtime.stuck = null;
@@ -291,18 +353,38 @@ export class BuildService {
 
   /** Cancel every build-related task currently queued or running. */
   private cancelBuildTasks(reason: string) {
-    const buildTypes = new Set([
-      "build",
-      "build-acquire",
-      "build-acquire-plan",
-      "build-scan",
-      "collect-build-materials"
-    ]);
     const cur = this.instance.tasks.currentSummary;
-    if (cur && buildTypes.has(cur.type)) this.instance.tasks.cancel(cur.id, reason);
+    if (cur && BUILD_TASKS.has(cur.type)) this.instance.tasks.cancel(cur.id, reason);
     for (const t of this.instance.tasks.queueSummaries) {
-      if (buildTypes.has(t.type)) this.instance.tasks.cancel(t.id, reason);
+      if (BUILD_TASKS.has(t.type)) this.instance.tasks.cancel(t.id, reason);
     }
+  }
+
+  /** Cancelled in the Tasks tab, also before it began: nobody works on it any more, so the panel must not wait for it. */
+  private onTasks() {
+    if (this.runnerActive || this.paused || this.runtime.resumePending || !ACTIVE_PHASES.has(this.runtime.phase)) return;
+    if ([this.instance.tasks.currentSummary, ...this.instance.tasks.queueSummaries].some((t) => t && BUILD_TASKS.has(t.type))) return;
+    this.leaveTeam();
+    this.session = null;
+    this.setPhase("cancelled", "cancelled");
+  }
+
+  /** Pause and Resume in the Tasks tab. */
+  private onHeld(held: boolean) {
+    const mine = [this.instance.tasks.currentSummary, ...this.instance.tasks.queueSummaries].some((t) => t?.type === "build");
+    if (!mine || held === this.paused) return;
+    if (held) this.showPaused();
+    else {
+      this.paused = false;
+      this.setPhase("preparing", "goes on when it is its turn");
+    }
+  }
+
+  /** The user paused the bot's tasks: the build keeps its place and goes on after Resume. */
+  private showPaused() {
+    this.paused = true;
+    Object.assign(this.runtime, { stuck: null, activity: null, activityMaterial: null });
+    this.setPhase("paused", "paused — goes on after Resume");
   }
 
   private pushBlockEvent(ev: BuildPlacedBlock) {
@@ -324,6 +406,17 @@ export class BuildService {
 
   private hasItemForBlock(blockName: string): boolean {
     return this.countHaveItem(itemNameForBlock(blockName)) > 0;
+  }
+
+  /** The blocks to place, under the names this server uses. */
+  private placeable(blocks: SchematicBlock[]): SchematicBlock[] {
+    const known = this.instance.bot?.registry.blocksByName;
+    return blocks
+      .filter((b) => !shouldSkipBlock(b.name, b.properties))
+      .map((b) => {
+        const name = known ? nameOnServer(b.name, (n) => n in known) : b.name;
+        return name === b.name ? b : { ...b, name };
+      });
   }
 
   /** Materials from a block list (preview / pre-build). */
@@ -355,6 +448,42 @@ export class BuildService {
     return out.sort((a, b) => b.missing - a.missing || b.need - a.need || a.name.localeCompare(b.name));
   }
 
+  /**
+   * Takes the temporary blocks down before the end, to build with them or to climb somewhere else. Not twice
+   * without a block placed in between: what is needed again at once would come and go forever.
+   */
+  private async reclaim(token: TaskToken): Promise<boolean> {
+    const { session, instance } = this;
+    const { placed } = this.runtime;
+    if (!session || session.reclaimedAt === placed || !this.scaffolds.records.some((r) => instance.bot && comesBack(instance.bot, r.name))) return false;
+    session.reclaimedAt = placed;
+    this.setActivity("Taking temporary blocks down, they are needed elsewhere…", null);
+    const { cleared, stuck } = await cleanupScaffolds(instance, this.scaffolds, token, { onDigged: () => this.sweepUp(token) });
+    if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+    for (const r of stuck) this.scaffolds.record(r.x, r.y, r.z, r.name);
+    session.reclaimed += cleared;
+    return cleared > 0;
+  }
+
+  /** Picks up what temporary blocks left behind. */
+  private async sweepUp(token: TaskToken): Promise<void> {
+    try {
+      await runSmartCollectDrops(this.raw, undefined, 8, token, () => {}, 6_000);
+    } catch {
+      /* what is out of reach stays */
+    }
+  }
+
+  private temporaryNames(): string {
+    return this.instance.config.movement.scaffoldBlocks.join(", ") || "dirt";
+  }
+
+  /** What keeps the bot from building where the server takes everything back. */
+  private whyDenied(): string {
+    const mode = String(this.instance.bot?.game?.gameMode ?? "");
+    return /^(adventure|spectator)$/.test(mode) ? `the bot is in ${mode} mode` : "a protected area, or the bot lacks the permission";
+  }
+
   private lastMaterialsAt = 0;
 
   /** Throttled ledger → materials refresh (per-block full recount was O(n²)). */
@@ -368,8 +497,7 @@ export class BuildService {
 
   private seedStockFromWorldMemory() {
     try {
-      const rows = this.instance.getKnownChests?.() ?? [];
-      this.stock.seed(rows, this.instance.runtime.dimension);
+      this.stock.refresh(remembered(this.instance), this.instance.bot);
     } catch {
       /* seed is best-effort */
     }
@@ -378,12 +506,14 @@ export class BuildService {
   // ---------------------------------------------------------------- public API
 
   async previewMaterials(schematicId: string, versionHint?: string, transform?: BuildTransform) {
-    const parsed = await loadParsedSchematic(schematicId, versionHint, transform);
+    const parsed = await loadParsedSchematic(schematicId, this.gameVersion(versionHint), transform);
     this.seedStockFromWorldMemory();
-    const blocks = parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties));
+    const blocks = this.placeable(parsed.blocks);
     return {
       meta: parsed.meta,
       materials: this.materialsFor(blocks),
+      /** left out: the server's version has no such block */
+      unknown: Object.entries(parsed.unknown ?? {}).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       blockCount: blocks.length,
       size: { w: parsed.width, h: parsed.height, l: parsed.length },
       creative: isCreativeMode(this.instance.bot),
@@ -394,6 +524,11 @@ export class BuildService {
         mirrorZ: Boolean(transform?.mirrorZ)
       }
     };
+  }
+
+  /** What the bot plays with, not what the server entry says ("auto"). */
+  private gameVersion(hint?: string): string {
+    return this.instance.bot?.version || hint || "1.20.4";
   }
 
   /** Scan & mark nearby containers into the stock ledger (no withdrawing). */
@@ -434,7 +569,6 @@ export class BuildService {
   enqueueCollectMissing(opts: { schematicId: string; versionHint?: string; transform?: BuildTransform }) {
     const sid = opts.schematicId.trim();
     if (!sid) throw new Error("Schematic id required");
-    const version = opts.versionHint || "1.20.4";
 
     return this.instance.tasks.enqueue(
       {
@@ -453,8 +587,12 @@ export class BuildService {
         this.setActivity("Preparing material list…");
         this.setPhase("acquiring", "material list…");
         report({ done: 0, total: 1, label: "material list…" });
-        const parsed = await loadParsedSchematic(sid, version, opts.transform);
-        const blocks = parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties));
+        const parsed = await loadParsedSchematic(sid, this.gameVersion(opts.versionHint), opts.transform).catch((e) => {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.setPhase("failed", msg, msg);
+          throw e;
+        });
+        const blocks = this.placeable(parsed.blocks);
         const refresh = () => {
           this.runtime.materials = this.materialsFor(blocks);
           this.emit(true);
@@ -537,9 +675,11 @@ export class BuildService {
    * Scaffolds are abandoned (cleared from the ledger); user can dig manually.
    */
   stopBuild(reason = "build stopped") {
+    this.leaveTeam();
     this.tripCancelGate(reason);
     this.cancelBuildTasks(reason);
     this.session = null;
+    this.paused = false;
     this.runtime.resumePending = false;
     if (this.resumeTimer) {
       clearTimeout(this.resumeTimer);
@@ -564,11 +704,31 @@ export class BuildService {
     this.log().info("Build stopped", reason);
   }
 
+  /** Out of the team; the others go on without this bot and remove what it left standing. */
+  private leaveTeam() {
+    const team = this.team;
+    if (!team) return;
+    this.team = null;
+    team.leave(this.instance.config.id, this.scaffolds.records);
+  }
+
+  /** Stops the build for every bot of the team. */
+  stopTeam(reason = "build stopped") {
+    const team = this.team;
+    if (team) {
+      for (const id of team.memberIds) if (id !== this.instance.config.id) services.get(id)?.stopBuild(reason);
+      endTeam(team.id);
+    }
+    this.stopBuild(reason);
+  }
+
   /** Reset everything: build runtime + scaffolds (bot stays connected and free). */
   hardReset(reason = "build reset") {
+    this.leaveTeam();
     this.tripCancelGate(reason);
     this.cancelBuildTasks(reason);
     this.session = null;
+    this.paused = false;
     this.runtime.resumePending = false;
     if (this.resumeTimer) {
       clearTimeout(this.resumeTimer);
@@ -589,47 +749,86 @@ export class BuildService {
       clearTimeout(this.resumeTimer);
       this.resumeTimer = null;
     }
-    if (!this.session?.resumeOnReconnect) return;
-    if (!ACTIVE_PHASES.has(this.runtime.phase)) return;
+    if (!this.session?.resumeOnReconnect || this.runtime.resumePending) return;
+    if (!ACTIVE_PHASES.has(this.runtime.phase) && !this.paused) return;
+    this.leaveTeam(); // the others take its part; it finds back through the team id
     this.runtime.resumePending = true;
-    this.setPhase("paused", "connection lost — will resume after respawn");
+    this.setPhase("paused", this.paused ? "connection lost — still paused after it" : "connection lost — will resume after respawn");
     this.log().warn("Build paused", "disconnected mid-build; auto-resume is armed");
   }
 
-  /** Bot (re)spawned: resume a paused build (placement skips finished blocks). */
+  /** The bot died in the Nether or went through a portal: the same coordinates are another place now. */
+  private elsewhere(): string | null {
+    const there = this.session?.dimension;
+    const here = this.instance.runtime.dimension;
+    const world = (d: string) => (d === "overworld" ? "the overworld" : d.replace(/_/g, " "));
+    return there && there !== here ? `the build is in ${world(there)}, the bot in ${world(here)}` : null;
+  }
+
+  /** Bot (re)spawned: resume a paused build (placement skips finished blocks), or stop one the bot has left behind. */
   onSpawn() {
-    if (!this.runtime.resumePending || !this.session) return;
+    if (!this.session) return;
+    const away = this.elsewhere();
+    if (away && this.runnerActive) {
+      this.cancelGate.cancelled = true;
+      this.cancelGate.reason = away;
+    }
+    if (away || !this.runtime.resumePending) return;
     const session = this.session;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = null;
-      if (!this.runtime.resumePending || this.session !== session) return;
+      if (!this.runtime.resumePending || this.session !== session || this.elsewhere()) return;
       if (!this.instance.bot || this.instance.status !== "online") return;
       this.runtime.resumePending = false;
+      const teamId = session.opts.teamId;
+      if (teamId && (findTeam(teamId)?.over ?? true)) {
+        this.session = null;
+        this.setPhase("done", "the other bots finished it");
+        return;
+      }
       this.log().info("Resuming build after reconnect", session.schematicId.slice(0, 8));
+      const paused = this.paused;
       try {
-        this.enqueueBuild({
-          ...session.opts,
-          schematicId: session.schematicId,
-          origin: { mode: "coords", x: session.origin.x, y: session.origin.y, z: session.origin.z }
-        });
+        this.enqueueBuild(
+          {
+            ...session.opts,
+            schematicId: session.schematicId,
+            origin: { mode: "coords", x: session.origin.x, y: session.origin.y, z: session.origin.z }
+          },
+          session
+        );
+        if (paused) this.instance.tasks.pause("paused before the connection was lost");
       } catch (e) {
         this.log().error("Build resume failed", e instanceof Error ? e.message : String(e));
       }
     }, 2_500);
   }
 
-  enqueueBuild(opts: BuildOpts) {
+  /** `from` = the interrupted build this one goes on with. */
+  enqueueBuild(opts: BuildOpts, from?: BuildSession): TaskSummary {
     const sid = opts.schematicId.trim();
     if (!sid) throw new Error("Schematic id required");
+    if (opts.helpers?.length && !opts.teamId) return this.startTeam(opts);
+    const team = findTeam(opts.teamId);
+    if (opts.teamId && !team) throw new Error("This team build is over.");
 
-    this.stopBuild("starting new build");
+    // its temporary blocks are still there; in a team the others have taken them over
+    const temps = from && !team ? this.scaffolds : new ScaffoldTracker();
+    const { repaired, fixedWrong } = this.runtime;
     this.scaffolds = new ScaffoldTracker();
+    this.stopBuild("starting new build");
+    this.scaffolds = temps;
     this.runtime = emptyBuildRuntime();
-    this.session = null; // fresh session created when the task starts running
+    if (from) Object.assign(this.runtime, { repaired, fixedWrong });
+    this.session = from ?? null; // a fresh one is created when the task starts running
+    if (team) {
+      team.join(this.instance.config.id, this.instance.config.username);
+      this.team = team;
+    }
     this.runtime.phase = "preparing";
     this.runtime.schematicId = sid;
-    this.runtime.startedAt = Date.now();
+    this.runtime.startedAt = from?.startedAt ?? Date.now();
     this.runtime.label = "preparing…";
     this.runtime.collectMissing = Boolean(opts.collectMissing);
     this.runtime.placeOrder = normalizePlaceOrder(opts.placeOrder);
@@ -640,7 +839,7 @@ export class BuildService {
     };
     this.emit();
 
-    return this.instance.tasks.enqueue(
+    const task = this.instance.tasks.enqueue(
       {
         type: "build",
         label: `build: ${sid.slice(0, 8)}…`,
@@ -650,6 +849,38 @@ export class BuildService {
       },
       () => (token, report) => this.runBuild({ ...opts, schematicId: sid }, token, report)
     );
+    if (this.instance.tasks.isHeld) this.showPaused(); // other jobs of this bot were paused before
+    return task;
+  }
+
+  /** One build for several bots: the place is settled once, then each gets the same order. */
+  private startTeam(opts: BuildOpts): TaskSummary {
+    const me = this.instance;
+    const { helpers, ...rest } = opts;
+    const origin = this.resolveOrigin(opts.origin);
+    const crew: BuildService[] = [this];
+    for (const id of new Set(helpers)) {
+      const s = services.get(id);
+      if (!s) throw new Error("A chosen bot no longer exists.");
+      if (s === this) continue;
+      const other = s.instance;
+      const name = other.config.username;
+      if (!other.bot || other.status !== "online") throw new Error(`${name} is not online.`);
+      if (other.config.serverId !== me.config.serverId) throw new Error(`${name} is on another server.`);
+      if (other.runtime.dimension !== me.runtime.dimension) throw new Error(`${name} is in another dimension.`);
+      crew.push(s);
+    }
+    const order: BuildOpts = { ...rest, origin: { mode: "coords", ...origin } };
+    if (crew.length === 1) return this.enqueueBuild(order);
+    const team = createTeam(crew.length);
+    const tasks = crew.map((s) => s.enqueueBuild({ ...order, teamId: team.id }));
+    this.log().info("Building together", crew.map((s) => s.instance.config.username).join(", "));
+    crew.forEach((s, i) => {
+      const now = s.instance.tasks.currentSummary;
+      const busy = s.instance.tasks.isHeld ? "its tasks are paused" : now && now.id !== tasks[i]!.id && now.type !== "build" ? `busy with: ${now.label}` : null;
+      if (busy) this.log().warn(`${s.instance.config.username} joins later`, busy);
+    });
+    return tasks[0]!;
   }
 
   detach() {
@@ -725,10 +956,15 @@ export class BuildService {
       report({ done: Math.min(this.countHaveItem(names), targetHave), total: targetHave, label });
     };
 
+    // Before 1.13 the other parts of the program use the old names. There "planks" are any planks: good for
+    // picking up, but nothing to ask for when it has to be birch.
+    const there = nameThere(this.raw.bot, item);
+    const asked = namesToday(this.raw.bot, there).length === 1 ? there : item;
+
     // 1) dropped items nearby
     try {
       refresh(`Searching ground: ${item}`);
-      await runSmartCollectDrops(this.instance, item, 16, token, (p) => refresh(p.label ?? `Ground: ${item}`), 20_000);
+      await runSmartCollectDrops(this.raw, there, 16, token, (p) => refresh(p.label ?? `Ground: ${item}`), 20_000);
     } catch (e) {
       if (token.cancelled) throw e;
     }
@@ -747,10 +983,10 @@ export class BuildService {
     if (this.countHaveItem(names) >= targetHave) return;
 
     // 3) craft chain (e.g. dark_oak_fence → planks → log)
-    if (this.instance.craft.canCraft(item)) {
+    if (this.instance.craft.canCraft(asked)) {
       try {
         refresh(`Craft chain: ${item} · target ${targetHave}`);
-        await this.instance.craft.runCraftInline(item, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
+        await this.instance.craft.runCraftInline(asked, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
       } catch (error) {
         if (token.cancelled) throw error;
         this.log().warn(`Craft chain incomplete: ${item}`, error instanceof Error ? error.message : String(error));
@@ -763,15 +999,15 @@ export class BuildService {
     refresh(`Searching resource: ${item} · target ${targetHave}`);
     const scoped = budgetToken(token, MATERIAL_GATHER_BUDGET_MS, `${item}: search budget exceeded`);
     try {
-      await this.instance.gather.runCollectBlock(item, targetHave, scoped, (p) => refresh(p.label ?? `Collecting: ${item}`));
+      await this.instance.gather.runCollectBlock(asked, targetHave, scoped, (p) => refresh(p.label ?? `Collecting: ${item}`));
     } catch (e) {
       if (token.cancelled) throw e;
       this.log().warn(`Gather step ended: ${item}`, e instanceof Error ? e.message : String(e));
     }
 
     // raw inputs may have arrived — craft once more
-    if (this.countHaveItem(names) < targetHave && this.instance.craft.canCraft(item)) {
-      await this.instance.craft.runCraftInline(item, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
+    if (this.countHaveItem(names) < targetHave && this.instance.craft.canCraft(asked)) {
+      await this.instance.craft.runCraftInline(asked, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
     }
     refreshUI();
     if (this.countHaveItem(names) < targetHave) {
@@ -788,9 +1024,13 @@ export class BuildService {
     // Linked token: TaskQueue cancel OR panel stop/hardReset (cancelGate) both abort.
     const token = this.linkToken(rawToken);
     this.runnerActive = true;
+    this.paused = false;
+    const team = this.team;
+    team?.setActive(this.instance.config.id, true);
+    let backSoon = false;
     let stopTracking = () => {};
 
-    const version = opts.versionHint || "1.20.4";
+    const version = this.gameVersion(opts.versionHint);
     const placeOrder = normalizePlaceOrder(opts.placeOrder);
     const transform: BuildTransform = {
       rotateY: normalizeRotateY(opts.rotateY),
@@ -811,7 +1051,10 @@ export class BuildService {
       this.setPhase("preparing", "loading schematic…");
       const parsed = await loadParsedSchematic(opts.schematicId, version, transform);
       this.runtime.schematicName = parsed.meta.name;
-      const blocks = orderBlocksPrinter(parsed.blocks.filter((b) => !shouldSkipBlock(b.name, b.properties)));
+      const unknown = new Map(Object.entries(parsed.unknown ?? {}));
+      const leftOut = [...unknown.values()].reduce((a, b) => a + b, 0);
+      if (leftOut) this.log().warn(`${leftOut} block(s) left out`, `Minecraft ${version} does not have: ${amounts(unknown)}`);
+      const blocks = orderBlocksPrinter(this.placeable(parsed.blocks));
 
       // Origin FIRST — the old code resolved it AFTER material gathering, so a
       // "here" build started wherever the gather walk ended, not where the user stood.
@@ -822,18 +1065,38 @@ export class BuildService {
         this.session.opts.placeOrder === opts.placeOrder;
       const origin = sameSession ? this.session!.origin : this.resolveOrigin(opts.origin);
       this.runtime.origin = origin;
-      this.session = {
+      const left = sameSession && this.elsewhere();
+      if (left) throw new Error(left);
+      // above and below the world nothing can stand
+      const { minY = 0, height = 256 } = (this.instance.bot?.game ?? {}) as { minY?: number; height?: number };
+      const inWorld = blocks.filter((b) => origin.y + b.dy >= minY && origin.y + b.dy < minY + height);
+      const outside = blocks.length - inWorld.length;
+      if (outside) {
+        const world = `the world goes from y ${minY} to ${minY + height - 1}`;
+        if (!inWorld.length) throw new Error(`Nothing to build: ${world}`);
+        this.log().warn(`${outside} block(s) left out`, world);
+      }
+
+      const session: BuildSession = {
+        startedAt: Date.now(),
+        begun: false,
+        done: new Map(),
+        reclaimed: 0,
+        reclaimedAt: -1,
+        saidNoTemp: false,
+        dimension: this.instance.runtime.dimension,
+        ...(sameSession ? this.session : {}),
         schematicId: opts.schematicId,
         origin,
         opts: { ...opts },
-        resumeOnReconnect: opts.resumeOnReconnect !== false,
-        startedAt: this.session?.startedAt ?? Date.now()
+        resumeOnReconnect: opts.resumeOnReconnect !== false
       };
+      this.session = session;
 
       const creative = isCreativeMode(this.instance.bot);
       this.runtime.creative = creative;
 
-      const jobs: BuildJob[] = blocks.map((block, i) => ({
+      const jobs: BuildJob[] = inWorld.map((block, i) => ({
         block,
         name: block.name,
         wx: origin.x + block.dx,
@@ -848,10 +1111,11 @@ export class BuildService {
       }));
       const board = new JobBoard(jobs);
       this.runtime.total = jobs.length;
+      team?.setPlan(jobs.map((j) => ({ x: j.wx, y: j.wy, z: j.wz, name: j.name, props: j.block.properties })));
 
       // incremental need ledger (per-block full recount was O(n²) on big schematics)
       const needLedger = new Map<string, number>();
-      for (const j of jobs) needLedger.set(j.name, (needLedger.get(j.name) ?? 0) + 1);
+      const comesBack = await this.countStanding(board, needLedger, token, team);
 
       this.seedStockFromWorldMemory();
       this.refreshMaterialsFromLedger(needLedger, true);
@@ -868,9 +1132,12 @@ export class BuildService {
         schematicName: parsed.meta.name
       };
 
-      if (!creative) {
+      this.scaffolds.needs = (item) => [...needLedger].reduce((sum, [name, n]) => (n > 0 && itemNameForBlock(name).includes(item) ? sum + n : sum), 0);
+
+      if (!creative && !session.begun) {
         // mark nearby storage so chest stock counts as available material
         this.setPhase("acquiring", "marking nearby storage…");
+        this.stock.tryAllAgain();
         try {
           await scanNearbyStorage(
             this.instance,
@@ -883,13 +1150,18 @@ export class BuildService {
         } catch (e) {
           if (token.cancelled) throw e;
         }
-        this.refreshMaterialsFromLedger(needLedger, true);
+        // blocks that only stand the wrong way round give their item back
+        const toGet = new Map([...needLedger].map(([n, c]) => [n, c - (comesBack.get(n) ?? 0)]));
+        this.refreshMaterialsFromLedger(toGet, true);
 
-        if (opts.collectMissing) {
-          await this.preBuildAcquire(ctx);
+        // a team collects strip by strip, else every bot would fetch the material for all of it
+        if (opts.collectMissing && !team) {
+          await this.preBuildAcquire({ ...ctx, needLedger: toGet });
         }
 
-        const missing = this.materialsFromNeedMap(needLedger).filter((m) => m.missing > 0);
+        const missing = team
+          ? await this.teamMissing(team, toGet, Boolean(opts.collectMissing), token)
+          : this.materialsFromNeedMap(toGet).filter((m) => m.missing > 0);
         if (missing.length && !opts.allowPartial) {
           const msg = `Missing materials: ${missing
             .slice(0, 5)
@@ -897,9 +1169,12 @@ export class BuildService {
             .join(", ")}${missing.length > 5 ? "…" : ""}`;
           this.setPhase("failed", msg, msg);
           this.log().warn("Build did not start — missing materials", msg);
+          if (team) team.error = msg;
           throw new Error(msg + " (enable partial build or collect materials)");
         }
       }
+      session.begun = true;
+      if (this.instance.bot) forgetTakenBack(this.instance.bot);
 
       const rotLabel =
         transform.rotateY || transform.mirrorX || transform.mirrorZ
@@ -916,31 +1191,39 @@ export class BuildService {
       // from the place call: that one reports a failure when the server confirms late.
       const trackedBot = this.instance.bot!;
       const trackPlaced = (old: Block | null, now: Block | null) => {
-        if (!now || !old || old.boundingBox !== "empty" || trackedBot.heldItem?.name !== now.name) return;
-        if (!this.instance.config.movement.scaffoldBlocks.includes(now.name)) return;
+        if (!now || !old || old.boundingBox !== "empty") return;
+        const name = nameOf(trackedBot, now);
+        if (trackedBot.heldItem?.name !== name || !this.instance.config.movement.scaffoldBlocks.includes(name)) return;
         const { x, y, z } = now.position;
         if (placeDist(trackedBot, x + 0.5, y + 0.5, z + 0.5) > 6) return;
         // a dirt or cobblestone block of the structure itself
-        if (this.scaffolds.plannedName(x, y, z) === now.name) return;
+        if (this.scaffolds.plannedName(x, y, z) === name) return;
         // somebody else may have put it there
         const others = Object.values(trackedBot.players).some(
-          (p) => p.entity && p.entity !== trackedBot.entity && p.entity.position.distanceTo(now.position) < 7
+          (p) =>
+            p.entity &&
+            p.entity !== trackedBot.entity &&
+            p.entity.position.distanceTo(now.position) < 7 &&
+            !this.isTeammate(p.username)
         );
-        if (!others) this.scaffolds.record(x, y, z, now.name);
+        if (!others && (!team || team.claimTemp(this.instance.config.id, x, y, z))) this.scaffolds.record(x, y, z, name);
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
+      const freePlacing = guardRoutePlacing(trackedBot, (name) => this.instance.config.movement.scaffoldBlocks.includes(name));
       stopTracking = () => {
+        freePlacing();
         trackedBot.removeListener("blockUpdate", trackPlaced);
         guardStructure(trackedBot, null);
       };
 
       // ---- main placement loop ----
-      await this.placementLoop(ctx);
+      if (team) await this.teamLoop(ctx, team, jobs);
+      else await this.placementLoop(ctx);
 
       // ---- final verify & repair (the build may have been damaged meanwhile) ----
       this.setPhase("verifying", "verifying structure…");
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < 2 && !team; pass++) {
         const reopened = this.verifyAll(ctx);
         if (!reopened) break;
         this.log().warn("Verify found damage", `${reopened} block(s) re-queued (pass ${pass + 1})`);
@@ -955,54 +1238,111 @@ export class BuildService {
         /* */
       }
 
+      // trapdoors, levers and the like while the temporary blocks still lead up to them; doors come last
+      const finishing = jobs.filter((j) => j.status !== "failed").map((j) => ({ wx: j.wx, wy: j.wy, wz: j.wz, name: j.name, props: j.block.properties }));
+      if (!team) await finishAll(this.instance, finishing, token, this.scaffolds, { skip: /_(door|fence_gate)$/ });
+
       // ---- scaffold cleanup (honest accounting) ----
-      this.flushEmit();
-      this.setPhase("cleanup", "removing temporary blocks…");
-      this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
-      const cleanupRes = await cleanupScaffolds(this.instance, this.scaffolds, token, {
-        onProgress: (cleared, left, total) => {
-          this.runtime.scaffoldsCleared = cleared;
-          this.runtime.scaffoldsLeft = left;
-          this.runtime.label = `cleanup ${cleared}/${total}${left ? ` · ${left} stuck` : ""}`;
-          report({ done: jobs.length, total: jobs.length, label: `scaffold ${cleared}/${total}` });
-          this.emit();
-        },
-        onDigged: async () => {
-          try {
-            await runSmartCollectDrops(this.instance, undefined, 8, token, () => {}, 6_000);
-          } catch {
-            /* vacuum is best-effort */
-          }
+      const cleanupRes = { cleared: session.reclaimed, left: 0 };
+      const cleanup = async () => {
+        this.flushEmit();
+        this.setPhase("cleanup", "removing temporary blocks…");
+        this.log().info("Scaffold cleanup", `${this.scaffolds.count} entries`);
+        const { cleared, left } = await cleanupScaffolds(this.instance, this.scaffolds, token, {
+          onProgress: (cleared, left, total) => {
+            this.runtime.scaffoldsCleared = cleanupRes.cleared + cleared;
+            this.runtime.scaffoldsLeft = left;
+            this.runtime.label = `cleanup ${cleared}/${total}${left ? ` · ${left} stuck` : ""}`;
+            report({ done: jobs.length, total: jobs.length, label: `scaffold ${cleared}/${total}` });
+            this.emit();
+          },
+          onDigged: () => this.sweepUp(token)
+        });
+        cleanupRes.cleared += cleared;
+        cleanupRes.left += left + (await putSlabsBack(this.instance, token, this.scaffolds));
+      };
+      if (team) {
+        // also those of a bot that is busy with something else for long
+        const away = team.memberIds.filter((id) => team.isAway(id)).flatMap((id) => services.get(id)?.scaffolds.drain() ?? []);
+        for (const t of [...team.takeOrphans(), ...away]) this.scaffolds.record(t.x, t.y, t.z, t.name);
+        // what a teammate built is no temporary block
+        for (const j of jobs) {
+          const b = this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz));
+          if (b && holds(b, j.name)) this.scaffolds.protectStructure(j.wx, j.wy, j.wz);
         }
-      });
+      }
+      await cleanup();
+      // in a team the last one looks once more and shuts the doors
+      const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
+      // out of a room it had closed the bot may have had to break a wall
+      for (let pass = 0; last && pass < 2 && !token.cancelled; pass++) {
+        const holes = this.missing(ctx, team, jobs);
+        if (!holes) break;
+        const n = holes.board.openCount;
+        this.log().warn("Verify found damage", `${n} block(s) gone after the cleanup`);
+        this.setPhase("building", `repairing: ${n} blocks`);
+        await this.placementLoop(holes);
+        await cleanup();
+      }
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
-      if (!token.cancelled) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token);
+      if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token, this.scaffolds);
+      if (last && !token.cancelled) {
+        const unfinished = await finishAll(this.instance, finishing, token, this.scaffolds, { clean: true });
+        if (unfinished) this.log().warn("Some blocks are not finished", `${unfinished} block(s) still need water, a flower or a click`);
+      }
 
       if (token.cancelled) {
         this.setPhase("cancelled", "cancelled");
         throw new Error(token.reason ?? "cancelled");
       }
 
+      // put back twice and gone again: that is not built
+      const lost = last ? this.missing(ctx, team, jobs)?.board.openJobs() : null;
+      if (lost?.length) {
+        for (const job of lost) {
+          if (team) team.cells[job.ord]!.state = "failed";
+          else board.complete(job, "failed");
+        }
+        this.runtime.failed += lost.length;
+        this.log().warn("Blocks that do not stay", `${lost.length} block(s) are missing at the end`);
+      }
+
+      // some things nobody can place that way round there, like a piston that looks up from the ground before 1.13
+      const turned = jobs.filter((j) => {
+        const b = last ? this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
+        return b && holds(b, j.name) && isTurned(j.name, j.block.properties, b.getProperties() as BlockProps);
+      });
+      if (turned.length) this.log().warn("Some blocks look another way than planned", turned.slice(0, 5).map((j) => `${j.name} @${j.wx},${j.wy},${j.wz}`).join(" · ") + (turned.length > 5 ? ` · +${turned.length - 5}` : ""));
+
       const placed = this.runtime.placed;
       const skipped = this.runtime.skipped;
-      const failed = this.runtime.failed;
+      const failed = team ? (this.runtime.failed = team.failed) : this.runtime.failed;
       const label = `done: ${placed} placed, ${skipped} existing, ${failed} failed${
         this.runtime.repaired ? `, ${this.runtime.repaired} repaired` : ""
-      }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}, scaffold ${cleanupRes.cleared}${
+      }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}${turned.length ? `, ${turned.length} turned` : ""}, scaffold ${cleanupRes.cleared}${
         cleanupRes.left ? ` (+${cleanupRes.left} left)` : ""
-      }`;
+      }${leftOut ? `, ${leftOut} not in this version` : ""}${outside ? `, ${outside} outside the world` : ""}`;
       this.runtime.materials = this.materialsFromNeedMap(ctx.needLedger);
       this.emit(true);
       this.setActivity(null, null);
       this.session = null;
+      this.runtime.team = team?.info() ?? null; // the result stays on screen
+      const lacking = team?.left ? this.leftInTeam(team) : "";
+      this.leaveTeam();
       if (failed === 0) {
         this.setPhase("done", label);
         this.log().success(`Build complete: ${parsed.meta.name}`, label);
         report({ done: jobs.length, total: jobs.length, label });
       } else {
-        this.setPhase("failed", label, `${failed} block(s) could not be placed`);
-        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label);
+        const noTemp = jobs.filter((j) => j.status === "failed" && j.noTemp).length;
+        const denied = jobs.filter((j) => j.status === "failed" && j.denied).length;
+        const why =
+          lacking +
+          (denied ? ` — ${denied} of them taken back by the server (${this.whyDenied()})` : "") +
+          (noTemp ? ` — ${noTemp} of them out of reach without temporary blocks (${this.temporaryNames()})` : "");
+        this.setPhase("failed", label, `${failed} block(s) could not be placed${why}`);
+        this.log().warn(`Build partial/failed: ${parsed.meta.name}`, label + why);
         report({ done: jobs.length, total: jobs.length, label });
         throw new Error(label);
       }
@@ -1015,28 +1355,33 @@ export class BuildService {
       }
 
       const offline = !this.instance.bot || this.instance.status !== "online";
-      if (offline && this.session?.resumeOnReconnect) {
+      const away = this.elsewhere();
+      if ((offline || away) && this.session?.resumeOnReconnect) {
+        this.leaveTeam();
         // disconnected mid-build — keep session, onDisconnect/onSpawn handle resume
         this.runtime.resumePending = true;
-        this.setPhase("paused", "connection lost — will resume after respawn");
+        this.setPhase("paused", offline ? "connection lost — will resume after respawn" : `${away} — goes on when the bot is back there`);
+        if (away) this.log().warn("Build paused", away);
         throw e;
       }
       // preempted by a higher-priority task (eat/defense) or paused: the queue
       // reruns this build — keep scaffolds & session so it continues in place
-      const reasonStr = String(token.reason ?? rawToken.reason ?? "");
-      const preempted =
-        (token.cancelled || rawToken.cancelled) &&
-        /higher-priority|paused/i.test(reasonStr) &&
-        !/reset|stopped|panel|all cancelled|all work|starting new/i.test(reasonStr);
-      if (preempted) {
-        this.runtime.label = "paused — a higher-priority task is running";
-        this.emit(true);
-        this.log().info("Build preempted", reasonStr);
+      const reasonStr = String(rawToken.reason ?? "");
+      const byUser = /^paused/i.test(reasonStr);
+      if (rawToken.cancelled && !this.cancelGate.cancelled && (byUser || /^higher-priority task/i.test(reasonStr))) {
+        backSoon = !byUser;
+        if (byUser) this.showPaused();
+        else {
+          this.runtime.label = "paused — a higher-priority task is running";
+          this.emit(true);
+        }
+        this.log().info(byUser ? "Build paused" : "Build preempted", reasonStr);
         throw e;
       }
 
       // Abort / fail path: free the bot NOW. Never start uncancelable scaffold dig
       // (that was leaving pathfinder stuck after Stop / Reset work).
+      this.leaveTeam();
       this.session = null;
       this.runtime.resumePending = false;
       if (this.scaffolds.count) {
@@ -1058,6 +1403,7 @@ export class BuildService {
     } finally {
       stopTracking();
       this.runnerActive = false;
+      if (myRun === this.runId) team?.setActive(this.instance.config.id, false, backSoon);
       // If user aborted, one last freeze so residual dig/path cannot leave the bot walking.
       if (this.cancelGate.cancelled || rawToken.cancelled) {
         this.freezeBot();
@@ -1065,10 +1411,206 @@ export class BuildService {
     }
   }
 
+  /**
+   * What stands already is done: nobody asks for its material again, neither on a second start nor after a fight or
+   * a lost connection. Returns what comes out of the blocks that stand there turned.
+   */
+  private async countStanding(board: JobBoard, need: Map<string, number>, token: TaskToken, team: BuildTeam | null): Promise<Map<string, number>> {
+    const session = this.session!;
+    const back = new Map<string, number>();
+    const count = { placed: 0, skipped: 0 };
+    let n = 0;
+    for (const job of board.all) {
+      if (++n % 4_000 === 0) await sleep(1);
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      const bot = this.instance.bot;
+      if (!bot) throw new Error("Bot offline");
+      const before = session.done.get(jobKey(job));
+      const now = this.expect(need, job);
+      // what is out of sight stands as it was left
+      if (now ? now.right && !now.items.length : before) {
+        settle(need, job);
+        board.complete(job, before ?? "skipped");
+        this.scaffolds.protectStructure(job.wx, job.wy, job.wz);
+        const found = team ? team.mark(this.instance.config.id, job.ord, true, false) : true;
+        // the others of a team count their own
+        if (!before && !found) continue;
+        session.done.set(jobKey(job), before ?? "skipped");
+        count[before ?? "skipped"]++;
+        continue;
+      }
+      session.done.delete(jobKey(job));
+      if (now?.back) for (const [item, c] of job.owed ?? []) back.set(item, (back.get(item) ?? 0) + c);
+    }
+    Object.assign(this.runtime, count, { failed: 0 });
+    return back;
+  }
+
+  /** Counts what a block still takes, from what its cell holds now. null = out of sight. */
+  private expect(need: Map<string, number>, job: BuildJob): ReturnType<typeof standsThere> {
+    const now = standsThere(this.instance.bot!, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, this.scaffolds);
+    owe(need, job, now?.items);
+    job.begun = Boolean(now && (now.right || now.back || !now.items.some(([n]) => n === job.name)));
+    return now;
+  }
+
+  // ---------------------------------------------------------------- several bots
+
+  private isTeammate(username: string): boolean {
+    return (this.team?.memberIds ?? []).some((id) => services.get(id)?.instance.bot?.username === username);
+  }
+
+  /** " — no stone×8; Bot2 was busy with something else" */
+  private leftInTeam(team: BuildTeam): string {
+    const { cells, bots } = team.left!;
+    const need = new Map<string, number>();
+    for (const c of cells) for (const [n, k] of materialsOf(team.cells[c]!.name, team.cells[c]!.props)) need.set(n, (need.get(n) ?? 0) + k);
+    return ` — no ${amounts(need)}${bots.length ? `; ${bots.join(", ")} ${bots.length > 1 ? "were" : "was"} busy with something else` : ""}`;
+  }
+
+  /** Material nobody in the team has and no chest holds. One bot looks, the others wait for its answer. */
+  private async teamMissing(team: BuildTeam, need: Map<string, number>, collect: boolean, token: TaskToken): Promise<MaterialNeed[]> {
+    const id = this.instance.config.id;
+    while (!team.materials) {
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      if (team.error) throw new Error(team.error);
+      if (!team.claimCheck(id)) {
+        this.setActivity("Waiting for the other bots…");
+        await sleep(400);
+        continue;
+      }
+      const missing = collect
+        ? []
+        : this.materialsFromNeedMap(need)
+            .map((m) => {
+              const names = [...new Set([...itemNameForBlock(m.name), m.name])];
+              const have = team.memberIds.reduce((n, b) => n + (services.get(b)?.countHaveItem(names) ?? 0), 0);
+              return { ...m, have, missing: Math.max(0, m.need - have - m.stored) };
+            })
+            .filter((m) => m.missing > 0);
+      if (!missing.length) team.materials = "ok";
+      return missing;
+    }
+    return [];
+  }
+
+  /** Strip after strip until the whole structure stands and was checked. */
+  private async teamLoop(ctx: LoopCtx, team: BuildTeam, jobs: BuildJob[]): Promise<void> {
+    const { token } = ctx;
+    const id = this.instance.config.id;
+    team.materials ??= "ok"; // creative, or a partial build
+    let waitingSince = 0;
+    let toldOf = "";
+    for (;;) {
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+      const bot = this.instance.bot;
+      if (!bot?.entity) throw new Error("Bot offline");
+      const step = team.next(id, bot.entity.position);
+      if (step.kind === "finished") return;
+      if (step.kind === "wait") {
+        waitingSince ||= Date.now();
+        const busy = step.for.map((b) => services.get(b)?.instance).filter((b) => b !== undefined);
+        const names = busy.map((b) => b.config.username).join(", ");
+        this.setActivity(names ? `Waiting for ${names}…` : "Waiting for the other bots…");
+        if (names && names !== toldOf && Date.now() - waitingSince > 8_000) {
+          toldOf = names;
+          this.log().info(`Waiting for ${names}`, busy.map((b) => (b.tasks.isHeld ? "paused" : `busy with: ${b.tasks.currentSummary?.label ?? "nothing"}`)).join(", "));
+        }
+        if (Date.now() - waitingSince > 1_500) await this.stepOut(team.cells, this.runtime.origin?.y ?? bot.entity.position.y, token);
+        await sleep(500);
+        continue;
+      }
+      waitingSince = 0;
+      if (step.kind === "verify") {
+        this.setPhase("verifying", "verifying structure…");
+        await sleep(800); // the last blocks of the others arrive
+        const damaged: number[] = [];
+        team.cells.forEach((c, i) => {
+          const b = c.state === "done" ? bot.blockAt(v3(c.x, c.y, c.z)) : null;
+          if (b && !stands(b, c.name)) damaged.push(i);
+        });
+        if (damaged.length) this.log().warn("Verify found damage", `${damaged.length} block(s) re-queued`);
+        team.verified(id, damaged);
+        continue;
+      }
+
+      const part = this.partOf(ctx, team, step.cells.map((i) => jobs[i]!), step.forced);
+      const { board } = part;
+      const mine = board.all;
+      this.setPhase("building", `build: ${ctx.schematicName}`);
+      const result = { failed: [] as number[], progress: false, stuck: false, noMaterial: [] as string[] };
+      try {
+        await this.placementLoop(part);
+      } catch (e) {
+        if (token.cancelled || !this.instance.bot || this.instance.status !== "online") throw e;
+        if (e instanceof OutOfMaterial) result.noMaterial = [...new Set(board.openJobs().map((j) => j.name))].filter((n) => !this.hasItemForBlock(n));
+        else result.stuck = true;
+        this.log().info("Part handed back", e instanceof Error ? e.message : String(e));
+      }
+      result.failed = mine.filter((j) => j.status === "failed").map((j) => j.ord);
+      result.progress = mine.some((j) => j.done && j.status !== "failed");
+      // counted at the end, when no other bot could place them either
+      this.runtime.failed = 0;
+      team.handBack(id, result);
+      if (!result.progress) await sleep(700);
+    }
+  }
+
+  /** Some of the team's blocks as work for this bot alone. */
+  private partOf(ctx: LoopCtx, team: BuildTeam, jobs: BuildJob[], forced: boolean): LoopCtx {
+    const board = new JobBoard(jobs.map((j) => ({ ...j, done: false, status: undefined, attempts: 0, retryAt: 0, unreachable: 0, reopened: team.cells[j.ord]!.fails > 0, owed: [] })));
+    const needLedger = new Map<string, number>();
+    for (const j of board.all) this.expect(needLedger, j);
+    return { ...ctx, board, needLedger, team: { team, forced } };
+  }
+
+  /** What was built and is gone, as open work; null when everything stands. */
+  private missing(ctx: LoopCtx, team: BuildTeam | null, jobs: BuildJob[]): LoopCtx | null {
+    if (!team) return this.verifyAll(ctx) ? ctx : null;
+    const gone = jobs.filter((j) => {
+      const b = team.cells[j.ord]!.state === "done" ? this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
+      return b && !stands(b, j.name);
+    });
+    for (const j of gone) team.mark(this.instance.config.id, j.ord, false, false);
+    return gone.length ? this.partOf(ctx, team, gone, true) : null;
+  }
+
+  /** Out of the way of the others: a bot in a cell keeps it from being filled. */
+  private async stepOut(cells: ReadonlyArray<{ x: number; z: number }>, ground: number, token: TaskToken): Promise<void> {
+    const bot = this.instance.bot;
+    if (!bot?.entity) return;
+    let [x0, x1, z0, z1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const c of cells) {
+      x0 = Math.min(x0, c.x);
+      x1 = Math.max(x1, c.x + 1);
+      z0 = Math.min(z0, c.z);
+      z1 = Math.max(z1, c.z + 1);
+    }
+    const p = bot.entity.position;
+    if (p.x < x0 - 1 || p.x > x1 + 1 || p.z < z0 - 1 || p.z > z1 + 1) return;
+    const ways = [
+      { d: p.x - x0, x: x0 - 3, z: p.z },
+      { d: x1 - p.x, x: x1 + 3, z: p.z },
+      { d: p.z - z0, x: p.x, z: z0 - 3 },
+      { d: z1 - p.z, x: p.x, z: z1 + 3 }
+    ].sort((a, b) => a.d - b.d);
+    try {
+      await pathNear(this.instance, ways[0]!.x, ground, ways[0]!.z, 1.5, token, {
+        clearGoal: true,
+        timeoutMs: 6_000,
+        movement: { allowPlace: false, canDig: false }
+      });
+    } catch {
+      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+    }
+  }
+
   // ---------------------------------------------------------------- placement loop
 
   private async placementLoop(ctx: LoopCtx): Promise<void> {
     const { token, report, board, needLedger, creative, placeOrder } = ctx;
+    const team = ctx.team?.team;
+    const myId = this.instance.config.id;
     const instance = this.instance;
 
     /** cells confirmed solid by us (support scoring without world reads) */
@@ -1092,26 +1634,88 @@ export class BuildService {
     };
     const hasNeighbor = (job: BuildJob): boolean =>
       NEIGHBORS.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z));
-    this.scaffolds.setPlanned(board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz, name: j.name })));
+    // with a team also the parts of the others: nobody digs through them
+    this.scaffolds.setPlanned(team ? team.cells : board.all.map((j) => ({ x: j.wx, y: j.wy, z: j.wz, name: j.name })));
     const jobAt = new Map<string, BuildJob>(board.all.map((j) => [keyOf(j.wx, j.wy, j.wz), j]));
     /**
-     * The block this one hangs on (issue #16) is part of the build and still to come: a lantern
-     * placed before its ceiling would stand on the floor. Only waits for blocks that can be placed
-     * on their own, so two blocks never wait for each other.
+     * The block this one hangs on (issue #16) or has to be clicked against is part of the build and
+     * still to come: a lantern placed before its ceiling would stand on the floor, a log placed before
+     * the block under it would lie down. Two blocks never wait for each other.
      */
+    const comes = (x: number, y: number, z: number, seen: Set<string>): boolean => {
+      const key = keyOf(x, y, z);
+      if (seen.has(key) || seen.size > 40) return false;
+      seen.add(key);
+      const other = jobAt.get(key);
+      const theirs = !other && !ctx.team?.forced ? team?.isOpenAt(x, y, z) : null;
+      if (theirs) return !needsNeighbor(theirs.name, theirs.props);
+      if (!other || other.done) return false;
+      const props = other.block.properties;
+      if (!needsNeighbor(other.name, props)) return true;
+      return (preferredOffsets(other.name, props) ?? []).some(([dx, dy, dz]) => worldSolid(x + dx, y + dy, z + dz) || comes(x + dx, y + dy, z + dz, seen));
+    };
     const waitsForNeighbor = (job: BuildJob): boolean => {
       const props = job.block.properties;
-      if (!attachOffset(job.name, props) && wantedHalf(job.name, props) !== "top") return false;
-      const cells = preferredOffsets(job.name, props);
-      if (!cells) return false;
-      if (cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z))) return false;
-      return cells.some(([x, y, z]) => {
-        const other = jobAt.get(keyOf(job.wx + x, job.wy + y, job.wz + z));
-        if (!other || other.done) return false;
-        const otherProps = other.block.properties;
-        return !attachOffset(other.name, otherProps) && wantedHalf(other.name, otherProps) !== "top";
+      const seen = new Set([keyOf(job.wx, job.wy, job.wz)]);
+      // Water runs out where its rim is still missing, and nobody can pour it in once there is a lid on it.
+      const comesSoon = (other: BuildJob) => !other.done && other.attempts < 2 && hasItemFor(other);
+      if (isLiquid(job.name))
+        return [job.wy, job.wy - 1].some((y) =>
+          board.openInLayer(y).some((o) => !isLiquid(o.name) && Math.abs(o.wx - job.wx) + Math.abs(o.wz - job.wz) <= 8 && comesSoon(o))
+        );
+      const under = jobAt.get(keyOf(job.wx, job.wy - 1, job.wz));
+      if (under && isLiquid(under.name) && comesSoon(under)) return true;
+      if (doorsBefore.get(keyOf(job.wx, job.wy, job.wz))?.some((d) => !d.done && d.attempts < 2 && hasItemFor(d) && hasSupport(d))) return true;
+      if (needsNeighbor(job.name, props)) {
+        const cells = preferredOffsets(job.name, props) ?? [];
+        return !cells.some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z)) && cells.some(([x, y, z]) => comes(job.wx + x, job.wy + y, job.wz + z, seen));
+      }
+      const sides = doorSides(job.name, props);
+      if (!sides) return false;
+      for (const at of [sides.left, sides.right]) {
+        const other = openAt(job.wx + at[0], job.wy, job.wz + at[2]);
+        if (other && goesAfterDoor(job.name, props, at, other)) return true;
+      }
+      // The walls beside a door decide on which side it opens. A second door beside it does not come first:
+      // both would wait for each other.
+      if (oddDoors.has(job)) return false;
+      return hingeNeighbors(job.name, props).some(([x, y, z]) => {
+        const at = [job.wx + x, job.wy + y, job.wz + z] as const;
+        return !this.scaffolds.plannedName(...at)?.endsWith("_door") && !worldSolid(...at) && comes(...at, seen);
       });
     };
+    /** It would come out turned from every neighbour there is: only placed standing still, with a temporary block beside it. */
+    const needsProp = (job: BuildJob): boolean =>
+      needsNeighbor(job.name, job.block.properties) && !(preferredOffsets(job.name, job.block.properties) ?? []).some(([x, y, z]) => worldSolid(job.wx + x, job.wy + y, job.wz + z));
+    /** Still to be placed in this cell, by this bot or another one of the team. */
+    const openAt = (x: number, y: number, z: number): { name: string; props?: BuildJob["block"]["properties"] } | null => {
+      const mine = jobAt.get(keyOf(x, y, z));
+      if (mine) return mine.done ? null : { name: mine.name, props: mine.block.properties };
+      return ctx.team?.forced ? null : (team?.isOpenAt(x, y, z) ?? null);
+    };
+    // Doors whose hinge the finished walls would push to the other side: they go in before those walls.
+    const oddDoors = new Set<BuildJob>();
+    const doorsBefore = new Map<string, BuildJob[]>();
+    const wallAtEnd = (x: number, y: number, z: number): boolean => {
+      const bot = instance.bot;
+      const planned = this.scaffolds.plannedName(x, y, z);
+      if (planned !== undefined) return isFullCube(bot, planned, jobAt.get(keyOf(x, y, z))?.block.properties);
+      const now = bot?.blockAt(v3(x, y, z));
+      return Boolean(now) && isFullCube(bot, now!.name, now!.getProperties() as BuildJob["block"]["properties"]);
+    };
+    for (const job of board.all) {
+      const sides = doorSides(job.name, job.block.properties);
+      if (!sides) continue;
+      const walls = ([x, , z]: Offset) => [0, 1].filter((y) => wallAtEnd(job.wx + x, job.wy + y, job.wz + z)).length;
+      const spoiled = hingeSpoiledBy(job.block.properties?.hinge, { left: walls(sides.left), right: walls(sides.right) });
+      if (!spoiled) continue;
+      oddDoors.add(job);
+      const [x, , z] = sides[spoiled];
+      for (const y of [0, 1]) {
+        const k = keyOf(job.wx + x, job.wy + y, job.wz + z);
+        doorsBefore.set(k, [...(doorsBefore.get(k) ?? []), job]);
+      }
+    }
 
     let stickyJob: BuildJob | null = null;
     const missingNames = new Set<string>();
@@ -1139,13 +1743,17 @@ export class BuildService {
       }
     };
 
-    const hasItemFor = (name: string): boolean => (creative ? true : this.hasItemForBlock(name));
+    const hasItemFor = (job: BuildJob): boolean => creative || job.begun || this.hasItemForBlock(job.name);
 
     const markDone = (job: BuildJob, res: "placed" | "skipped" | "failed") => {
       if (job.done) return;
       if (watchdog.stalls > 0) watchdog.doneSinceStall++;
       board.complete(job, res);
-      needLedger.set(job.name, Math.max(0, (needLedger.get(job.name) ?? 1) - 1));
+      if (res !== "failed") {
+        team?.mark(myId, job.ord, true, res === "placed");
+        this.session?.done.set(jobKey(job), res);
+      }
+      settle(needLedger, job);
       let evStatus: BuildPlacedBlock["status"] = res;
       if (res === "placed") {
         this.runtime.placed++;
@@ -1159,6 +1767,7 @@ export class BuildService {
       } else if (res === "skipped") {
         this.runtime.skipped++;
         solidKeys.add(keyOf(job.wx, job.wy, job.wz));
+        this.scaffolds.protectStructure(job.wx, job.wy, job.wz);
         noteProgress();
       } else {
         this.runtime.failed++;
@@ -1166,7 +1775,8 @@ export class BuildService {
       if (stickyJob === job) stickyJob = null;
       this.pushBlockEvent({ name: job.name, x: job.wx, y: job.wy, z: job.wz, status: evStatus, t: Date.now() });
       this.runtime.scaffoldsPlaced = this.scaffolds.count;
-      const doneN = this.runtime.placed + this.runtime.skipped + this.runtime.failed;
+      const doneN = team ? team.done : this.runtime.placed + this.runtime.skipped + this.runtime.failed;
+      const totalN = team ? team.cells.length : board.all.length;
       const act =
         res === "placed"
           ? job.reopened
@@ -1175,11 +1785,11 @@ export class BuildService {
           : res === "skipped"
             ? `Already correct: ${job.name}`
             : `Failed permanently: ${job.name}`;
-      this.runtime.activity = `${act} · ${doneN}/${board.all.length}`;
+      this.runtime.activity = `${act} · ${doneN}/${totalN}`;
       this.runtime.activityMaterial = job.name;
-      this.runtime.label = `${job.name} @${job.wx},${job.wy},${job.wz} · ${doneN}/${board.all.length} · +${this.runtime.placed}`;
+      this.runtime.label = `${job.name} @${job.wx},${job.wy},${job.wz} · ${doneN}/${totalN} · +${this.runtime.placed}`;
       this.refreshMaterialsFromLedger(needLedger);
-      report({ done: doneN, total: board.all.length, label: this.runtime.label });
+      report({ done: doneN, total: totalN, label: this.runtime.label });
       this.emit();
     };
 
@@ -1190,17 +1800,48 @@ export class BuildService {
     };
     let pendingFixSweep = false;
 
+    /** The server took back one block after the other, or all there is to begin with: trying each of them five times does not help. */
+    const notAllowed = () => {
+      const back = instance.bot && cellsTakenBack(instance.bot);
+      if (!back?.size) return false;
+      if (back.size >= 10) return true;
+      // one or two may have somebody standing in the way
+      const tries = back.size < 3 ? 4 : 1;
+      return (
+        !team &&
+        !this.runtime.placed &&
+        board.openJobs().every((j) => (j.attempts >= tries && back.has(keyOf(j.wx, j.wy, j.wz))) || !hasNeighbor(j) || !hasItemFor(j) || waitsForNeighbor(j))
+      );
+    };
+
+    /** The block itself was taken back, or one beside it that should have held it. */
+    const takenBackAt = ({ wx, wy, wz }: BuildJob) =>
+      [[0, 0, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].some(([x, y, z]) => cellsTakenBack(instance.bot!).has(keyOf(wx + x!, wy + y!, wz + z!)));
+
     const processPlacement = (job: BuildJob, res: "placed" | "skipped" | "failed" | "outofreach" | "noitem") => {
       if (res === "placed" || res === "skipped") {
         markDone(job, res);
         return;
       }
       if (res === "noitem") {
+        // what stood there is gone, or it was taken out to be put in the right way round
+        if (job.begun) owe(needLedger, job);
+        job.begun = false;
         missingNames.add(job.name);
         job.retryAt = Date.now() + 4_000;
         return;
       }
       if (res === "outofreach") return; // walking handles it
+      if (team && this.botInTheWay(job, team)) {
+        job.retryAt = Date.now() + 900; // they move on
+        return;
+      }
+      if (notAllowed() && takenBackAt(job)) {
+        if (!team && this.runtime.placed === 0) throw new Error(`The server does not let the bot build here: ${this.whyDenied()}`);
+        job.denied = true;
+        markDone(job, "failed");
+        return;
+      }
       job.attempts++;
       if (job.attempts >= 5) {
         markDone(job, "failed");
@@ -1221,59 +1862,74 @@ export class BuildService {
       const now = Date.now();
       const p = bot.entity.position;
       const cands = board
-        .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.4)
-        .filter((job) => job.retryAt <= now && hasItemFor(job.name) && !waitsForNeighbor(job));
+        .nearbyOpen(p.x, p.y + 0.9, p.z, PLACE_REACH + 0.9)
+        .filter((job) => job.retryAt <= now && hasItemFor(job) && !waitsForNeighbor(job) && !needsProp(job));
       if (!cands.length) return 0;
-      // group by item so equips batch; lower first for support
-      cands.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.wy - b.wy));
-      if (stopFirst) {
-        try {
-          bot.pathfinder?.setGoal(null);
-          bot.clearControlStates();
-        } catch {
-          /* */
-        }
-        await sleep(50);
-      }
+      // From the bottom up, and in a layer the far ones first: a near one would hide the side the far one is
+      // clicked on. Items change as little as that allows.
+      const ring = (job: BuildJob) => Math.round(Math.hypot(job.wx + 0.5 - p.x, job.wz + 0.5 - p.z) / 1.5);
+      cands.sort((a, b) => a.wy - b.wy || ring(b) - ring(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const canPlace = (job: BuildJob) => canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
       let processed = 0;
-      for (const job of cands) {
-        if (processed >= maxCluster) break;
-        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-        if (job.done) continue;
-        if (distToBlock(instance, job.wx, job.wy, job.wz) > PLACE_REACH) continue;
-        if (creative && !this.hasItemForBlock(job.name)) {
-          await this.conjureFor(job, conjureFails, markDone, board);
-          if (!this.hasItemForBlock(job.name)) continue;
+      // every block that goes in gives the next ones something to click on
+      for (let more = true; more; ) {
+        more = false;
+        for (const job of cands) {
+          if (processed >= maxCluster) return processed;
+          if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+          if (job.done || job.retryAt > now || !canPlace(job)) continue;
+          if (stopFirst) await standStill(bot);
+          if (creative && !this.hasItemForBlock(job.name)) {
+            await this.conjureFor(job, conjureFails, markDone, board);
+            if (!this.hasItemForBlock(job.name)) continue;
+          }
+          const res = await placeBlockAt(instance, job.wx, job.wy, job.wz, job.name, token, this.scaffolds, {
+            retries: 1,
+            skipPath: true,
+            softSettle: !stopFirst,
+            props: job.block.properties,
+            onFixedWrongBlock
+          });
+          processPlacement(job, res);
+          if (res === "placed" || res === "skipped") {
+            processed++;
+            more = stopFirst;
+          }
         }
-        const res = await placeBlockAt(instance, job.wx, job.wy, job.wz, job.name, token, this.scaffolds, {
-          retries: 1,
-          skipPath: true,
-          softSettle: !stopFirst,
-          props: job.block.properties,
-          onFixedWrongBlock
-        });
-        processPlacement(job, res);
-        if (res === "placed" || res === "skipped") processed++;
       }
       return processed;
     };
 
+    /** The best of these blocks: from the lowest layer up, or the nearest one. */
+    const bestOf = (jobs: BuildJob[]): BuildJob | null => {
+      const bot = instance.bot;
+      if (!bot?.entity || !jobs.length) return null;
+      const p = bot.entity.position;
+      const printer = placeOrder === "printer";
+      const lowest = printer ? jobs.reduce((y, j) => Math.min(y, j.wy), Infinity) : 0;
+      let best: BuildJob | null = null;
+      let bestScore = Infinity;
+      for (const job of jobs) {
+        if (printer && job.wy !== lowest) continue;
+        const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
+        // a roof in the air grows from the block that holds it
+        const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
+        const score = supportPen + (printer ? job.ord * 10 : 0) + d * 2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = job;
+        }
+      }
+      return best;
+    };
+
     /** Choose the next target according to the placement mode. */
     const pickNext = (): BuildJob | null => {
-      const chosen = pickFrom(false);
-      if (chosen) return chosen;
-      // Only blocks that wait for a neighbour are left. Place them as they are when that neighbour
-      // cannot come: nothing else is placeable and its material could not be found.
-      if (!creative && acquireStalls === 0) return null;
-      if (board.openJobs().some((j) => hasItemFor(j.name) && !waitsForNeighbor(j))) return null;
-      return pickFrom(true);
-    };
-    const pickFrom = (evenWaiting: boolean): BuildJob | null => {
       const bot = instance.bot;
       if (!bot?.entity) return null;
       const now = Date.now();
       const p = bot.entity.position;
-      const ready = (job: BuildJob) => hasItemFor(job.name) && (evenWaiting || !waitsForNeighbor(job));
+      const ready = (job: BuildJob) => hasItemFor(job) && !waitsForNeighbor(job);
       // blocks in the air wait for the ones that touch something, even while those wait to be retried
       const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
       const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job));
@@ -1282,25 +1938,9 @@ export class BuildService {
 
       if (placeOrder === "printer") {
         // strict floor-first; look a few layers ahead when the floor is blocked
-        for (const y of board.openLayersFrom(4)) {
-          const inLayer = board.openInLayer(y).filter(accept);
-          if (!inLayer.length) continue;
-          let best: BuildJob | null = null;
-          let bestScore = Infinity;
-          for (const job of inLayer) {
-            const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
-            // a roof in the air grows from the block that holds it
-            const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
-            const score = supportPen + job.ord * 10 + d * 2;
-            if (score < bestScore) {
-              bestScore = score;
-              best = job;
-            }
-          }
-          if (best) {
-            stickyJob = best;
-            return best;
-          }
+        for (const y of board.openLayersFrom(LAYERS_AHEAD)) {
+          const best = bestOf(board.openInLayer(y).filter(accept));
+          if (best) return (stickyJob = best);
         }
         return null;
       }
@@ -1313,6 +1953,19 @@ export class BuildService {
         board.nearestOpen(p.x, p.y, p.z, accept);
       if (chosen) stickyJob = chosen;
       return chosen;
+    };
+
+    /** Nothing can be placed the normal way: what to do instead. */
+    const whatNow = () => {
+      const layers = placeOrder === "printer" ? new Set(board.openLayersFrom(LAYERS_AHEAD)) : null;
+      const has = new Map<string, boolean>();
+      const open = board.openJobs().map((job) => {
+        const hasItem = job.begun || (has.get(job.name) ?? hasItemFor(job));
+        if (!job.begun) has.set(job.name, hasItem);
+        return { job, hasItem, waits: hasItem && waitsForNeighbor(job), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
+      });
+      const first = !creative && acquireStalls === 0;
+      return nextMove(open, Date.now(), { first, again: first || (!creative && ctx.collectMissing && acquireStalls < 2 && acquirePasses < 8) });
     };
 
     /** Rolling verify of completed cells near the bot — repairs mid-build damage. */
@@ -1336,14 +1989,12 @@ export class BuildService {
         checked++;
         const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
         if (!b) continue; // chunk not loaded
-        const itemNames = itemNameForBlock(job.name);
-        const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
-        if (!ok) {
-          board.reopen(job);
-          needLedger.set(job.name, (needLedger.get(job.name) ?? 0) + 1);
-          if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
-          else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
+        if (!stands(b, job.name)) {
+          team?.mark(myId, job.ord, false, job.status === "placed");
+          this.takeBack(board, needLedger, job);
           solidKeys.delete(keyOf(job.wx, job.wy, job.wz));
+          job.repairs = (job.repairs ?? 0) + 1;
+          if (job.repairs > MAX_REPAIRS) markDone(job, "failed");
           reopened++;
         }
       }
@@ -1424,7 +2075,7 @@ export class BuildService {
         if (!creative) {
           // survival only: stray drops may hold the missing material (pointless in creative)
           try {
-            await runSmartCollectDrops(instance, undefined, 12, token, () => {}, RECOVERY_COLLECT_MS);
+            await runSmartCollectDrops(this.raw, undefined, 12, token, () => {}, RECOVERY_COLLECT_MS);
           } catch {
             cancelCheck();
           }
@@ -1451,85 +2102,80 @@ export class BuildService {
     let guard = 0;
     const guardMax = board.all.length * 40 + 4_000;
 
-    while (board.openCount > 0 && guard < guardMax) {
+    /** What failed gets one more try once the rest stands: there may be something beside it now, or the way is free. */
+    const secondTry = (): boolean => {
+      const jobs = team ? [] : board.all.filter((j) => j.status === "failed" && !j.again && !j.denied && hasItemFor(j) && hasNeighbor(j) && (conjureFails.get(j.name) ?? 0) < 3);
+      for (const job of jobs) {
+        board.reopen(job);
+        Object.assign(job, { again: true, reopened: false, attempts: 3, unreachable: 4 });
+        owe(needLedger, job);
+        this.runtime.failed = Math.max(0, this.runtime.failed - 1);
+      }
+      return jobs.length > 0;
+    };
+
+    while ((board.openCount > 0 || secondTry()) && guard < guardMax) {
       guard++;
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
       await placeCluster({ stopFirst: true, maxCluster: 12 });
-      if (board.openCount === 0) break;
+      if (board.openCount === 0) continue;
 
       if (pendingFixSweep) {
         pendingFixSweep = false;
         try {
-          await runSmartCollectDrops(instance, undefined, 7, token, () => {}, 5_000);
+          await runSmartCollectDrops(this.raw, undefined, 7, token, () => {}, 5_000);
         } catch {
           /* */
         }
       }
 
-      const next = pickNext();
+      if (ctx.team && !ctx.team.forced) {
+        // only blocks left that need something of the others first: back with them, something else meanwhile
+        const able = board.openJobs().filter(hasItemFor);
+        if (able.length && !able.some((j) => hasNeighbor(j) && !waitsForNeighbor(j))) return;
+      }
+
+      let next = pickNext();
 
       if (!next) {
-        // nothing placeable right now: deferred timers or missing items
-        const open = board.openJobs();
-        const now = Date.now();
-        const withItems = open.filter((j) => hasItemFor(j.name) && !waitsForNeighbor(j));
-        if (withItems.length) {
-          const soonest = Math.min(...withItems.map((j) => j.retryAt));
-          await sleep(Math.max(60, Math.min(500, soonest - now)));
+        const move = whatNow();
+        if (move.kind === "acquire") {
+          // survival: mid-build acquisition (ledger fetch → collect chain)
+          acquirePasses++;
+          const gained = await this.midBuildAcquire(ctx, missingNames, acquirePasses);
+          if (gained > 0) {
+            acquireStalls = 0;
+            noteProgress();
+          } else acquireStalls++;
+          continue;
+        }
+        if (move.kind === "giveUp") {
+          // nothing acquirable anymore
+          if (team) throw new OutOfMaterial("no material for what is left");
+          const open = board.openJobs();
+          if (ctx.allowPartial) {
+            for (const j of open) markDone(j, "failed");
+            this.log().warn("Partial build: material exhausted", `${open.length} block(s) skipped as failed`);
+            break;
+          }
+          const lacking = new Map<string, number>();
+          for (const j of open) for (const [n, c] of j.owed ?? []) lacking.set(n, (lacking.get(n) ?? 0) + c);
+          const inUse = this.scaffolds.count ? `; ${this.scaffolds.count} blocks are in use as temporary blocks, some dirt would do for that` : "";
+          throw new Error(`Materials exhausted: ${amounts(lacking)} (enable partial build or collect materials${inUse})`);
+        }
+        next = move.kind === "place" ? bestOf(move.from) : null;
+        if (!next) {
+          // some block was tried a moment ago and is not due again yet
+          const until = move.kind === "wait" ? move.until : 0;
+          await sleep(Math.max(60, Math.min(500, until - Date.now())));
           await watchdogTick();
           continue;
         }
-
-        if (creative) {
-          // conjure the most needed material and go on
-          const counts = new Map<string, number>();
-          for (const j of open) counts.set(j.name, (counts.get(j.name) ?? 0) + 1);
-          const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-          if (top) {
-            const sample = open.find((j) => j.name === top)!;
-            await this.conjureFor(sample, conjureFails, markDone, board);
-          }
-          await watchdogTick();
-          continue;
-        }
-
-        // survival: mid-build acquisition (ledger fetch → collect chain)
-        acquirePasses++;
-        const gained = await this.midBuildAcquire(ctx, missingNames, acquirePasses);
-        if (gained > 0) {
-          acquireStalls = 0;
-          noteProgress();
-          continue;
-        }
-        acquireStalls++;
-        if (acquireStalls < 2 && ctx.collectMissing && acquirePasses < 8) {
-          continue;
-        }
-
-        // nothing acquirable anymore
-        if (ctx.allowPartial) {
-          let dropped = 0;
-          for (const j of open) {
-            if (!hasItemFor(j.name)) {
-              markDone(j, "failed");
-              dropped++;
-            }
-          }
-          this.log().warn("Partial build: material exhausted", `${dropped} block(s) skipped as failed`);
-          if (board.openCount === 0) break;
-          continue;
-        }
-        const missing = this.materialsFromNeedMap(needLedger)
-          .filter((m) => m.missing > 0)
-          .slice(0, 5)
-          .map((m) => `${m.name}×${m.missing}`)
-          .join(", ");
-        throw new Error(`Materials exhausted: ${missing || "unknown"} (enable partial build or collect materials)`);
       }
 
       // make sure we hold the item (fetch just-in-time from marked storage)
-      if (!creative && !this.hasItemForBlock(next.name)) {
+      if (!hasItemFor(next)) {
         const ok = await this.ensureItemFor(ctx, next);
         if (!ok) {
           missingNames.add(next.name);
@@ -1555,36 +2201,38 @@ export class BuildService {
           : `Placing: ${next.name} @${next.wx},${next.wy},${next.wz}`;
       this.runtime.activityMaterial = next.name;
       report({
-        done: this.runtime.placed + this.runtime.skipped + this.runtime.failed,
-        total: board.all.length,
+        done: team ? team.done : this.runtime.placed + this.runtime.skipped + this.runtime.failed,
+        total: team ? team.cells.length : board.all.length,
         label: this.runtime.label
       });
       this.emit();
 
-      // walk when far — placing softly whatever comes into reach en route
-      const cell = { x: next.wx, y: next.wy, z: next.wz };
-      const stand = dist > PLACE_REACH ? standFor(instance, cell, this.scaffolds) : "none";
-      if (stand !== "none") {
-        await walkToward(instance, cell, stand, 2.6, token, {
-          clearGoal: true,
-          timeoutMs: 14_000,
-          onTick: async () => {
-            const t = Date.now();
-            if (t - lastWalkTick < 280) return;
-            lastWalkTick = t;
-            await placeCluster({ stopFirst: false, maxCluster: 3 });
-          }
-        });
+      const lacked = this.scaffolds.lacked;
+      const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
+        retries: notAllowed() ? 1 : 3,
+        skipPath: false,
+        props: next.block.properties,
+        onFixedWrongBlock,
+        // places softly whatever comes into reach on the way
+        onWalk: async () => {
+          const t = Date.now();
+          if (t - lastWalkTick < 200) return;
+          lastWalkTick = t;
+          await placeCluster({ stopFirst: false, maxCluster: 3 });
+        }
+      });
+      next.noTemp = !next.done && this.scaffolds.lacked > lacked;
+      if (next.noTemp) {
+        if (await this.reclaim(token)) continue;
+        if (this.session && !this.session.saidNoTemp) {
+          this.session.saidNoTemp = true;
+          this.log().warn("No temporary blocks", `to climb and bridge with, the bot needs ${this.temporaryNames()}`);
+        }
+        // trying it again and again does not help, a second time is enough
+        next.attempts = Math.max(next.attempts, 3);
+        next.unreachable = Math.max(next.unreachable, 4);
       }
-
-      // the en-route cluster may have finished it already
       if (!next.done && board.isOpen(next)) {
-        const res = await placeBlockAt(instance, next.wx, next.wy, next.wz, next.name, token, this.scaffolds, {
-          retries: 3,
-          skipPath: false,
-          props: next.block.properties,
-          onFixedWrongBlock
-        });
         if (res === "outofreach") {
           next.unreachable++;
           if (next.unreachable >= 6) {
@@ -1610,6 +2258,33 @@ export class BuildService {
     }
   }
 
+  /** One of our own bots stands where the block goes. One without work (it was stopped) steps out of the structure. */
+  private botInTheWay(job: BuildJob, team: BuildTeam): boolean {
+    for (const s of services.values()) {
+      const e = s === this || s.instance.config.serverId !== this.instance.config.serverId ? null : s.instance.bot?.entity?.position;
+      if (!e || s.instance.runtime.dimension !== this.instance.runtime.dimension) continue;
+      if (Math.abs(e.x - job.wx - 0.5) >= 0.8 || Math.abs(e.z - job.wz - 0.5) >= 0.8 || e.y >= job.wy + 1 || e.y + 1.8 <= job.wy) continue;
+      if (!s.instance.tasks.currentSummary && Date.now() - s.steppedAt > 15_000) {
+        s.steppedAt = Date.now();
+        const ground = this.runtime.origin?.y ?? e.y;
+        s.instance.tasks.enqueue({ type: "goto", label: "step aside for the others", priority: PRIORITY.USER, params: {} }, () => (tk) => s.stepOut(team.cells, ground, tk));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private steppedAt = 0;
+
+  /** A finished block is gone: it is to do again and no longer counts as done. */
+  private takeBack(board: JobBoard, needLedger: Map<string, number>, job: BuildJob) {
+    const counter = job.status === "placed" || job.status === "skipped" ? job.status : null;
+    board.reopen(job);
+    owe(needLedger, job);
+    this.session?.done.delete(jobKey(job));
+    if (counter) this.runtime[counter] = Math.max(0, this.runtime[counter] - 1);
+  }
+
   /** Full-structure verification: re-queue every damaged/missing completed cell. */
   private verifyAll(ctx: LoopCtx): number {
     const bot = this.instance.bot;
@@ -1619,13 +2294,8 @@ export class BuildService {
       if (!job.done || job.status === "failed") continue;
       const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
       if (!b) continue; // chunk not loaded — was confirmed at placement time
-      const itemNames = itemNameForBlock(job.name);
-      const ok = namesMatch(b.name, job.name) || itemNames.some((n) => namesMatch(b.name, n));
-      if (!ok) {
-        ctx.board.reopen(job);
-        ctx.needLedger.set(job.name, (ctx.needLedger.get(job.name) ?? 0) + 1);
-        if (job.status === "placed") this.runtime.placed = Math.max(0, this.runtime.placed - 1);
-        else if (job.status === "skipped") this.runtime.skipped = Math.max(0, this.runtime.skipped - 1);
+      if (!stands(b, job.name)) {
+        this.takeBack(ctx.board, ctx.needLedger, job);
         reopened++;
       }
     }
@@ -1682,7 +2352,7 @@ export class BuildService {
       .filter((j) => j !== first)
       .map((job) => ({ job, d: printer ? job.ord : dist(job) }))
       .sort((a, b) => a.job.wy - b.job.wy || a.d - b.d)
-      .map((r) => r.job.name);
+      .flatMap((r) => (r.job.owed ?? []).flatMap(([n, c]) => Array<string>(c).fill(n)));
     return planStage({
       upcoming: (first ? [first.name, ...rest] : rest).map(material),
       have: (name) => this.countHaveItem(itemNameForBlock(name)),
@@ -1720,17 +2390,27 @@ export class BuildService {
       if (got > 0) return this.hasItemForBlock(job.name);
     }
 
+    const team = ctx.team?.team;
+    if (team && ctx.collectMissing) {
+      if (team.notFound.has(job.name)) return false;
+      // a search can take minutes: first place what there is material for
+      job.putOff ??= Date.now();
+      const other = ctx.board.openJobs().some((j) => j.name !== job.name && (this.hasItemForBlock(j.name) || this.stock.stockOf([...itemNameForBlock(j.name), j.name]) > 0));
+      if (other && Date.now() - job.putOff < 60_000) return false;
+    }
     if (ctx.collectMissing) {
+      const had = this.countHaveItem(names);
       try {
         const addCount = Math.min(remainingNeed, 64);
         this.setActivity(`Acquiring: ${job.name} ×${addCount}`, job.name);
-        await this.acquireOneMaterial(job.name, addCount, token, ctx.report, () =>
+        await this.acquireOneMaterial(job.name, addCount, team ? budgetToken(token, TEAM_SEARCH_MS, `${job.name}: search budget exceeded`) : token, ctx.report, () =>
           this.refreshMaterialsFromLedger(needLedger, true)
         );
       } catch (e) {
         if (token.cancelled) throw e;
         this.log().warn(`Mid-build acquire failed: ${job.name}`, e instanceof Error ? e.message : String(e));
       }
+      if (!token.cancelled && this.countHaveItem(names) <= had) team?.notFound.add(job.name);
       this.refreshMaterialsFromLedger(needLedger, true);
       return this.hasItemForBlock(job.name);
     }
@@ -1795,7 +2475,7 @@ export class BuildService {
     this.setPhase("acquiring", `build waiting — material pass ${passNo}`);
     this.setActivity("Collecting dropped build materials…", null);
     try {
-      await runSmartCollectDrops(this.instance, undefined, 20, token, () => {}, 15_000);
+      await runSmartCollectDrops(this.raw, undefined, 20, token, () => {}, 15_000);
     } catch (e) {
       if (token.cancelled) throw e;
     }
@@ -1820,6 +2500,9 @@ export class BuildService {
       }
     }
 
+    // the temporary blocks are made of it
+    if (countAll() <= before && this.scaffolds.records.some((r) => allNames.has(r.name))) await this.reclaim(token);
+
     if (countAll() > before) {
       this.setActivity(`Building: ${ctx.schematicName}`, null);
       this.setPhase("building", `build continuing: ${ctx.schematicName}`);
@@ -1828,10 +2511,12 @@ export class BuildService {
     }
 
     if (ctx.collectMissing) {
-      for (const m of missing.slice(0, 2)) {
+      const team = ctx.team?.team;
+      for (const m of missing.filter((x) => !team?.notFound.has(x.name)).slice(0, 2)) {
         if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+        const had = this.countHaveItem(itemNameForBlock(m.name));
         try {
-          await this.acquireOneMaterial(m.name, Math.min(m.missing || 1, 64), token, ctx.report, () =>
+          await this.acquireOneMaterial(m.name, Math.min(m.missing || 1, 64), team ? budgetToken(token, TEAM_SEARCH_MS, `${m.name}: search budget exceeded`) : token, ctx.report, () =>
             this.refreshMaterialsFromLedger(needLedger, true)
           );
         } catch (e) {
@@ -1841,6 +2526,7 @@ export class BuildService {
             e instanceof Error ? e.message : String(e)
           );
         }
+        if (!token.cancelled && this.countHaveItem(itemNameForBlock(m.name)) <= had) team?.notFound.add(m.name);
       }
     }
 

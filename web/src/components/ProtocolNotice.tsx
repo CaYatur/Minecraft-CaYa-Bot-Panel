@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
+import { hideNotice, setNoticeActive, useNoticeHidden } from "../lib/notices";
 import { useAppStore } from "../stores/useAppStore";
 
 interface VersionSyncStatus {
@@ -38,9 +39,7 @@ export function ProtocolNotice() {
   const toast = useAppStore((s) => s.toast);
   const [status, setStatus] = useState<VersionSyncStatus | null>(null);
   const [installing, setInstalling] = useState(false);
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const warned = useRef(false);
 
   useEffect(() => {
     let cancel = false;
@@ -57,48 +56,15 @@ export function ProtocolNotice() {
     };
   }, []);
 
+  const kind = status ? noticeKind(status) : null;
+  const key = status && kind ? dismissKey(status, kind) : "protocol";
+  const hidden = useNoticeHidden(key);
   useEffect(() => {
-    if (!status || warned.current) return;
-    const kind = noticeKind(status);
-    if (!kind || kind === "restart") return;
-    try {
-      if (sessionStorage.getItem(dismissKey(status, kind)) === "1") return;
-    } catch {
-      /* private mode */
-    }
-    if (status.offerInstall) {
-      warned.current = true;
-      toast(
-        "info",
-        t("servers.versionToastUpdate", {
-          added: status.npmAdds.slice(0, 4).join(", ") || status.npmMineflayer || ""
-        })
-      );
-    } else if (status.waitingOnPrismarine) {
-      warned.current = true;
-      toast(
-        "info",
-        t("servers.versionToastGap", {
-          mojang: status.mojangLatestRelease ?? "?",
-          mc: status.installedLatestMc
-        })
-      );
-    }
-  }, [status, t, toast]);
+    setNoticeActive(key, Boolean(kind));
+    return () => setNoticeActive(key, false);
+  }, [key, kind]);
 
-  if (!status) return null;
-  const kind = noticeKind(status);
-  if (!kind) return null;
-  const key = dismissKey(status, kind);
-  let hidden = dismissedKey === key;
-  if (!hidden) {
-    try {
-      hidden = sessionStorage.getItem(key) === "1";
-    } catch {
-      hidden = false;
-    }
-  }
-  if (hidden) return null;
+  if (!status || !kind || hidden) return null;
 
   const added = status.npmAdds.slice(0, 6).join(", ") || "—";
   const vars = {
@@ -138,12 +104,7 @@ export function ProtocolNotice() {
   }
 
   const dismiss = () => {
-    try {
-      sessionStorage.setItem(key, "1");
-    } catch {
-      /* private mode: hide until refresh via state */
-    }
-    setDismissedKey(key);
+    hideNotice(key);
     setDetailsOpen(false);
   };
 
@@ -173,9 +134,9 @@ export function ProtocolNotice() {
   };
 
   return (
-    <div className={`border-b px-4 py-2 text-sm ${tone}`}>
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="min-w-0 flex-1 leading-snug">{text}</p>
+    <div className={`border-b px-4 py-1.5 text-xs ${tone}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="min-w-0 flex-1 basis-40 font-medium leading-snug">{text}</p>
         {status.offerInstall && !status.restartRequired && (
           <button
             type="button"
@@ -189,17 +150,17 @@ export function ProtocolNotice() {
         <button
           type="button"
           onClick={() => setDetailsOpen((open) => !open)}
-          className="shrink-0 rounded-lg border border-current/30 px-3 py-1.5 text-xs font-medium hover:bg-black/20"
+          className="shrink-0 rounded px-2 py-1 hover:bg-black/20"
         >
           {detailsOpen ? t("servers.versionLess") : t("servers.versionMore")}
         </button>
         <button
           type="button"
           onClick={dismiss}
-          className="shrink-0 rounded-lg px-2 py-1.5 text-xs text-current/80 hover:bg-black/20"
+          className="shrink-0 rounded px-2 py-1 hover:bg-black/20"
           aria-label={t("servers.versionDismiss")}
         >
-          {t("servers.versionDismiss")}
+          {t("ui.hide")}
         </button>
       </div>
       {detailsOpen && (

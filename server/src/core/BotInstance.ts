@@ -1,10 +1,14 @@
+import { installToolChoice } from "./toolChoice";
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
+import { installLibraryFixes } from "./libraryFixes";
+import { installOldDoors } from "./oldDoors";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
+import { TickPacer } from "./tickPacer";
 import {
   acquireViaProxy,
   mineflayerSpeaks,
@@ -22,6 +26,11 @@ interface ViaRoute {
 }
 import { ANTI_AFK_LOCK, antiAfkAllowed, antiAfkAllowsAction, antiAfkMode, clampAntiAfkHold, clampAntiAfkInterval, pickAntiAfkAction } from "../modules/alwaysOn/antiAfk";
 
+import { enqueueBreed } from "../modules/village/breed";
+import { enqueueEnchant } from "../modules/village/enchant";
+import { enqueueDigArea } from "../modules/gather/area";
+import { enqueueTrade } from "../modules/village/trade";
+import { enqueueFishing } from "../modules/fishing";
 import { classifyDisconnect } from "../modules/alwaysOn/classify";
 import { detectLoginPrompt, loginPluginCommand, loginSendMode, passwordRepeat, redactGameCommand, unpromptedLoginKind } from "../modules/alwaysOn/loginPrompt";
 import { hasLoginSecret, readLoginSecret } from "../modules/alwaysOn/secrets";
@@ -41,13 +50,17 @@ import {
 } from "../modules/chat/parse";
 import { BuildService, normalizePlaceOrder } from "../modules/build";
 import { CombatService } from "../modules/combat";
+import { rememberDamageTypes } from "../modules/combat/threats";
 import { CraftService } from "../modules/craft";
 import { FarmService } from "../modules/farm";
+import { dropFrom } from "../modules/inventory/drop";
 import { GatherService } from "../modules/gather";
 import { snapshotInventory, usedMainSlots } from "../modules/inventory";
 import { depositToChest, withdrawFromChest } from "../modules/inventory/chestOps";
+import { runFetch } from "../modules/inventory/fetch";
 import { snapshotWindow, type WindowSnapshot } from "../modules/window";
 import { restoreDefaultMovement, runFollow, runGoto, runGotoPlayer, runParkourGoto, stopMovement } from "../modules/movement";
+import { installLocator } from "../modules/movement/locator";
 import { SurvivalService } from "../modules/survival";
 import type {
   BotConfig,
@@ -65,6 +78,7 @@ import { AUTH_ERRORS, classifyAuthError, classifyKick } from "../modules/auth/me
 import { chatComponentToText, friendlyError } from "../utils/chatText";
 import { createLogger, type BotLogger } from "../utils/logger";
 import { ChatRateLimiter } from "./ChatRateLimiter";
+import { ResumeJobs } from "./resumeJobs";
 import { PRIORITY, TaskQueue } from "./TaskQueue";
 
 const RECONNECT_DELAYS_MS = [5_000, 10_000, 30_000, 60_000];
@@ -81,6 +95,7 @@ export class BotInstance extends EventEmitter {
   runtime: BotRuntimeState = defaultRuntime();
   readonly chatHistory: ChatEntry[] = [];
   readonly tasks = new TaskQueue();
+  private readonly resumeJobs = new ResumeJobs();
 
   bot: Bot | null = null;
   readonly combat: CombatService;
@@ -113,8 +128,10 @@ export class BotInstance extends EventEmitter {
   private serverCommandState: ServerCommandList | null = null;
   /** Movement packet fixes for the current connection (see protocolCompat.ts). */
   protocolCompat: ProtocolCompatHandle | null = null;
+  private carefulAt = "";
   /** ViaProxy in use by the current connection (newer server than mineflayer speaks). */
   private viaLease: ProxyLease | null = null;
+  private onEnd: ((reason: unknown) => void) | null = null;
   /** Bumped by every connect/stop so a slow ping or ViaProxy start cannot reconnect a stopped bot. */
   private connectSeq = 0;
   private invTimer: NodeJS.Timeout | null = null;
@@ -168,6 +185,7 @@ export class BotInstance extends EventEmitter {
       this.invalidateControl(String(reason ?? "task abort"));
     });
     this.tasks.on("queueCleared", (reason) => {
+      if (reason !== "connection lost") this.resumeJobs.drop(); // stopped by hand
       this.invalidateControl(String(reason ?? "queue cleared"));
     });
     this.limiter = new ChatRateLimiter(
@@ -316,6 +334,7 @@ export class BotInstance extends EventEmitter {
 
   stop() {
     this.wantsRunning = false;
+    this.resumeJobs.drop();
     this.connectSeq++;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -833,7 +852,8 @@ export class BotInstance extends EventEmitter {
           versionHint,
           rotateY: action.rotateY != null ? Number(action.rotateY) : 0,
           mirrorX: action.mirrorX === true || action.mirrorX === "true",
-          mirrorZ: action.mirrorZ === true || action.mirrorZ === "true"
+          mirrorZ: action.mirrorZ === true || action.mirrorZ === "true",
+          helpers: Array.isArray(action.helpers) ? action.helpers.map(String) : undefined
         });
       }
       case "collect-build-materials":
@@ -858,7 +878,8 @@ export class BotInstance extends EventEmitter {
         });
       }
       case "stop-build":
-        this.build.stopBuild("panel");
+        if (action.team === true) this.build.stopTeam("panel");
+        else this.build.stopBuild("panel");
         return null;
       case "scan-storage":
       case "mark-storage":
@@ -891,6 +912,18 @@ export class BotInstance extends EventEmitter {
           depositZ: numOpt(action.depositZ),
           depositNearest: action.depositNearest === true || action.depositNearest === "true" || (action.depositNearest !== false && action.depositNearest !== "false" && numOpt(action.depositX) == null)
         });
+      case "breed":
+        return enqueueBreed(this, action);
+      case "trade":
+        return enqueueTrade(this, action);
+      case "look-trades":
+        return enqueueTrade(this, { radius: action.radius });
+      case "enchant":
+        return enqueueEnchant(this, action);
+      case "fishing":
+        return enqueueFishing(this, action);
+      case "dig-area":
+        return enqueueDigArea(this, action);
       case "farm-cycle":
       case "farm_cycle":
       case "farm":
@@ -1034,7 +1067,7 @@ export class BotInstance extends EventEmitter {
           if (!stack) break;
           const amount = Math.min(stack.count, planned - dropped);
           try {
-            await bot.toss(stack.type, stack.metadata ?? null, amount);
+            await dropFrom(bot, stack, amount);
           } catch (error) {
             throw new Error(`Could not drop item (${stack.name}×${amount}): ${error instanceof Error ? error.message : String(error)}`);
           }
@@ -1053,34 +1086,7 @@ export class BotInstance extends EventEmitter {
   private enqueueFetch(item: string, count: number, player: string) {
     return this.tasks.enqueue(
       { type: "fetch", label: `fetch: ${item}×${count} → ${player || "?"}`, priority: PRIORITY.USER, params: { item, count, player }, requeueOnPreempt: true },
-      () => async (token, report) => {
-        report({ done: 0, total: 3, label: "prepare" });
-        const bot = this.bot;
-        if (!bot || this.status !== "online") throw new Error("Bot offline");
-        // Nested enqueue does not wait — continue if held; otherwise clear error (mine/craft/withdraw first)
-        const have = bot.inventory.items().filter((i) => i.name.includes(item)).reduce((s, i) => s + i.count, 0);
-        if (have < count) {
-          throw new Error(
-            `Not enough ${item} in inventory (${have}/${count}). Withdraw / mine / craft first, then fetch.`
-          );
-        }
-        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-        report({ done: 1, total: 3, label: "goto player" });
-        if (player) {
-          await runGotoPlayer(this, player, 2, token, report);
-        } else {
-          throw new Error("Target player name required for fetch");
-        }
-        report({ done: 2, total: 3, label: "drop" });
-        const stack = bot.inventory.items().find((i) => i.name.includes(item));
-        if (!stack) throw new Error(`Item disappeared: ${item}`);
-        try {
-          await bot.toss(stack.type, null, Math.min(count, stack.count));
-        } catch (e) {
-          throw new Error(`Toss failed: ${e instanceof Error ? e.message : e}`);
-        }
-        report({ done: 3, total: 3, label: "getir bitti" });
-      }
+      () => (token, report) => runFetch(this, item, count, player, token, report)
     );
   }
 
@@ -1210,7 +1216,7 @@ export class BotInstance extends EventEmitter {
     }
 
     try {
-      bot = createBot(options as unknown as Parameters<typeof createBot>[0]);
+      bot = createBot({ ...options, maxCatchupTicks: new TickPacer() } as unknown as Parameters<typeof createBot>[0]);
     } catch (err) {
       const msg = friendlyError(err);
       this.runtime.lastError = msg;
@@ -1232,7 +1238,17 @@ export class BotInstance extends EventEmitter {
       this.log.warn(`Ignored an invalid ${r.kind} value from the server`, `${r.detail} — last packets: ${r.recentPackets.slice(-12).join(", ")}`)
     );
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
+    // a dozen modules listen to every step: that is no leak, and the log is not the place for a warning about it
+    bot!.setMaxListeners(60);
+    // what a server checks it still checks after a new connection: no need to have blocks refused once more
+    const checked = this.protocolCompat?.stats.careful && this.carefulAt === this.config.serverId;
     this.protocolCompat = installProtocolCompat(bot!);
+    this.carefulAt = this.config.serverId;
+    if (checked) this.protocolCompat.stats.careful = true;
+    installLibraryFixes(bot!);
+    installOldDoors(bot!);
+    installLocator(bot!, () => this.config.serverId);
+    rememberDamageTypes(bot!);
     this.hookCommandTree(bot!);
     this.hookBotEvents(bot!);
   }
@@ -1289,6 +1305,7 @@ export class BotInstance extends EventEmitter {
       if (!invHooked) {
         invHooked = true;
         this.hookInventory(bot);
+        installToolChoice(bot, () => this.config.inventory.bannedItems);
         if (this.config.inventory.autoBestGear) this.loadArmorManager(bot);
         this.combat.attach(bot);
         this.survival.attach(bot);
@@ -1373,27 +1390,30 @@ export class BotInstance extends EventEmitter {
       this.scheduleReconnect();
     });
 
-    bot.on("end", (reason: unknown) => {
+    bot.on("end", (this.onEnd = (reason: unknown) => {
       this.viaLease?.release();
       this.viaLease = null;
       const closed = chatComponentToText(reason) || (typeof reason === "string" ? reason : "") || this.runtime.kickReason || "closed";
       this.log.info(`Connection closed (${closed})`);
       if (this.tasks.currentSummary) {
-        this.log.warn("Active tasks cancelled due to lost connection (task persistence: Phase 10)");
+        this.log.warn("Active tasks stopped by the lost connection");
       }
+      const unfinished = this.wantsRunning ? this.tasks.unfinishedJobs() : [];
       this.tasks.cancelAll("connection lost");
+      const kept = this.wantsRunning ? this.resumeJobs.save(unfinished, { ...this.runtime.position, dimension: this.runtime.dimension }) : 0;
+      if (kept) this.log.info(`${kept} job(s) will go on once the bot is back in its place`);
       const kind = classifyDisconnect(closed).kind;
       markSessionEnd(this.config.id, { kind, text: redactGameCommand(closed) });
       this.spawnedAt = null;
       this.stopAntiAfk();
-      this.teardownBot();
+      this.teardownBot(true);
       if (this.devicePromptOpen) this.closeDevicePrompt({ ok: false, errorCode: this.runtime.errorCode ?? "auth.failed" });
       if (this.wantsRunning) {
         this.scheduleReconnect();
       } else {
         this.setStatus("stopped");
       }
-    });
+    }));
 
     /**
      * Sohbet (Paper / plugin akıllı parse):
@@ -1640,7 +1660,8 @@ export class BotInstance extends EventEmitter {
     return true;
   }
 
-  private teardownBot() {
+  /** @param ended the connection ended by itself: everybody who waits for that is told by the library */
+  private teardownBot(ended = false) {
     if (this.posTimer) {
       clearInterval(this.posTimer);
       this.posTimer = null;
@@ -1667,7 +1688,21 @@ export class BotInstance extends EventEmitter {
     if (this.config.auth === "microsoft" && accountId) this.authBridge?.seal(accountId);
     const bot = this.bot;
     this.bot = null;
+    this.viaLease?.release();
+    this.viaLease = null;
     if (bot) {
+      // The end of the connection comes only after the listeners are gone. Who waits for it to tidy up is told
+      // now; otherwise the movement timer of every stopped bot ran on for ever and kept the whole bot in memory.
+      if (!ended)
+        for (const tidy of bot.listeners("end")) {
+          if (tidy === this.onEnd) continue;
+          try {
+            tidy.call(bot, "stopped");
+          } catch {
+            /* the others still get their turn */
+          }
+        }
+      this.onEnd = null;
       try {
         bot.removeAllListeners();
       } catch {
@@ -1766,6 +1801,24 @@ export class BotInstance extends EventEmitter {
     this.runtime.dimension = String(dim).replace(/^minecraft:/, "");
   }
 
+  /** Jobs the lost connection cut short, once the bot stands where it was. */
+  private goOnWithJobs() {
+    const jobs = this.resumeJobs.poll({ ...this.runtime.position, dimension: this.runtime.dimension });
+    if (!jobs) return;
+    if (jobs === "gone") {
+      this.log.warn("Interrupted job dropped", "the bot came back somewhere else");
+      return;
+    }
+    for (const { def, makeRunner } of jobs) {
+      try {
+        this.tasks.enqueue(def, makeRunner);
+        this.log.info(`Going on after the reconnect: ${def.label}`);
+      } catch (e) {
+        this.log.warn("Interrupted job dropped", e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
   private startPositionLoop() {
     if (this.posTimer) clearInterval(this.posTimer);
     this.posTimer = setInterval(() => {
@@ -1773,6 +1826,8 @@ export class BotInstance extends EventEmitter {
       if (!bot?.entity?.position) return;
       const p = bot.entity.position;
       this.runtime.position = { x: round2(p.x), y: round2(p.y), z: round2(p.z) };
+
+      if (this.resumeJobs.waiting && this.status === "online") this.goOnWithJobs();
 
       // ping'i ~2 sn'de bir güncelle (ayrı timer açmamak for aynı döngüde)
       if (++this.pingCounter % 8 === 0) {

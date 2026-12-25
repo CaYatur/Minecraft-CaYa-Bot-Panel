@@ -79,12 +79,18 @@ export function BuildPanel({ botId }: { botId: string }) {
   const [rotateY, setRotateY] = useState<0 | 90 | 180 | 270>(0);
   const [mirrorX, setMirrorX] = useState(false);
   const [mirrorZ, setMirrorZ] = useState(false);
+  const [helpers, setHelpers] = useState<string[]>([]);
+  const bots = useAppStore((s) => s.bots);
   const [preview, setPreview] = useState<{
     materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
     blockCount: number;
     size: { w: number; h: number; l: number };
+    unknown?: Array<{ name: string; count: number }>;
   } | null>(null);
 
+  /** other bots that can build along: connected to the same server */
+  const mates = Object.values(bots).filter((b) => b.config.id !== botId && b.config.serverId === bot?.config.serverId && b.status === "online");
+  const chosen = helpers.filter((h) => mates.some((m) => m.config.id === h));
   const build = bot?.build ?? emptyBuild();
   const online = bot?.status === "online";
   const busy =
@@ -141,6 +147,7 @@ export function BuildPanel({ botId }: { botId: string }) {
         materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
         blockCount: number;
         size: { w: number; h: number; l: number };
+        unknown?: Array<{ name: string; count: number }>;
       }>(`/api/bots/${botId}/build/preview?${q}`);
       setPreview(r);
     } catch (e) {
@@ -148,9 +155,10 @@ export function BuildPanel({ botId }: { botId: string }) {
     }
   }, [schematicId, online, botId, bot?.config.serverId, servers, toast, rotateY, mirrorX, mirrorZ]);
 
+  // the bot has other things in its bag after a build
   useEffect(() => {
-    void loadPreview();
-  }, [loadPreview]);
+    if (!busy) void loadPreview();
+  }, [loadPreview, busy]);
 
   const start = async () => {
     if (!schematicId) {
@@ -172,7 +180,8 @@ export function BuildPanel({ botId }: { botId: string }) {
         resumeOnReconnect,
         rotateY,
         mirrorX,
-        mirrorZ
+        mirrorZ,
+        helpers: chosen
       });
       toast("info", collectMissing ? t("build.queuedCollectAndBuild") : t("build.queuedBuild"));
     } catch (e) {
@@ -199,9 +208,9 @@ export function BuildPanel({ botId }: { botId: string }) {
     }
   };
 
-  const stop = async () => {
+  const stop = async (team = false) => {
     try {
-      await api.post(`/api/bots/${botId}/action`, { type: "stop-build" });
+      await api.post(`/api/bots/${botId}/action`, { type: "stop-build", team });
       toast("info", t("build.stopped"));
     } catch (e) {
       toast("error", e instanceof Error ? e.message : String(e));
@@ -219,7 +228,8 @@ export function BuildPanel({ botId }: { botId: string }) {
 
   if (!bot) return null;
 
-  const materials = busy || build.materials.length ? build.materials : preview?.materials ?? [];
+  // what a stopped build still lacks, but not once another schematic is chosen
+  const materials = busy || (build.materials.length && build.schematicId === schematicId) ? build.materials : preview?.materials ?? [];
   const missingCount = materials.filter((m) => m.missing > 0).length;
   const selectedMeta = schematics.find((s) => s.id === schematicId);
 
@@ -228,12 +238,12 @@ export function BuildPanel({ botId }: { botId: string }) {
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="text-sm font-semibold text-zinc-200">{t("build.title")}</div>
-          <p className="text-[11px] text-zinc-500">
+          <p className="text-xs text-zinc-400">
             {t("build.subtitle", { schem: ".schem", litematic: ".litematic", caya: ".caya.json" })}
           </p>
         </div>
         <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+          className={`rounded-full px-2 py-0.5 text-xs font-medium ${
             busy
               ? "bg-amber-950/60 text-amber-300"
               : build.phase === "done"
@@ -266,7 +276,7 @@ export function BuildPanel({ botId }: { botId: string }) {
             ))}
           </select>
           {selectedMeta && (
-            <span className="mono text-[10px] text-zinc-600">
+            <span className="mono text-xs text-zinc-400">
               {selectedMeta.width}×{selectedMeta.height}×{selectedMeta.length} · {selectedMeta.format}
             </span>
           )}
@@ -288,7 +298,7 @@ export function BuildPanel({ botId }: { botId: string }) {
 
       {/* transform */}
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2">
-        <span className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("build.transformLabel")}</span>
+        <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("build.transformLabel")}</span>
         <label className="flex items-center gap-1.5 text-xs text-zinc-400">
           Y°
           <select
@@ -311,16 +321,24 @@ export function BuildPanel({ botId }: { botId: string }) {
           {t("build.mirrorZ")}
         </label>
         {preview && (
-          <span className="mono ml-auto text-[10px] text-zinc-500">
+          <span className="mono ml-auto text-xs text-zinc-400">
             {t("build.previewLabel", { w: preview.size.w, h: preview.size.h, l: preview.size.l, count: preview.blockCount })}
           </span>
         )}
       </div>
 
+      {(preview?.unknown?.length ?? 0) > 0 && (
+        <p className="text-xs text-amber-500">
+          {t("build.unknownBlocks", {
+            list: preview!.unknown!.slice(0, 8).map((u) => `${u.name} ×${u.count}`).join(", ") + (preview!.unknown!.length > 8 ? " …" : "")
+          })}
+        </p>
+      )}
+
       {originMode === "coords" && (
         <div className="flex flex-wrap gap-2">
           {(["x", "y", "z"] as const).map((k) => (
-            <label key={k} className="flex items-center gap-1 text-xs text-zinc-500">
+            <label key={k} className="flex items-center gap-1 text-xs text-zinc-400">
               {k.toUpperCase()}
               <input
                 type="number"
@@ -378,45 +396,78 @@ export function BuildPanel({ botId }: { botId: string }) {
         </select>
       </label>
 
+      {mates.length > 0 && !busy && (
+        <fieldset className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2">
+          <legend className="px-1 text-xs font-semibold text-zinc-300">{t("build.helpers")}</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {mates.map((m) => (
+              <label key={m.config.id} className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(m.config.id)}
+                  onChange={(e) => setHelpers(e.target.checked ? [...chosen, m.config.id] : chosen.filter((h) => h !== m.config.id))}
+                />
+                {m.config.username}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1.5 text-xs text-zinc-400">{t("build.helpersHint")}</p>
+        </fieldset>
+      )}
+
+      {build.team && build.team.members.length > 0 && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-300">
+          <div className="font-semibold">{t("build.teamProgress", { done: build.team.done, total: build.team.total })}</div>
+          <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            {build.team.members.map((m) => (
+              <li key={m.id} className="flex items-center gap-1.5">
+                <span className={`inline-block h-2 w-2 rounded-full ${m.working ? "bg-emerald-400" : "bg-zinc-600"}`} aria-hidden />
+                {t("build.teamMember", { name: m.name, n: m.placed })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* status badges: creative / resume / stuck / repair stats */}
       {(build.creative || build.resumePending || build.stuck || (build.repaired ?? 0) > 0 || (build.fixedWrong ?? 0) > 0 || (build.scaffoldsLeft ?? 0) > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {build.creative && (
-            <span className="rounded-full bg-fuchsia-950/60 px-2 py-0.5 text-[10px] text-fuchsia-300">
+            <span className="rounded-full bg-fuchsia-950/60 px-2 py-0.5 text-xs text-fuchsia-300">
               {t("build.creativeBadge")}
             </span>
           )}
           {build.resumePending && (
-            <span className="rounded-full bg-sky-950/60 px-2 py-0.5 text-[10px] text-sky-300">
+            <span className="rounded-full bg-sky-950/60 px-2 py-0.5 text-xs text-sky-300">
               {t("build.resumeBadge")}
             </span>
           )}
           {build.stuck && (
-            <span className="rounded-full bg-amber-950/60 px-2 py-0.5 text-[10px] text-amber-300" title={build.stuck}>
+            <span className="rounded-full bg-amber-950/60 px-2 py-0.5 text-xs text-amber-300" title={build.stuck}>
               {t("build.stuckBadge")}
             </span>
           )}
           {(build.repaired ?? 0) > 0 && (
-            <span className="rounded-full bg-sky-950/40 px-2 py-0.5 text-[10px] text-sky-200">
+            <span className="rounded-full bg-sky-950/40 px-2 py-0.5 text-xs text-sky-200">
               {t("build.repairedBadge", { n: build.repaired ?? 0 })}
             </span>
           )}
           {(build.fixedWrong ?? 0) > 0 && (
-            <span className="rounded-full bg-indigo-950/50 px-2 py-0.5 text-[10px] text-indigo-300">
+            <span className="rounded-full bg-indigo-950/50 px-2 py-0.5 text-xs text-indigo-300">
               {t("build.fixedBadge", { n: build.fixedWrong ?? 0 })}
             </span>
           )}
           {(build.scaffoldsLeft ?? 0) > 0 && (
-            <span className="rounded-full bg-orange-950/50 px-2 py-0.5 text-[10px] text-orange-300">
+            <span className="rounded-full bg-orange-950/50 px-2 py-0.5 text-xs text-orange-300">
               {t("build.scaffoldLeft", { n: build.scaffoldsLeft ?? 0 })}
             </span>
           )}
         </div>
       )}
 
-      {build.error && <p className="text-[11px] text-red-400">{build.error}</p>}
+      {build.error && <p className="text-xs text-red-400">{build.error}</p>}
       {build.origin && (
-        <p className="mono text-[10px] text-zinc-600">
+        <p className="mono text-xs text-zinc-400">
           origin {build.origin.x}, {build.origin.y}, {build.origin.z}
           {build.schematicName ? ` · ${build.schematicName}` : ""}
           {build.transform
@@ -434,6 +485,16 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.start")}
         </button>
+        {build.phase === "paused" && !build.resumePending && (
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => void api.post(`/api/bots/${botId}/tasks/resume`).catch(() => {})}
+            className="rounded-lg bg-emerald-900/50 px-4 py-1.5 text-sm font-medium text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-40"
+          >
+            {t("tasks.resumeButton")}
+          </button>
+        )}
         <button
           type="button"
           disabled={!online || busy || !schematicId || missingCount === 0}
@@ -450,6 +511,15 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.stop")}
         </button>
+        {busy && (build.team?.members.length ?? 0) > 1 && (
+          <button
+            type="button"
+            onClick={() => void stop(true)}
+            className="rounded-lg bg-red-900/50 px-4 py-1.5 text-sm font-medium text-red-200 hover:bg-red-900/70"
+          >
+            {t("build.stopAll")}
+          </button>
+        )}
         <button
           type="button"
           disabled={!online || busy}
@@ -459,7 +529,7 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.scanStorage")}
         </button>
-        <span className="self-center text-[10px] text-zinc-600">
+        <span className="self-center text-xs text-zinc-400">
           {t("build.storageInfo", { n: build.storage?.containers ?? 0 })}
           {" · "}
           {t("build.scaffoldLabel", { list: bot.config.movement.scaffoldBlocks.join(", ") || "—" })}
@@ -470,26 +540,26 @@ export function BuildPanel({ botId }: { botId: string }) {
       {/* Anlık iş + malzeme listesi — butonların altında, scroll ile taşmaz */}
       {(busy || build.activity) && (
         <div className="rounded-lg border border-amber-900/40 bg-amber-950/25 px-3 py-2">
-          <div className="text-[10px] font-semibold tracking-wide text-amber-500/90 uppercase">{t("build.now")}</div>
+          <div className="text-xs font-semibold tracking-wide text-amber-500/90 uppercase">{t("build.now")}</div>
           <p className="mt-0.5 break-words text-sm text-amber-100">
             {build.activity || build.label || t(PHASE_KEYS[build.phase])}
           </p>
           {build.activityMaterial && (
-            <p className="mono mt-0.5 text-[10px] text-amber-600/90">{t("build.materialLabel", { name: build.activityMaterial })}</p>
+            <p className="mono mt-0.5 text-xs text-amber-600/90">{t("build.materialLabel", { name: build.activityMaterial })}</p>
           )}
         </div>
       )}
 
       <div className="min-w-0 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-zinc-500 uppercase">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-zinc-400 uppercase">
           {t("build.materials")}
           {missingCount > 0 && (
-            <span className="rounded-full bg-red-950/50 px-2 py-0.5 text-[10px] font-normal normal-case text-red-300">
+            <span className="rounded-full bg-red-950/50 px-2 py-0.5 text-xs font-normal normal-case text-red-300">
               {t("build.missing", { n: missingCount })}
             </span>
           )}
           {(busy || Boolean(build.activity)) && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-normal normal-case text-emerald-500/90">
+            <span className="inline-flex items-center gap-1 text-xs font-normal normal-case text-emerald-500/90">
               <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
               {t("build.live")}
             </span>
@@ -497,17 +567,17 @@ export function BuildPanel({ botId }: { botId: string }) {
           <button
             type="button"
             onClick={() => void loadPreview()}
-            className="ml-auto text-[10px] font-normal normal-case text-indigo-400 hover:underline"
+            className="ml-auto text-xs font-normal normal-case text-indigo-400 hover:underline"
           >
             {t("build.refreshButton")}
           </button>
         </div>
         <div className="max-h-52 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-zinc-800">
           {materials.length === 0 ? (
-            <p className="p-2 text-[11px] text-zinc-600 italic">{t("build.previewRequiredHint")}</p>
+            <p className="p-2 text-xs text-zinc-400 italic">{t("build.previewRequiredHint")}</p>
           ) : (
-            <table className="w-full table-fixed text-left text-[11px]">
-              <thead className="sticky top-0 z-10 bg-zinc-900 text-zinc-500">
+            <table className="w-full table-fixed text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-zinc-900 text-zinc-400">
                 <tr>
                   <th className="w-[40%] px-2 py-1">{t("build.blockColumn")}</th>
                   <th className="w-[15%] px-2 py-1 text-right">{t("build.neededColumn")}</th>
@@ -541,7 +611,7 @@ export function BuildPanel({ botId }: { botId: string }) {
                       <td className="mono px-2 py-0.5 text-right text-zinc-200 tabular-nums">{m.have}</td>
                       <td
                         className={`mono px-2 py-0.5 text-right tabular-nums ${
-                          stored > 0 ? "text-sky-300" : "text-zinc-600"
+                          stored > 0 ? "text-sky-300" : "text-zinc-400"
                         }`}
                         title={stored > 0 ? t("build.storedHint") : undefined}
                       >

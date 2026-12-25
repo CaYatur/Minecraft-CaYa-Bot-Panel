@@ -20,7 +20,7 @@ export function StatBar({
       <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
         <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${pct}%` }} />
       </div>
-      <span className="mono w-9 text-right text-[10px] text-zinc-500">
+      <span className="mono w-9 text-right text-xs text-zinc-400">
         {Number.isInteger(value) ? value : value.toFixed(1)}
       </span>
     </div>

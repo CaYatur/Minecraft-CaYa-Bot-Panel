@@ -5,6 +5,7 @@ import { EV } from "../lib/events";
 import { socket } from "../lib/socket";
 import type { StateSnapshot } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
+import { Advanced } from "./Advanced";
 
 interface FallGuardLive {
   active: boolean;
@@ -133,16 +134,16 @@ export function SurvivalPanel({ botId }: { botId: string }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("survival.nutritionTitle")}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("survival.nutritionTitle")}</div>
           <div className="mono mb-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-400">
             <span>
               {t("survival.hunger")} <b className="text-zinc-200">{bot.runtime.food}</b>/20
             </span>
-            <span className="text-zinc-600">·</span>
+            <span className="text-zinc-400">·</span>
             <span>
               {t("survival.saturation")} <b className="text-zinc-200">{bot.runtime.foodSaturation.toFixed(1)}</b>
             </span>
-            <span className="text-zinc-600">·</span>
+            <span className="text-zinc-400">·</span>
             <span>
               {t("survival.health")} <b className="text-zinc-200">{bot.runtime.health}</b>
             </span>
@@ -197,49 +198,49 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="text-[10px] text-zinc-500">{t("survival.huntRadius")}</span>
+            <span className="text-xs text-zinc-400">{t("survival.huntRadius")}</span>
             <input
               value={radius}
               onChange={(e) => setRadius(e.target.value)}
               className="mono w-16 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
             />
           </div>
-          <p className="mono mt-2 text-[10px] text-zinc-600">{t("survival.commandHint")}</p>
+          <p className="mono mt-2 text-xs text-zinc-400">{t("survival.commandHint")}</p>
         </div>
 
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("survival.foodOnHandTitle")}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("survival.foodOnHandTitle")}</div>
           <div className="flex flex-wrap gap-1">
-            {foods.length === 0 && <span className="text-xs text-zinc-600 italic">{t("survival.noFoodOrUnknown")}</span>}
+            {foods.length === 0 && <span className="text-xs text-zinc-400 italic">{t("survival.noFoodOrUnknown")}</span>}
             {foods.map(
               (f) =>
                 f && (
-                  <span key={f.slot} className="mono rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                  <span key={f.slot} className="mono rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-300">
                     {f.displayName}×{f.count}
                   </span>
                 )
             )}
           </div>
-          <div className="mt-3 mb-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">{t("survival.blacklistTitle")}</div>
+          <div className="mt-3 mb-1 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("survival.blacklistTitle")}</div>
           <div className="flex flex-wrap gap-1">
-            {(s.foodBlacklist ?? []).length === 0 && <span className="text-xs text-zinc-600 italic">{t("survival.noneLabel")}</span>}
+            {(s.foodBlacklist ?? []).length === 0 && <span className="text-xs text-zinc-400 italic">{t("survival.noneLabel")}</span>}
             {(s.foodBlacklist ?? []).map((n) => (
-              <span key={n} className="mono rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+              <span key={n} className="mono rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-400">
                 {n}
               </span>
             ))}
           </div>
-          <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">{t("survival.foodHint")}</p>
+          <p className="mt-3 text-xs leading-relaxed text-zinc-400">{t("survival.foodHint")}</p>
         </div>
       </div>
 
       {/* Düşüş kurtarma / MLG */}
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("survival.fallGuardTitle")}</span>
+          <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("survival.fallGuardTitle")}</span>
           {fgLive?.falling && (
             <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                 fgLive.lethal ? "bg-red-950/70 text-red-300" : "bg-amber-950/60 text-amber-300"
               }`}
             >
@@ -247,7 +248,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             </span>
           )}
           {fgLive?.active && (
-            <span className="rounded-full bg-indigo-950/60 px-2 py-0.5 text-[10px] text-indigo-300">
+            <span className="rounded-full bg-indigo-950/60 px-2 py-0.5 text-xs text-indigo-300">
               {fgLive.method ?? "MLG"}…
             </span>
           )}
@@ -262,8 +263,9 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           {t("survival.autoFallGuardLabel")}
         </label>
 
+        <Advanced id="fall">
         <div className="mb-3 grid gap-2 sm:grid-cols-3">
-          <label className="flex flex-col gap-1 text-[10px] text-zinc-500">
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
             {t("survival.minDamageHp")}
             <input
               type="number"
@@ -276,7 +278,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
               className="mono w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
             />
           </label>
-          <label className="flex flex-col gap-1 text-[10px] text-zinc-500">
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
             {t("survival.lethalMargin")}
             <input
               type="number"
@@ -291,7 +293,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
               className="mono w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
             />
           </label>
-          <label className="flex flex-col gap-1 text-[10px] text-zinc-500">
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
             {t("survival.mlgDistance")}
             <input
               type="number"
@@ -319,7 +321,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
         </label>
 
         <div className="mb-3 rounded-lg border border-emerald-900/30 bg-emerald-950/10 px-2 py-2">
-          <div className="mb-1.5 text-[10px] font-semibold tracking-wide text-emerald-400/90 uppercase">
+          <div className="mb-1.5 text-xs font-semibold tracking-wide text-emerald-400/90 uppercase">
             {t("survival.mlgReclaimTitle")}
           </div>
           <label className="mb-1.5 flex items-center gap-2 text-xs text-zinc-300">
@@ -359,10 +361,10 @@ export function SurvivalPanel({ botId }: { botId: string }) {
               {t("survival.blockCushionLabel")}
             </label>
           </div>
-          <p className="mt-1.5 text-[10px] text-zinc-600">{t("survival.reclaimHint")}</p>
+          <p className="mt-1.5 text-xs text-zinc-400">{t("survival.reclaimHint")}</p>
         </div>
 
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 px-2 py-2 text-[11px] leading-relaxed text-zinc-500">
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 px-2 py-2 text-xs leading-relaxed text-zinc-400">
           <p className="mb-1 text-zinc-400">{t("survival.materialOrderHint")}</p>
           <ul className="list-inside list-disc space-y-0.5">
             <li>
@@ -379,14 +381,15 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           {fgLive?.inventoryOptions?.length ? (
             <p className="mono mt-2 text-emerald-500/80">{t("survival.readyMaterials", { list: fgLive.inventoryOptions.join(", ") })}</p>
           ) : online ? (
-            <p className="mt-2 text-zinc-600 italic">{t("survival.noRecoveryMaterial")}</p>
+            <p className="mt-2 text-zinc-400 italic">{t("survival.noRecoveryMaterial")}</p>
           ) : null}
-          {fgLive?.lastAction ? <p className="mono mt-1 text-zinc-600">{t("survival.lastAction", { action: fgLive.lastAction })}</p> : null}
+          {fgLive?.lastAction ? <p className="mono mt-1 text-zinc-400">{t("survival.lastAction", { action: fgLive.lastAction })}</p> : null}
         </div>
+        </Advanced>
       </div>
 
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("survival.waterGuardTitle")}
         </div>
         <label className="mb-2 flex items-center gap-2 text-sm text-zinc-300">
@@ -405,7 +408,8 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           />
           {t("survival.seekNearbyLand")}
         </label>
-        <label className="mb-2 flex max-w-xs flex-col gap-1 text-[10px] text-zinc-500">
+        <Advanced id="water">
+        <label className="mb-2 flex max-w-xs flex-col gap-1 text-xs text-zinc-400">
           {t("survival.oxygenThreshold")}
           <input
             type="number"
@@ -420,11 +424,12 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             className="mono w-20 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
           />
         </label>
-        <p className="text-[11px] leading-relaxed text-zinc-500">{t("survival.waterGuardHint")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("survival.waterGuardHint")}</p>
+        </Advanced>
       </div>
 
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("survival.fireGuardTitle")}
         </div>
         <label className="mb-2 flex items-center gap-2 text-sm text-zinc-300">
@@ -451,11 +456,11 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           />
           {t("survival.extinguishWithBucket")}
         </label>
-        <p className="text-[11px] leading-relaxed text-zinc-500">{t("survival.fireGuardHint")}</p>
+        <p className="text-xs leading-relaxed text-zinc-400">{t("survival.fireGuardHint")}</p>
       </div>
 
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
+        <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
           {t("survival.bucketFillTitle")}
         </div>
         <label className="mb-2 flex items-center gap-2 text-sm text-zinc-300">
@@ -486,7 +491,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             {t("survival.lava")}
           </label>
         </div>
-        <label className="mb-2 flex max-w-[8rem] flex-col gap-1 text-[10px] text-zinc-500">
+        <label className="mb-2 flex max-w-[8rem] flex-col gap-1 text-xs text-zinc-400">
           {t("survival.scanRadius")}
           <input
             type="number"
@@ -502,7 +507,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             className="mono w-16 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500 disabled:opacity-40"
           />
         </label>
-        <p className="text-[11px] leading-relaxed text-zinc-500">
+        <p className="text-xs leading-relaxed text-zinc-400">
           <b className="font-medium text-zinc-400">{t("survival.mlgIndependentNote")}</b>{" "}
           {t("survival.mlgIndependentDesc")}
         </p>
@@ -528,7 +533,7 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           />
           {t("survival.pathPlaceBlocks")}
         </label>
-        <p className="mb-2 text-[10px] leading-relaxed text-zinc-600">{t("survival.pathBreakPlaceHint")}</p>
+        <p className="mb-2 text-xs leading-relaxed text-zinc-400">{t("survival.pathBreakPlaceHint")}</p>
         <label className="mb-2 flex items-center gap-2 text-sm text-zinc-300">
           <input
             type="checkbox"
@@ -553,8 +558,9 @@ export function SurvivalPanel({ botId }: { botId: string }) {
           />
           {t("survival.sprintJump")}
         </label>
+        <Advanced id="parkour">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="text-[10px] text-zinc-500 uppercase">{t("survival.maxGap")}</span>
+          <span className="text-xs text-zinc-400 uppercase">{t("survival.maxGap")}</span>
           {([2, 3, 4] as const).map((g) => (
             <button
               key={g}
@@ -570,12 +576,12 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             </button>
           ))}
         </div>
-        <p className="text-[11px] leading-relaxed text-zinc-500">
+        <p className="text-xs leading-relaxed text-zinc-400">
           {t("survival.parkourHint", { task: "parkour-goto" })}
         </p>
 
         <div className="mt-3 border-t border-zinc-800 pt-2">
-          <div className="mb-1.5 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">
+          <div className="mb-1.5 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
             {t("survival.edgeSafetyTitle")}
           </div>
           <label className="mb-1.5 flex items-center gap-2 text-sm text-zinc-300">
@@ -586,8 +592,9 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             />
             {t("survival.edgeScanLabel")}
           </label>
-          <p className="text-[10px] leading-relaxed text-zinc-600">{t("survival.edgeSafetyHint")}</p>
+          <p className="text-xs leading-relaxed text-zinc-400">{t("survival.edgeSafetyHint")}</p>
         </div>
+        </Advanced>
       </div>
     </div>
   );

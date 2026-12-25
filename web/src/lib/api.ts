@@ -5,6 +5,21 @@ export function setApiSocketId(id: string) {
   socketId = id;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+let onUnauthorized: () => void = () => undefined;
+/** Called when the server wants a (new) login. */
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -16,9 +31,9 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const serverMsg = (data as { error?: string }).error;
-    if (serverMsg) throw new Error(serverMsg);
-    throw new Error(`Request failed (${res.status})`);
+    const body = data as { error?: string; code?: string };
+    if (res.status === 401 && body.code === "login") onUnauthorized();
+    throw new ApiError(body.error || `Request failed (${res.status})`, res.status);
   }
   return data as T;
 }

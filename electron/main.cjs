@@ -256,6 +256,27 @@ function waitForServer(port, attempt = 0) {
 }
 
 /**
+ * On Windows safeStorage encrypts with a key of its own that Chromium writes to "Local State" some
+ * seconds after the first start. A crash before that would make every saved password unreadable, so
+ * a copy of the data key waits beside it until that file is written.
+ */
+function dropSpareKey(spare) {
+  const state = path.join(app.getPath("userData"), "Local State");
+  const check = () => {
+    try {
+      if (!JSON.parse(fs.readFileSync(state, "utf8"))?.os_crypt?.encrypted_key) return false;
+      fs.writeFileSync(spare, "0".repeat(64));
+      fs.rmSync(spare, { force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const timer = setInterval(() => check() && clearInterval(timer), 1000);
+  timer.unref?.();
+}
+
+/**
  * Data key for secrets at rest. The forked server runs as plain Node and has
  * no keychain access, so the main process keeps a random 32-byte key that is
  * itself protected by the OS keychain (safeStorage), and passes it to the
@@ -267,8 +288,21 @@ function loadSecretKey() {
       return { key: null, reason: "keychain-unavailable" };
     }
     const file = path.join(app.getPath("userData"), "secret-key.bin");
+    const spare = path.join(app.getPath("userData"), "secret-key.new");
     if (fs.existsSync(file)) {
-      const hex = safeStorage.decryptString(fs.readFileSync(file));
+      let hex;
+      try {
+        hex = safeStorage.decryptString(fs.readFileSync(file));
+        if (fs.existsSync(spare)) dropSpareKey(spare);
+      } catch (err) {
+        // the first start ended before Windows had its own key on disk
+        if (!fs.existsSync(spare)) throw err;
+        hex = fs.readFileSync(spare, "utf8").trim();
+        if (!/^[0-9a-f]{64}$/.test(hex)) throw err;
+        fs.writeFileSync(file, safeStorage.encryptString(hex), { mode: 0o600 });
+        logLine("Secret key recovered after an interrupted first start");
+        dropSpareKey(spare);
+      }
       const key = Buffer.from(hex, "hex");
       if (key.length === 32) return { key, reason: null };
       logLine("WARN: secret key file is invalid; secrets sealed with it cannot be read");
@@ -276,6 +310,10 @@ function loadSecretKey() {
     }
     const key = crypto.randomBytes(32);
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (process.platform === "win32") {
+      fs.writeFileSync(spare, key.toString("hex"), { mode: 0o600 });
+      dropSpareKey(spare);
+    }
     fs.writeFileSync(file, safeStorage.encryptString(key.toString("hex")), { mode: 0o600 });
     return { key, reason: null };
   } catch (err) {
@@ -318,10 +356,12 @@ function startServer(port) {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
     CAYA_PORT: String(port),
-    CAYA_HOST: HOST,
     CAYA_DATA_DIR: dataDir,
     CAYA_SECRET_IPC: "1"
   };
+
+  // The server decides: this computer only, or the network when that is switched on in Settings and a password is set.
+  delete env.CAYA_HOST;
 
   setSplashStatus("Launching backend…");
 

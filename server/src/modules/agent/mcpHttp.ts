@@ -1,5 +1,5 @@
 import * as crypto from "crypto";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import type { BotInstance } from "../../core/BotInstance";
 import type { BotManager } from "../../core/BotManager";
 import { createLogger } from "../../utils/logger";
@@ -37,6 +37,17 @@ export function isBrowserNavigation(req: { headers: Record<string, string | stri
   return !req.headers["mcp-session-id"] && !req.headers["mcp-protocol-version"];
 }
 
+/** Refuses callers without the key before their request body is read. */
+export function mcpKeyGate(agents: AgentService) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "POST" || !agents.tokenRequired) return next();
+    const want = Buffer.from(`Bearer ${agents.settings.mcpServer.token}`);
+    const got = Buffer.from(String(req.headers.authorization ?? ""));
+    if (agents.settings.mcpServer.token && want.length === got.length && crypto.timingSafeEqual(want, got)) return next();
+    res.status(401).json(rpcError(null, -32001, "Unauthorized: missing/invalid bearer token."));
+  };
+}
+
 export function createMcpRouter(manager: BotManager, agents: AgentService): Router {
   const r = Router();
   const sessions = new Set<string>();
@@ -46,14 +57,6 @@ export function createMcpRouter(manager: BotManager, agents: AgentService): Rout
     if (!s.enabled || !s.mcpServer.enabled) {
       res.status(403).json(rpcError(null, -32000, "MCP endpoint disabled — enable it in the panel's MCP tab."));
       return;
-    }
-    if (s.mcpServer.requireToken) {
-      const auth = String(req.headers.authorization ?? "");
-      const ok = auth === `Bearer ${s.mcpServer.token}`;
-      if (!ok) {
-        res.status(401).json(rpcError(null, -32001, "Unauthorized: missing/invalid bearer token."));
-        return;
-      }
     }
 
     const body = req.body as JsonRpcMsg | JsonRpcMsg[] | undefined;

@@ -1,11 +1,17 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { PRIORITY } from "../../core/TaskQueue";
+import { findSpot, runFishing } from "../fishing";
 import { runGoto } from "../movement";
 
 export function enqueueFish(inst: BotInstance): void {
-  inst.tasks.enqueue({ type: "fish", label: "AFK fish", priority: PRIORITY.AUTO, params: {}, requeueOnPreempt: false }, () => async (token) => {
+  inst.tasks.enqueue({ type: "fish", label: "AFK fish", priority: PRIORITY.AUTO, params: {}, requeueOnPreempt: false }, () => async (token, report) => {
     const bot = inst.bot;
     if (!bot || inst.status !== "online") throw new Error("Bot is offline.");
+    if (findSpot(bot, new Set())) {
+      await runFishing(inst, { count: 1, deposit: true }, { caught: 0, own: null }, token, report);
+      return;
+    }
+    // no open water (a small farm): throw where the bot looks now
     const rod = bot.inventory.items().find((item) => item.name === "fishing_rod");
     if (!rod) throw new Error("No fishing rod in the inventory.");
     await bot.equip(rod, "hand");
