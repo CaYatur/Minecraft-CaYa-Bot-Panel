@@ -382,6 +382,17 @@ function main() {
       ticks(1);
     }
     assert("a bot that gets on is left alone", planned === 3);
+    const hop = (n: number, step: ReturnType<typeof way.at>) => {
+      for (let i = 0; i < n; i++) {
+        if (i % 8 === 0) plan([step!, way[1]!]);
+        entity.position = new Vec3(4.5, 62 + (i % 5) / 6, 3.5);
+        ticks(1);
+      }
+    };
+    hop(20, way[0]);
+    assert("neither is one that hops for a second", planned === 3);
+    hop(20, step(4, 63, 4));
+    assert("but hopping in one place through plan after plan is not getting on", planned === 4);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));

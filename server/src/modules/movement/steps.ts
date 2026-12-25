@@ -100,10 +100,12 @@ function keepWholePaths(): void {
   };
 }
 
-/** Steps of the game without any movement, or without getting anywhere, until a step counts as failed. */
+/** Steps of the game without any movement, or without getting away from a place, until a step counts as failed. */
 const STILL = 10;
 const STILL_AT_JUMP = 24; // the jump assist has its turn first
 const NOWHERE = 30;
+/** What counts as the same place: hopping, or bobbing in vines, is getting nowhere too. */
+const samePlace = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.z - b.z) < 0.4 && Math.abs(a.y - b.y) < 0.9;
 
 const guarded = new WeakSet<Bot>();
 
@@ -121,12 +123,11 @@ export function installStepGuard(instance: BotInstance): void {
   let whole: Step[] = [];
   let start = "";
   let ground = 0;
-  let next: Step | undefined;
+  let next = "";
   let last = new Vec3(0, 0, 0);
-  let mark = last;
+  let place = last;
   let still = 0;
   let ticks = 0;
-  let nowhere = false;
 
   bot.on("path_update" as never, ((r: Found) => {
     path = r.path ?? [];
@@ -168,22 +169,26 @@ export function installStepGuard(instance: BotInstance): void {
     const pf = bot.pathfinder as unknown as { goal: unknown; isMining(): boolean; isBuilding(): boolean };
     const moved = p.distanceTo(last);
     last = p.clone();
-    if (step !== next || !step || !pf.goal || step.toBreak.length || step.toPlace.length || pf.isMining() || pf.isBuilding() || isParkourLocked(bot)) {
-      next = step;
-      mark = last;
+    if (moved >= 0.01) still = 0;
+    if (!samePlace(last, place)) {
+      place = last;
+      ticks = 0;
+    }
+    if (!pf.goal || step?.toBreak.length || step?.toPlace.length || pf.isMining() || pf.isBuilding() || isParkourLocked(bot)) {
       still = 0;
       ticks = 0;
-      nowhere = false;
       return;
     }
-    still = moved < 0.01 ? still + 1 : 0;
-    if (++ticks % NOWHERE === 0) {
-      nowhere = !step.parkour && last.distanceTo(mark) < 0.4;
-      mark = last;
-    }
-    if (still < (step.parkour ? STILL_AT_JUMP : STILL) && !nowhere) return;
+    // Still searching. Whoever follows somebody has a new plan every second and is no further for that.
+    if (!step) return;
+    if (step.hash !== next) still = 0;
+    next = step.hash;
+    if (moved < 0.01) still++;
+    if (!step.parkour) ticks++;
+    if (still < (step.parkour ? STILL_AT_JUMP : STILL) && ticks < NOWHERE) return;
     if (isAirborne(bot) || slowOrShut(at, p, step)) return;
-    next = undefined;
+    still = 0;
+    ticks = 0;
     cannot(step);
   });
 }
