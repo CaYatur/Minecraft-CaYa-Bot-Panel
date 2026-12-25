@@ -7,6 +7,7 @@ import { CHAT_LOGS_DIR } from "../config/paths";
 import { installLibraryFixes } from "./libraryFixes";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
+import { TickPacer } from "./tickPacer";
 import {
   acquireViaProxy,
   mineflayerSpeaks,
@@ -48,6 +49,7 @@ import {
 } from "../modules/chat/parse";
 import { BuildService, normalizePlaceOrder } from "../modules/build";
 import { CombatService } from "../modules/combat";
+import { rememberDamageTypes } from "../modules/combat/threats";
 import { CraftService } from "../modules/craft";
 import { FarmService } from "../modules/farm";
 import { GatherService } from "../modules/gather";
@@ -1209,7 +1211,7 @@ export class BotInstance extends EventEmitter {
     }
 
     try {
-      bot = createBot(options as unknown as Parameters<typeof createBot>[0]);
+      bot = createBot({ ...options, maxCatchupTicks: new TickPacer() } as unknown as Parameters<typeof createBot>[0]);
     } catch (err) {
       const msg = friendlyError(err);
       this.runtime.lastError = msg;
@@ -1233,6 +1235,7 @@ export class BotInstance extends EventEmitter {
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
     installLibraryFixes(bot!);
+    rememberDamageTypes(bot!);
     this.hookCommandTree(bot!);
     this.hookBotEvents(bot!);
   }

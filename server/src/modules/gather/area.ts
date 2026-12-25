@@ -6,7 +6,7 @@ import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue"
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
-import { canGetDrop, ensureToolFor, hasOpenSide, lavaBeside, toolToMake } from "./mine";
+import { canGetDrop, ensureToolFor, hasOpenSide, lavaBeside, safeUnder, toolToMake } from "./mine";
 import { isNaturalGround, runSmartCollectDrops } from "./smartGather";
 
 /**
@@ -144,16 +144,6 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
   const tell = () => report({ done: Math.min(dug, total), total: Math.max(total, dug), label: `area: ${dug} dug` });
   tell();
 
-  /** Would the bot fall far, or into lava, if the block under it were gone? */
-  const safeUnder = (p: Cell): boolean => {
-    for (let d = 1; d <= 3; d++) {
-      const b = at(p.x, p.y - d, p.z);
-      if (/lava|magma|cactus|fire/.test(b?.name ?? "")) return false;
-      if (b?.boundingBox === "block" || /water/.test(b?.name ?? "")) return true;
-    }
-    return false;
-  };
-
   const digOne = async (b: Block): Promise<boolean> => {
     const key = keyOf(b.position);
     if (bot.game?.gameMode !== "creative" && !canGetDrop(bot, b)) {
@@ -206,7 +196,7 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
           if (!b || empty(b) || !hasOpenSide(at, p)) continue;
           // the body rests on up to four blocks
           const under = y < feet.y && y >= feet.y - 1.01 && Math.abs(x + 0.5 - feet.x) < 0.8 && Math.abs(z + 0.5 - feet.z) < 0.8;
-          if (under && !safeUnder(p)) continue;
+          if (under && !safeUnder(at, p)) continue;
           found.push({ b, rank: (under ? 1_000 : 0) - (y - lo) * 10 + d });
         }
     found.sort((a, c) => a.rank - c.rank);

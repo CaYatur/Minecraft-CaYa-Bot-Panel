@@ -91,7 +91,9 @@ export class SurvivalService {
     if (food >= 20) return false;
     // combatte: sadece can kritikse ye (silahı kaptırmasın)
     if (combatBusy && (health > 8 || this.instance.combat.enemyWithin(8))) return false;
-    if (food > threshold && !(combatBusy && health <= 8)) return false;
+    // below 18 nothing heals: a hurt bot eats before the next fight, not during it
+    const wounded = health <= 13 && food < 18;
+    if (food > threshold && !wounded && !(combatBusy && health <= 8)) return false;
     if (Date.now() - this.lastEatAt < 2500) return false;
 
     return this.eatBest();

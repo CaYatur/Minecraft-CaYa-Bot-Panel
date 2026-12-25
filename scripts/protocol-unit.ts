@@ -5,6 +5,7 @@
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
 import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
+import { TickPacer } from "../server/src/core/tickPacer";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
 
 let failures = 0;
@@ -109,7 +110,39 @@ const control = (patch: Record<string, boolean> = {}) => ({
 });
 const flush = () => new Promise<void>((r) => setImmediate(r));
 
+/** The library's own loop around its steps, on a clock of ours. Answers the steps made in each call. */
+function pacerChecks() {
+  const run = (calls: number[], work = 0) => {
+    let now = 0;
+    let last = 0;
+    let debt = 0;
+    const limit = new TickPacer(() => now) as unknown as number;
+    return calls.map((at) => {
+      now = Math.max(now, at);
+      debt += now - last;
+      last = now;
+      let steps = 0;
+      while (debt >= 50) {
+        now += work;
+        debt -= 50;
+        steps++;
+        if (steps >= limit) break;
+      }
+      return steps;
+    });
+  };
+  const sum = (l: number[]) => l.reduce((a, b) => a + b, 0);
+  const every = (ms: number, from: number, to: number) => Array.from({ length: Math.floor((to - from) / ms) }, (_, i) => from + (i + 1) * ms);
+  const calm = sum(run(every(62, 0, 10_000)));
+  assert("a slow timer still gives twenty steps a second", calm >= 198 && calm <= 200, `${calm} in 10 s`);
+  const after = run([...every(50, 0, 1_000), ...every(50, 4_000, 6_000)]);
+  assert("a pause of three seconds is made up for by three steps at most", after[20] === 3 && sum(after.slice(21)) <= 40, after.slice(18, 30).join(" "));
+  const busy = sum(run(every(50, 0, 10_000), 40));
+  assert("steps that take long themselves do not add up either", busy <= 201, `${busy} in 10 s`);
+}
+
 async function main() {
+  pacerChecks();
   console.log("— protocol compat unit —\n");
 
   const v26 = compatInfoFor("26.1");

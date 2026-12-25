@@ -17,6 +17,8 @@ interface Options {
   maxDistance?: number;
   count?: number;
   useExtraInfo?: boolean | Match;
+  /** Asked about every matching place before its block is read; see quickLook. */
+  cell?: (x: number, y: number, z: number) => boolean;
 }
 interface Column {
   sections: ({ palette?: number[] | null } | null | undefined)[];
@@ -29,6 +31,36 @@ interface BotLike {
   world: { getColumn(x: number, z: number): Column | null | undefined };
   blockAt(pos: Vec3, extraInfos?: boolean): BlockLike | null;
   findBlocks(options: Options): Vec3[];
+}
+
+type Seen = { name: string; boundingBox: string };
+const kindsOf = new WeakMap<object, Map<number, Seen>>();
+
+/**
+ * Name and shape of a place, and nothing else. A search through solid rock asks some hundred
+ * thousand times what lies beside a stone; with whole blocks that held up every bot for half a second.
+ */
+export function quickLook(target: Bot): (x: number, y: number, z: number) => Seen | null {
+  const bot = target as unknown as BotLike;
+  let kinds = kindsOf.get(bot);
+  if (!kinds) kindsOf.set(bot, (kinds = new Map()));
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Block = require("prismarine-block")(bot.registry) as { fromStateId(state: number, biome: number): BlockLike & Seen };
+  const cell = { x: 0, y: 0, z: 0 };
+  let [cx, cz] = [NaN, NaN];
+  let column: Column | null | undefined;
+  return (x, y, z) => {
+    if (x >> 4 !== cx || z >> 4 !== cz) column = bot.world.getColumn((cx = x >> 4), (cz = z >> 4));
+    if (!column) return null;
+    [cell.x, cell.y, cell.z] = [x & 15, y, z & 15];
+    const state = column.getBlockStateId(cell);
+    let seen = kinds!.get(state);
+    if (!seen) {
+      const { name, boundingBox } = Block.fromStateId(state, 0);
+      kinds!.set(state, (seen = { name, boundingBox }));
+    }
+    return seen;
+  };
 }
 
 /** How far the nearest cell of a section is along one axis. */
@@ -101,6 +133,7 @@ export function installNearestBlocks(target: Bot): void {
               cell.z = z;
               if (!possible(s.column.getBlockStateId(cell))) continue;
             }
+            if (options.cell && !options.cell(s.x + x, s.y + y, s.z + z)) continue;
             const p = new Vec3(s.x + x, s.y + y, s.z + z);
             if (full(p)) found.push({ p, d });
           }

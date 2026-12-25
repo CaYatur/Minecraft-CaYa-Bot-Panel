@@ -42,7 +42,8 @@ export class SearchBudget {
     this.saved = Math.min(TOTAL_MS, this.saved + Math.max(0, now - this.at) * (several ? SEVERAL : ALONE));
     this.at = now;
     // a caller that names a longer time wants its answer in one go
-    if (!several || asked > TOTAL_MS) return asked;
+    if (asked > TOTAL_MS) return asked;
+    if (!several) return Math.min(asked, Math.max(LEAST_MS, this.saved));
     return Math.min(asked, Math.max(LEAST_MS, Math.min(this.saved, TOTAL_MS / this.last.size)));
   }
 
