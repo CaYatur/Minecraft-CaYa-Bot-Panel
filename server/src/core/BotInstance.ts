@@ -48,6 +48,7 @@ import {
 } from "../modules/chat/parse";
 import { BuildService, normalizePlaceOrder } from "../modules/build";
 import { CombatService } from "../modules/combat";
+import { rememberDamageTypes } from "../modules/combat/threats";
 import { CraftService } from "../modules/craft";
 import { FarmService } from "../modules/farm";
 import { GatherService } from "../modules/gather";
@@ -1233,6 +1234,7 @@ export class BotInstance extends EventEmitter {
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
     installLibraryFixes(bot!);
+    rememberDamageTypes(bot!);
     this.hookCommandTree(bot!);
     this.hookBotEvents(bot!);
   }

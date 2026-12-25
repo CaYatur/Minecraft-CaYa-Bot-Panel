@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import type { CombatConfig } from "../../types";
 import type { TaskToken } from "../../core/TaskQueue";
 import { payForRunningBlow } from "../../core/protocolCompat";
-import { bestAim, isSwelling, rayToBody, safeStep, standOff } from "./tactics";
+import { bestAim, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "./tactics";
 import { isPlayerEntity } from "./mobs";
 import { cooldownMsForWeapon } from "./weapons";
 
@@ -47,7 +47,7 @@ export function inMeleeRange(bot: Bot, entity: Entity, reach: number): boolean {
  * Point sampling misses 0.125-thick panes (issue #8). A hit before the
  * entity means the swing is blocked.
  */
-function clearRay(bot: Bot, from: Vec3, to: Vec3): boolean {
+export function clearRay(bot: Bot, from: Vec3, to: Vec3): boolean {
   const dist = from.distanceTo(to);
   if (!Number.isFinite(dist)) return false; // NaN direction never ends the raycast (#44)
   if (dist < 0.12) return true;
@@ -159,8 +159,8 @@ export type AttackResult =
   | { ok: false; reason: "range" | "los" | "cancelled" | "offline" | "error"; detail?: string };
 
 const TICK_MS = 50;
-/** A jump rises for six ticks; a blow after that, on the way down, is a critical one. */
-const CRIT_LEAD_MS = 330;
+/** A jump rises for six ticks; a blow after that, on the way down, is a critical one: half as much again. */
+const CRIT_LEAD_MS = 390;
 /** Past the end of the cooldown, how long the bot waits for the enemy to come within reach. */
 const PATIENCE_MS = 450;
 
@@ -192,7 +192,8 @@ export async function tryRealisticAttack(
   entity: Entity,
   cfg: CombatConfig,
   lastSwingAt: { t: number },
-  token?: TaskToken
+  token?: TaskToken,
+  crowd?: () => Vec3[]
 ): Promise<AttackResult> {
   if (!bot.entity || token?.cancelled) return { ok: false, reason: "cancelled" };
   const reach = cfg.reach ?? 3;
@@ -200,15 +201,20 @@ export async function tryRealisticAttack(
   if (!hasLineOfSight(bot, entity)) return { ok: false, reason: "los", detail: "Line of sight blocked (wall/blocks)" };
 
   const modern = isModernCombat(bot);
-  const ready = Math.max(Date.now(), lastSwingAt.t + cooldownMsForWeapon(bot.heldItem?.name, modern, cfg.cpsCap ?? 8));
+  const cooldown = cooldownMsForWeapon(bot.heldItem?.name, modern, cfg.cpsCap ?? 8);
+  const ready = Math.max(Date.now(), lastSwingAt.t + cooldown);
   const turn = cfg.turnSpeedDegPerTick ?? 30;
   // a player reaches as far as the bot: a blow at a run throws them back, and the weapon is ready again when they return
   const duel = isPlayerEntity(entity);
   const hold = standOff(entity);
   const patience = duel ? 2 * PATIENCE_MS : PATIENCE_MS;
-  const wantCrit = !duel && Boolean(cfg.jumpCrit) && modern && Math.random() < 0.85;
+  // with a slow weapon there is time for a jump between two blows against a player too, and it counts for more than the push
+  const slow = cooldown > 800;
+  const wantCrit = (!duel || slow) && Boolean(cfg.jumpCrit) && modern && Math.random() < 0.85;
+  const running = duel && !wantCrit;
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
   let jumpedAt = 0;
+  let lastY = bot.entity.position.y;
   let ranAt = 0;
 
   try {
@@ -236,19 +242,36 @@ export async function tryRealisticAttack(
       const close = duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
       const back = facing && close && (!grounded || safeStep(at, me, -ux, -uz));
       const forward = facing && !back && (charge ? apart > 1 : duel ? apart > 4 : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
-      bot.setControlState("back", back);
-      bot.setControlState("forward", forward);
-      bot.setControlState("sprint", duel && forward);
+      const others = duel ? [] : (crowd?.() ?? []);
+      if (others.length) {
+        // between several of them: out of their arms while the weapon recovers, whichever way that is
+        let way = wayOut(me, others, back ? { x: -ux, z: -uz } : forward ? { x: ux, z: uz } : { x: 0, z: 0 });
+        if (way && grounded && !safeStep(at, me, way.x, way.z)) {
+          const turned = [{ x: -way.z, z: way.x }, { x: way.z, z: -way.x }];
+          way = turned.find((w) => safeStep(at, me, w.x, w.z)) ?? null;
+        }
+        const keys = keysFor(bot.entity.yaw, way);
+        for (const key of ["forward", "back", "left", "right"] as const) bot.setControlState(key, keys[key]);
+      } else {
+        bot.setControlState("back", back);
+        bot.setControlState("forward", forward);
+        bot.setControlState("left", false);
+        bot.setControlState("right", false);
+      }
+      bot.setControlState("sprint", duel && forward && !(wantCrit && (jumpedAt > 0 || apart < 4)));
 
-      if (wantCrit && !jumpedAt && grounded && left > 0 && left <= CRIT_LEAD_MS && apart < hold + 1 && !at(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z))?.boundingBox?.startsWith("block")) {
+      if (wantCrit && !jumpedAt && grounded && left <= CRIT_LEAD_MS && (left > 0 || !inReach) && apart < hold + 1 && !at(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z))?.boundingBox?.startsWith("block")) {
         jumpedAt = now;
         bot.setControlState("jump", true);
       } else if (jumpedAt && now - jumpedAt >= TICK_MS) bot.setControlState("jump", false);
 
-      if (forward && duel) ranAt ||= now;
+      if (forward && running) ranAt ||= now;
       else ranAt = 0;
-      const windup = duel && grounded && (!ranAt || now - ranAt < 2 * TICK_MS) && left > -200;
-      const rising = jumpedAt > 0 && !grounded && (bot.entity.velocity?.y ?? 0) > -0.05 && now - jumpedAt < 450;
+      const windup = running && grounded && (!ranAt || now - ranAt < 2 * TICK_MS) && left > -200;
+      // the game counts the way down it has been told of, not the one that is about to begin
+      const falling = !grounded && me.y < lastY - 0.02;
+      lastY = me.y;
+      const rising = jumpedAt > 0 && !falling && now - jumpedAt < (grounded ? 150 : 550);
       if (left <= 0 && !rising && !windup && inReach && off < 0.25 && hasLineOfSight(bot, entity)) {
         bot.setControlState("back", false);
         strike(bot, entity);
@@ -261,7 +284,7 @@ export async function tryRealisticAttack(
   } catch (e) {
     return { ok: false, reason: "error", detail: e instanceof Error ? e.message : String(e) };
   } finally {
-    for (const key of ["back", "forward", "sprint", "jump"] as const) bot.setControlState(key, false);
+    for (const key of ["back", "forward", "left", "right", "sprint", "jump"] as const) bot.setControlState(key, false);
   }
 }
 

@@ -100,6 +100,33 @@ export function isSwelling(e: Entity, version: string): boolean {
   return meta(e, fuse) === 1 || lit === true || lit === 1;
 }
 
+/**
+ * Which way to step among several enemies: away from each that is near, more from the nearer ones.
+ * pull is what the one that is being fought asks for (towards it, away from it, or nothing).
+ */
+export function wayOut(me: Vec3, others: readonly Vec3[], pull: { x: number; z: number }, room = 3.2): { x: number; z: number } | null {
+  let { x, z } = pull;
+  for (const o of others) {
+    const dx = me.x - o.x;
+    const dz = me.z - o.z;
+    const d = Math.hypot(dx, dz);
+    if (d >= room || d < 0.01) continue;
+    const push = Math.min(1.6, (room - d) * 1.4);
+    x += (dx / d) * push;
+    z += (dz / d) * push;
+  }
+  const n = Math.hypot(x, z);
+  return n < 0.35 ? null : { x: x / n, z: z / n };
+}
+
+/** The keys that walk that way while the eyes stay on the enemy. */
+export function keysFor(yaw: number, way: { x: number; z: number } | null): { forward: boolean; back: boolean; left: boolean; right: boolean } {
+  if (!way) return { forward: false, back: false, left: false, right: false };
+  const ahead = -Math.sin(yaw) * way.x - Math.cos(yaw) * way.z;
+  const aside = Math.cos(yaw) * way.x - Math.sin(yaw) * way.z; // to the right
+  return { forward: ahead > 0.38, back: ahead < -0.38, right: aside > 0.38, left: aside < -0.38 };
+}
+
 type LookAt = (x: number, y: number, z: number) => { name: string; boundingBox: string } | null | undefined;
 const BAD = /lava|fire|magma|cactus|berry|powder_snow|wither_rose|campfire|web|water/;
 

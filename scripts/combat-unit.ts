@@ -1,7 +1,10 @@
 /** Fighting: reach, aim, footwork, signs of the enemy (server/src/modules/combat/tactics.ts). No Minecraft server. */
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
-import { aimBow, bestAim, GoalAway, isDrawing, isSwelling, rayToBody, safeStep, standOff } from "../server/src/modules/combat/tactics";
+import { isCalm, isHostileMob } from "../server/src/modules/combat/mobs";
+import { guessAttacker, offAim, ThreatBook } from "../server/src/modules/combat/threats";
+import { aimBow, bestAim, GoalAway, isDrawing, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "../server/src/modules/combat/tactics";
 
 const ok = (name: string, run: () => void) => {
   run();
@@ -81,6 +84,72 @@ ok("away means away from all of them", () => {
 ok("out of the reach of a zombie, inside the reach of the sword", () => {
   assert.ok(standOff(mob("zombie")) > 2.3 && standOff(mob("zombie")) < 3.1);
   assert.ok(standOff(mob("creeper")) > 3);
+});
+
+/** a body with a look: yaw 0 faces -z, as the library counts */
+const someone = (id: number, x: number, z: number, more: object = {}) => ({ id, position: new Vec3(x, 64, z), yaw: 0, pitch: 0, width: 0.6, height: 1.8, isValid: true, metadata: [], ...more }) as never;
+const facing = (x: number, z: number, tx: number, tz: number) => ({ yaw: Math.atan2(-(tx - x), -(tz - z)) });
+
+ok("only somebody who can have done it is blamed for a blow", () => {
+  const victim = someone(1, 0, 0, { username: "ward" });
+  const friend = someone(2, 2, 0, { username: "friend", ...facing(2, 0, 9, 0) });
+  const foe = someone(3, 0, 3, { username: "foe", ...facing(0, 3, 0, 0) });
+  const swung = (ids: number[]) => (e: { id: number }) => (ids.includes(e.id) ? 100 : Infinity);
+  const see = () => true;
+  assert.ok(offAim(foe, victim) < 0.4 && offAim(friend, victim) > 2.5);
+  assert.equal(guessAttacker(victim, [friend, foe], swung([]) as never, see), null, "a fall next to two players");
+  assert.equal(guessAttacker(victim, [friend, foe], swung([2]) as never, see), null, "the friend digs, looking away");
+  assert.equal(guessAttacker(victim, [friend, foe], swung([2, 3]) as never, see), foe);
+  assert.equal(guessAttacker(victim, [friend, foe], swung([3]) as never, () => false), null, "through a wall");
+  const archer = someone(4, 0, 20, { username: "archer", heldItem: { name: "bow" }, ...facing(0, 20, 0, 0) });
+  assert.equal(guessAttacker(victim, [friend, archer], swung([]) as never, see), archer);
+  const zombie = someone(5, 1, 1, { name: "zombie" });
+  assert.equal(guessAttacker(victim, [friend, zombie], swung([]) as never, see), zombie);
+  const wolf = someone(6, 1, 1, { name: "wolf", ...facing(1, 1, 5, 5) });
+  assert.equal(guessAttacker(victim, [wolf], swung([]) as never, see), null, "a wolf that only stands there");
+});
+
+ok("the game's word on who hit whom comes before any guess", () => {
+  const client = new EventEmitter();
+  const [me, foe] = [someone(1, 0, 0), someone(7, 1, 0, { name: "zombie" })];
+  const blows: Array<{ attacker: unknown }> = [];
+  const book = new ThreatBook({ _client: client, entities: { 1: me, 7: foe }, world: {} } as never, (b) => void blows.push(b));
+  client.emit("damage_event", { entityId: 1, sourceCauseId: 8, sourceTypeId: 0 });
+  assert.equal(blows.length, 1);
+  assert.equal(blows[0]!.attacker, foe);
+  assert.equal(book.has(foe), false);
+  book.mark(foe);
+  assert.ok(book.has(foe) && book.hitAgo(foe) < 500);
+  assert.equal(book.has(someone(8, 1, 0, { name: "zombie" })), false, "another zombie is another zombie");
+  book.close();
+  assert.equal(client.listenerCount("damage_event"), 0);
+});
+
+ok("an enderman is left alone until it is provoked, old names are known", () => {
+  const keys = ["a", "b", "creepy"];
+  assert.equal(isCalm(mob("enderman", { 2: false }), keys), true);
+  assert.equal(isCalm(mob("enderman", { 2: true }), keys), false);
+  assert.equal(isCalm(mob("zombie"), keys), false);
+  for (const n of ["CaveSpider", "LavaSlime", "vindication_illager", "minecraft:parched"]) assert.ok(isHostileMob(n), n);
+  assert.equal(isHostileMob("wolf"), false);
+});
+
+ok("between several enemies the feet go where there is room, whichever way the eyes look", () => {
+  const me = new Vec3(0, 64, 0);
+  assert.equal(wayOut(me, [new Vec3(9, 64, 0)], { x: 0, z: 0 }), null);
+  const way = wayOut(me, [new Vec3(1.5, 64, 0), new Vec3(1, 64, 1.2)], { x: 0, z: 0 })!;
+  assert.ok(way.x < 0 && way.z < 0);
+  for (const yaw of [0, 0.7, 1.6, 2.4, 3.1, -0.9, -2.2])
+    for (const a of [0, 0.8, 1.7, 2.9, -1.2]) {
+      const want = { x: Math.cos(a), z: Math.sin(a) };
+      const k = keysFor(yaw, want);
+      // the way the keys push, as the game adds them up
+      const f = Number(k.forward) - Number(k.back);
+      const r = Number(k.right) - Number(k.left);
+      const x = -Math.sin(yaw) * f + Math.cos(yaw) * r;
+      const z = -Math.cos(yaw) * f - Math.sin(yaw) * r;
+      assert.ok((x * want.x + z * want.z) / Math.hypot(x, z) > 0.9, `${yaw} ${a}`);
+    }
 });
 
 console.log("\ncombat passed");
