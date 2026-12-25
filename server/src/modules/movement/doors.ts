@@ -27,16 +27,17 @@ function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
 
+/** Before 1.13 the oak one is called just "fence_gate". */
 export function isWoodenOpenableBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name || name.includes("iron_")) return false;
-  return name.endsWith("_door") || name.endsWith("_fence_gate") || name.endsWith("_trapdoor");
+  return name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("_trapdoor");
 }
 
 function isDoorOrGateBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name) return false;
-  if (name.endsWith("_fence_gate") && !name.includes("iron_")) return true;
+  if (name.endsWith("fence_gate") && !name.includes("iron_")) return true;
   return name.endsWith("_door");
 }
 
@@ -559,6 +560,8 @@ export function installDoorMovementAssist(bot: Bot): void {
       }
     }
 
+    // it stands still on purpose while it digs; pushed on, it left the dig and walked along the wall and over the edge
+    if (bot.targetDigBlock) lastProgressAt = now;
     const stalled = now - lastProgressAt >= STALL_MS;
     if (!stalled) return;
     if (now - lastProgressAt >= 2800) {
@@ -764,7 +767,7 @@ export function patchMovementsForDoors(bot: Bot, movements: object): void {
     if (!b?.name) return b;
     const name = b.name.toLowerCase();
     if (name.includes("iron_") && name.endsWith("_trapdoor")) return b;
-    const doorOrGate = name.endsWith("_door") || (name.endsWith("_fence_gate") && !name.includes("iron_"));
+    const doorOrGate = name.endsWith("_door") || (name.endsWith("fence_gate") && !name.includes("iron_"));
     const trap = name.endsWith("_trapdoor");
     if (!doorOrGate && !trap) return b;
     const open = propsOf(b as { getProperties?: () => unknown }).open === true;

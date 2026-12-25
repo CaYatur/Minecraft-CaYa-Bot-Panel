@@ -293,7 +293,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   if (canOpenDoors) {
     for (const block of registry.blocksArray) {
       const name = block.name.toLowerCase();
-      const openable = (name.endsWith("_door") || name.endsWith("_fence_gate") || name.endsWith("_trapdoor")) && !name.includes("iron_");
+      const openable = (name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("_trapdoor")) && !name.includes("iron_");
       if (openable) movements.openable.add(block.id);
     }
     // Pathfinder always safeOrBreaks the HEAD cell (upper door half) before

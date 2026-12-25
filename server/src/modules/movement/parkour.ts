@@ -232,7 +232,7 @@ function isOpenableCell(bot: Bot, x: number, y: number, z: number): boolean {
     const b = bot.blockAt(v3(x, y + dy, z));
     const n = String(b?.name ?? "").toLowerCase();
     if (!n || n.includes("iron_")) continue;
-    if (n.endsWith("_door") || n.endsWith("_fence_gate") || n.endsWith("_trapdoor")) return true;
+    if (n.endsWith("_door") || n.endsWith("fence_gate") || n.endsWith("_trapdoor")) return true;
   }
   return false;
 }

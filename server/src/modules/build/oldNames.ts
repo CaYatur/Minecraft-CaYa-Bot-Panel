@@ -137,27 +137,15 @@ function extraOf(block: Block): Record<string, unknown> | null {
   return value ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, v?.value])) : null;
 }
 
-/** What a block is called today, and its state as far as the old block has one. */
+/** What a block is called today, and its state as far as the old block has one. Doors are whole already, see core/oldDoors.ts. */
 function todayOf(bot: Bot, game: OldGame, block: Block): { name: string; properties: Props } {
   const { waterlogged: _, ...properties } = block.getProperties() as Props;
   const plain = (b: Block) => game.blocks.get(`${b.type}:${b.metadata}`) ?? game.blocks.get(`${b.type}:0`) ?? b.name;
-  const beside = (dy: number) => {
-    const b = bot.blockAt(block.position.offset(0, dy, 0));
-    return b?.type === block.type ? b : null;
-  };
   const name = plain(block);
-  if (name.endsWith("_door")) {
-    // the lower half knows facing and open, the upper one hinge and powered
-    const lower = properties.half === "lower";
-    const other = beside(lower ? 1 : -1)?.getProperties() as Props | undefined;
-    for (const k of lower ? ["hinge", "powered"] : ["facing", "open"]) {
-      if (other && other.half !== properties.half) properties[k] = other[k]!;
-      else delete properties[k];
-    }
-  } else if (properties.half === "upper") {
+  if (block.type === 175 && properties.half === "upper") {
     // only the lower half of a tall flower knows which one it is
-    const below = beside(-1);
-    if (below) return { name: plain(below), properties };
+    const below = bot.blockAt(block.position.offset(0, -1, 0));
+    if (below?.type === 175) return { name: plain(below), properties };
   } else if (/(^|_)chest$/.test(name)) {
     delete properties.type; // two side by side are always one
   } else if (properties.face === "floor" || properties.face === "ceiling") {

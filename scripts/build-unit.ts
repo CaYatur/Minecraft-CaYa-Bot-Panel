@@ -46,7 +46,9 @@ import {
   yawOfCardinal,
   type Offset
 } from "../server/src/modules/build/attach";
+import { installBlockCache } from "../server/src/core/blockCache";
 import { handUser, takeHand, withHand } from "../server/src/core/hand";
+import { installOldDoors } from "../server/src/core/oldDoors";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
@@ -903,6 +905,85 @@ async function schematicFiles() {
   assert("own blocks: item names stay, nonsense is reported", names(own) === "redstone,stone" && own.unknown?.nonsense === 1 && own.width === 3, names(own));
 }
 
+/** Before 1.13 each half of a door knew half of it. Put together they have to look and act like a door of today. */
+function oldDoors() {
+  const today = require("prismarine-block")("1.16.5");
+  const sides = ["east", "south", "west", "north"];
+  for (const v of ["1.8.8", "1.12.2"]) {
+    const registry = require("prismarine-registry")(v);
+    const world = new (require("prismarine-world")(v))(null, null).sync;
+    world.setColumn(0, 0, new (require("prismarine-chunk")(v))(null));
+    const put = (x: number, y: number, z: number, id: number, data = 0) => {
+      world.setBlockType(new Vec3(x, y, z), id);
+      world.setBlockData(new Vec3(x, y, z), data);
+    };
+    const bot = { registry, world, blockAt: (p: Vec3) => world.getBlock(p) } as unknown as Bot;
+    installBlockCache(bot);
+    const kept = bot.blockAt;
+    installOldDoors(bot);
+
+    const wrong: string[] = [];
+    // read again and again, as the route finder does: a kept half has to follow the other one
+    for (const id of [64, 71, 197])
+      for (let low = 0; low < 8; low++)
+        for (let top = 0; top < 4; top++) {
+          put(4, 5, 4, id, low);
+          put(4, 6, 4, id, top + 8);
+          for (const half of ["lower", "upper"]) {
+            const wanted = { facing: sides[low & 3], half, hinge: top & 1 ? "right" : "left", open: low > 3, powered: top > 1 };
+            const seen = bot.blockAt(new Vec3(4, half === "lower" ? 5 : 6, 4), false)!;
+            const now = seen.getProperties() as Record<string, unknown>;
+            const like = today.fromProperties("oak_door", wanted, 0);
+            if (JSON.stringify(seen.shapes) !== JSON.stringify(like.shapes) || Object.entries(wanted).some(([k, x]) => now[k] !== x)) wrong.push(`${id} ${low} ${top} ${half}`);
+          }
+        }
+    assert(`${v}: a door has the shape and the state of a door of today`, wrong.length === 0, wrong.slice(0, 6).join(", "));
+
+    const turned: string[] = [];
+    for (const id of [107, 183, 187])
+      for (let data = 0; data < 16; data++) {
+        put(4, 5, 4, id, data);
+        const wanted = { facing: ["south", "west", "north", "east"][data & 3], open: (data & 4) > 0, powered: data > 7, in_wall: false };
+        const seen = bot.blockAt(new Vec3(4, 5, 4), false)!;
+        const now = seen.getProperties() as Record<string, unknown>;
+        const like = today.fromProperties("oak_fence_gate", wanted, 0);
+        if (JSON.stringify(seen.shapes) !== JSON.stringify(like.shapes) || Object.entries(wanted).some(([k, x]) => now[k] !== x)) turned.push(`${id} ${data}`);
+      }
+    assert(`${v}: and so has a gate`, turned.length === 0, turned.slice(0, 6).join(", "));
+
+    put(4, 5, 4, 64, 7);
+    put(4, 6, 4, 0);
+    const alone = bot.blockAt(new Vec3(4, 5, 4))!.getProperties() as Record<string, unknown>;
+    assert(`${v}: half a door says only what it knows`, alone.facing === "north" && alone.open === true && alone.hinge === undefined, JSON.stringify(alone));
+
+    put(8, 5, 8, 96, 4);
+    const trapdoor = new Vec3(8, 5, 8);
+    assert(`${v}: all other blocks are left as they are`, bot.blockAt(trapdoor, false) === kept(trapdoor, false) && (bot.blockAt(trapdoor)!.getProperties() as Record<string, unknown>).open === "true");
+
+    // a bot in a corridor with the door across it
+    for (let x = 0; x < 9; x++) for (let z = 0; z < 16; z++) for (let y = 4; y < 8; y++) put(x, y, z, y === 4 || x !== 4 ? 1 : 0);
+    const { Physics, PlayerState } = require("prismarine-physics");
+    const physics = Physics(registry, { getBlock: (p: Vec3) => bot.blockAt(p, false) });
+    const walk = (low: number, top: number) => {
+      put(4, 5, 8, 64, low);
+      put(4, 6, 8, 64, top);
+      const entity = { position: new Vec3(4.5, 5, 5.5), velocity: new Vec3(0, 0, 0), onGround: true, yaw: Math.PI, pitch: 0, effects: {}, attributes: {} };
+      const walker = { entity, jumpTicks: 0, jumpQueued: false, inventory: { slots: [] }, version: v, registry, game: { gameMode: "survival" }, fireworkRocketDuration: 0 };
+      const keys = { forward: true, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+      for (let i = 0; i < 40; i++) physics.simulatePlayer(new PlayerState(walker, keys), { getBlock: (p: Vec3) => bot.blockAt(p, false) }).apply(walker);
+      return entity.position.z > 10;
+    };
+    const ways = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((low) => [8, 9].map((top) => [low, top, walk(low, top)] as const));
+    // across the corridor stands a door that is shut and faces along it, or open and faces across it
+    const open = ways.filter(([low, , through]) => through !== ((low & 1) === (low > 3 ? 1 : 0)));
+    assert(`${v}: a bot walks through a door that is not in its way, and through no other`, open.length === 0, open.map((w) => w.join(" ")).join(", "));
+  }
+  const bot = { registry: require("prismarine-registry")("1.13.2"), blockAt: () => null } as unknown as Bot;
+  const before = bot.blockAt;
+  installOldDoors(bot);
+  assert("from 1.13 on blocks are read as before", bot.blockAt === before);
+}
+
 /** Before 1.13 the game knew blocks by a number and a data value. The build sees them under the names of today. */
 async function oldServers() {
   type Entry = { name: string; id: number; metadata: number };
@@ -935,11 +1016,16 @@ async function oldServers() {
       heldItem: null as unknown,
       name: "bot",
       inventory: { slots: [] as unknown[], items: () => real.inventory.slots.filter(Boolean) },
+      world: {
+        getBlockType: ({ x, y, z }: Vec3) => (cells.get(String(new Vec3(x, y, z))) as { type: number } | undefined)?.type ?? 0,
+        getBlockData: ({ x, y, z }: Vec3) => (cells.get(String(new Vec3(x, y, z))) as { metadata: number } | undefined)?.metadata ?? 0
+      },
       blockAt: (p: Vec3) => cells.get(String(p)) ?? null,
       equip(item: unknown) {
         given.push(item, this);
       }
     };
+    installOldDoors(real as never);
     const instance = { bot: real } as never;
     const bot = (viewOf(instance) as unknown as { bot: Bot }).bot;
     const known = knownBefore113(registry)!;
@@ -1152,6 +1238,7 @@ async function main() {
   assert("the best weapon ignores a banned sword", pickBestWeaponName(["diamond_sword", "iron_pickaxe", "dirt"], ["diamond_sword"]) === "iron_pickaxe");
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
+  oldDoors();
   await oldServers();
   await schematicFiles();
   towers();

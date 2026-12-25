@@ -46,10 +46,12 @@ const assert = (name: string, cond: boolean, detail?: string) => (cond ? ok(name
 /**
  * A bot in front of a door, or in it, with its route. Returns how often the door assist clicks a door in one step.
  * The door is in 0,0 and faces south: shut it blocks north-south. Walls west and east of it unless `open` ground.
+ * With `digs` set the bot still stands there a second later, digging or not: is it pushed on?
  */
-function doorClicks(at: [number, number], route: Array<[number, number]>, o: { doors?: Record<string, boolean>; ground?: boolean; gate?: boolean } = {}): { clicks: number; isOpen: boolean } {
+function doorClicks(at: [number, number], route: Array<[number, number]>, o: { doors?: Record<string, boolean>; ground?: boolean; gate?: boolean; digs?: boolean } = {}): { clicks: number; isOpen: boolean; pushed: boolean } {
   const doors = new Map(Object.entries(o.doors ?? { "0,0": false }));
   let clicks = 0;
+  let pushed = false;
   const blockAt = (p: Vec3) => {
     const { x, y, z } = p.floored();
     const key = `${x},${z}`;
@@ -63,7 +65,10 @@ function doorClicks(at: [number, number], route: Array<[number, number]>, o: { d
     entity: { position: new Vec3(at[0] + 0.5, 64, at[1] + 0.5), yaw: 0, onGround: true },
     pathfinder: { goal: { x: goal[0] + 0.5, y: 64, z: goal[1] + 0.5 } },
     blockAt,
-    setControlState: () => {},
+    targetDigBlock: o.digs ? {} : null,
+    setControlState: (key: string, on: boolean) => {
+      if (key === "forward" && on) pushed = true;
+    },
     lookAt: () => {},
     activateBlock: async (b: { position: Vec3 }) => {
       clicks++;
@@ -74,7 +79,13 @@ function doorClicks(at: [number, number], route: Array<[number, number]>, o: { d
   installDoorMovementAssist(bot as never);
   bot.emit("path_update", { path: route.map(([x, z]) => ({ x: x + 0.5, y: 64, z: z + 0.5 })) });
   bot.emit("physicsTick");
-  return { clicks, isOpen: doors.get("0,0")! };
+  if (o.digs !== undefined) {
+    const { now } = Date;
+    Date.now = () => now() + 1000;
+    bot.emit("physicsTick");
+    Date.now = now;
+  }
+  return { clicks, isOpen: doors.get("0,0")!, pushed };
 }
 
 function doors() {
@@ -98,6 +109,8 @@ function doors() {
   assert("not when the other half stands open", never([0, 0], [[1, -1], [1, -2]], pair(false, true)));
   assert("a gate is opened on a straight way and on one that turns", once([0, 1], [[0, 0], [0, -1]], { gate: true }) && once([0, 1], [[0, 0], [1, -1]], { gate: true }));
   assert("an open gate is left alone", never([0, 1], [[0, 0], [1, -1]], { gate: true, ...open }));
+  const pushed = (digs: boolean) => doorClicks([0, 1], [[0, 0], [0, -1]], { digs, ...open }).pushed;
+  assert("a bot that got stuck in front of a door is pushed on, one that stands there and digs is not", pushed(false) && !pushed(true));
 }
 
 const move = (patch: Partial<MovementConfig> = {}): MovementConfig =>
@@ -219,6 +232,7 @@ function main() {
   doors();
   assert("wooden doors can be opened", isWoodenOpenableBlock({ name: "oak_door" }));
   assert("fence gates can be opened", isWoodenOpenableBlock({ name: "oak_fence_gate" }));
+  assert("also the oak one of servers before 1.13", isWoodenOpenableBlock({ name: "fence_gate" }) && !isWoodenOpenableBlock({ name: "fence" }));
   assert("wooden trapdoors can be opened", isWoodenOpenableBlock({ name: "oak_trapdoor" }));
   assert("iron doors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_door" }));
   {
@@ -233,6 +247,8 @@ function main() {
     assert("an open iron door is walkable", (mv.getBlock() as { safe: boolean }).safe);
     next = cell("oak_door", false);
     assert("a closed wooden door is walkable (opened on the way)", (mv.getBlock() as { safe: boolean }).safe);
+    next = cell("fence_gate", false);
+    assert("and so is an old oak gate, it is not dug out", (mv.getBlock() as { safe: boolean }).safe);
     // with a button beside it the door assist presses it on the way: walkable again
     const withButton = { blockAt: (v: Vec3) => (v.x === 11 && v.y === 65 && v.z === 4 ? { name: "stone_button" } : { name: "stone" }) };
     const mv2 = { getBlock: () => ({ ...cell("iron_door", false), position: new Vec3(10, 64, 5) }) };

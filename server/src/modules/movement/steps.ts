@@ -212,7 +212,7 @@ function slowOrShut(at: Look, p: Vec3, step: Step): boolean {
       for (let dz = -1; dz <= 1; dz++) {
         for (let dy = 0; dy <= 1; dy++) {
           const name = at(Math.floor(x) + dx, Math.floor(y) + dy, Math.floor(z) + dz)?.name ?? "";
-          if (name.endsWith("door") || name.endsWith("_fence_gate") || name === "cobweb") return true;
+          if (name.endsWith("door") || name.endsWith("fence_gate") || name === "cobweb") return true;
         }
       }
     }
