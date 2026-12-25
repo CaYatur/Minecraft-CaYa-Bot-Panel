@@ -1,6 +1,8 @@
 import type { Bot } from "mineflayer";
 import { goals } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
+import { partOfBuild } from "../build/place";
+import { lavaBeside } from "../gather/mine";
 import { ensureMovement } from "../movement";
 import { v3 } from "../build/vec3util";
 import { fillBucket, isBurning, pourWaterHere } from "./fluids";
@@ -147,7 +149,11 @@ export class HazardGuardService {
         if (!isInLava(bot) && !isFeetOnHazard(bot)) return;
         const way = wayOut(at, bot.entity.position, 7);
         const next = way?.[0];
-        if (!next) return; // walled in: nothing to steer to
+        if (!next) {
+          // walled in, as in a shaft that lava ran into: dig a step to climb out by
+          if (!inLava || !(await this.digStep(bot))) return;
+          continue;
+        }
         if (!paused && goal) bot.pathfinder.setGoal(null);
         paused = true;
         const p = bot.entity.position;
@@ -161,6 +167,32 @@ export class HazardGuardService {
       for (const key of ["forward", "sprint", "jump"] as const) bot.setControlState(key, false);
       if (paused && goal && this.bot === bot && !bot.pathfinder.goal) bot.pathfinder.setGoal(goal, (goal as { dynamic?: boolean }).dynamic);
     }
+  }
+
+  /** Opens the wall one block above the feet, two high: a step a bot can climb out of the lava on. */
+  private async digStep(bot: Bot): Promise<boolean> {
+    const at = (x: number, y: number, z: number) => bot.blockAt(v3(x, y, z), false);
+    if (this.instance.config.movement.canDig === false) return false;
+    const f = bot.entity.position.floored();
+    const ways = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const)
+      .map(([dx, dz]) => {
+        const cells = [at(f.x, f.y + 2, f.z), at(f.x + dx, f.y + 2, f.z + dz), at(f.x + dx, f.y + 1, f.z + dz)].filter((b) => b && b.boundingBox !== "empty");
+        const floor = at(f.x + dx, f.y, f.z + dz)?.boundingBox === "block";
+        const ok = floor && cells.every((b) => bot.canDigBlock(b!) && !partOfBuild(bot, b) && !lavaBeside((x, y, z) => (x === f.x && z === f.z ? null : at(x, y, z)), b!.position));
+        return { cells, ms: ok ? cells.reduce((sum, b) => sum + bot.digTime(b!), 0) : Infinity };
+      })
+      .sort((a, b) => a.ms - b.ms);
+    const best = ways[0]!;
+    if (!Number.isFinite(best.ms) || best.ms > 8_000) return false;
+    this.state.action = "dig out of the lava";
+    for (const b of best.cells) {
+      if (this.bot !== bot) return false;
+      if (bot.targetDigBlock) bot.stopDigging();
+      const tool = bot.pathfinder?.bestHarvestTool(b!);
+      if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, "hand").catch(() => {});
+      await bot.dig(b!, true);
+    }
+    return true;
   }
 
   /** Off the fire but still in flames: water from the bucket, or a run to water that is near enough. */

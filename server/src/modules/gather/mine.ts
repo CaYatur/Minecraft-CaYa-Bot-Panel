@@ -58,6 +58,16 @@ export function lavaBeside(at: LookAt, p: Pos): boolean {
   return SIDES.some(([x, y, z]) => /lava/.test(at(p.x + x, p.y + y, p.z + z)?.name ?? ""));
 }
 
+/** Would whoever stands on this block fall far, or into something that burns, once it is gone? */
+export function safeUnder(at: LookAt, p: Pos): boolean {
+  for (let d = 1; d <= 3; d++) {
+    const b = at(p.x, p.y - d, p.z);
+    if (/lava|magma|cactus|fire/.test(b?.name ?? "")) return false;
+    if ((b as { boundingBox?: string } | null)?.boundingBox === "block" || /water/.test(b?.name ?? "")) return true;
+  }
+  return false;
+}
+
 /** A side of it is free, so it can be dug from where the bot stands; a buried one needs a tunnel up to it. */
 export function hasOpenSide(at: LookAt, p: Pos): boolean {
   return SIDES.some(([x, y, z]) => at(p.x + x, p.y + y, p.z + z)?.boundingBox === "empty");

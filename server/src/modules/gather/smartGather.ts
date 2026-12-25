@@ -8,7 +8,7 @@ import { GatherJob } from "./job";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
-import { canGetDrop, ensureToolFor } from "./mine";
+import { canGetDrop, ensureToolFor, lavaBeside, safeUnder } from "./mine";
 import { ringSearch } from "./ringSearch";
 
 interface DropEntityLike {
@@ -596,6 +596,15 @@ export function isNaturalGround(name: string): boolean {
   return /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|stone|granite|diorite|andesite|deepslate|tuff|sand|red_sand|gravel|clay|snow|snow_block|netherrack|end_stone)$/.test(name);
 }
 
+/** The next block is often right here: no way to plan, no turning round first. */
+function atArm(bot: Bot, block: { position: { x: number; y: number; z: number } }): boolean {
+  const e = bot.entity as typeof bot.entity & { isInWater?: boolean };
+  if (!e.onGround || e.isInWater) return false;
+  const c = new Vec3(block.position.x + 0.5, block.position.y + 0.5, block.position.z + 0.5);
+  if (e.position.offset(0, 1.62, 0).distanceTo(c) > 4) return false;
+  return bot.canSeeBlock(block as never);
+}
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -619,6 +628,12 @@ async function runDirectWorldGather(
   const direct = makeDirectGatherMatcher(matcher, skipped);
   const matchCandidate: typeof direct = (block) => direct(block) && !partOfBuild(bot, block);
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+  /** Lava would run out over the bot, or the ground under its feet would be gone. */
+  const harmless = (p: { x: number; y: number; z: number }) => {
+    if (lavaBeside(at, p)) return false;
+    const e = bot.entity.position;
+    return !(p.y < e.y && Math.abs(e.x - p.x - 0.5) < 0.8 && Math.abs(e.z - p.z - 0.5) < 0.8) || safeUnder(at, p);
+  };
   /** drops that could not be reached, for the whole task */
   const hopeless = new Set<number>();
   const reachable = (maxDistance: number, wet: Wet) => {
@@ -626,7 +641,7 @@ async function runDirectWorldGather(
       matching: matchCandidate,
       maxDistance,
       count: 48,
-      useExtraInfo: (b: GatherBlockLike) => isWithinWalk(b, Math.floor(bot.entity.position.y), at, wet)
+      useExtraInfo: (b: GatherBlockLike) => isWithinWalk(b, Math.floor(bot.entity.position.y), at, wet) && harmless(b.position!)
     } as never);
     // nearest first; one whose drop the bot can get may lie a little farther away
     const best = near.find((p) => dropWithinReach({ position: p }, at)) ?? near[0];
@@ -636,8 +651,8 @@ async function runDirectWorldGather(
   const walkable = (maxDistance: number) => reachable(maxDistance, "dry") ?? reachable(maxDistance, "shallow");
   /** then any open block, and a buried one only when there is no other */
   const lastResort = () =>
-    bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
-    bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
+    bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) && harmless(b.position) }) ??
+    bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => harmless(b.position) });
   let canDive = true;
   const equipFor = async (block: unknown) => {
     const toolBot = bot as unknown as { tool?: { equipForBlock(block: unknown): Promise<void> }; loadPlugin(plugin: unknown): void };
@@ -725,7 +740,7 @@ async function runDirectWorldGather(
     const standY =
       Math.abs(block.position.y - feetY) <= 2 || isWithinWalk(block, feetY, at) ? block.position.y : feetY;
     try {
-      await runGoto(instance, block.position.x, standY, block.position.z, 3, token, () => {}, {
+      if (!atArm(bot, block)) await runGoto(instance, block.position.x, standY, block.position.z, 3, token, () => {}, {
         canDig: false,
         allowPlace: false,
         parkour: true,
@@ -747,7 +762,7 @@ async function runDirectWorldGather(
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
     const live = bot.blockAt(block.position);
-    if (!live || !matcher(live.name) || !bot.canDigBlock(live)) {
+    if (!live || !matcher(live.name) || !bot.canDigBlock(live) || !harmless(live.position)) {
       skipped.add(key);
       noProgress++;
       if (noProgress >= 8) throw new Error(`${requested}: no diggable target found`);

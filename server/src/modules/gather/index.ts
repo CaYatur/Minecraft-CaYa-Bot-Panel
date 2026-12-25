@@ -143,6 +143,9 @@ export class GatherService {
     const requestedDelta = Math.max(0, target - start);
     const blockedTrees = new Map<string, number>();
     let noProgressTrees = 0;
+    /** Trees with a direct way first. Those without one wait: a long search on the spot helps only when nothing else is left. */
+    const later = new Set<string>();
+    let direct = true;
 
     const reportProgress = (label?: string) => {
       const current = countNow();
@@ -166,6 +169,12 @@ export class GatherService {
         target = job.target(countNow(), target);
       }
       let base = this.findTreeBase(bot, match, 40, blockedTrees);
+      if (!base && later.size) {
+        direct = false;
+        for (const key of later) blockedTrees.delete(key);
+        later.clear();
+        continue;
+      }
       if (!base) {
         const found = await ringSearch(this.instance, token, report, {
           step: 24,
@@ -185,13 +194,18 @@ export class GatherService {
 
       try {
         const remaining = Math.max(1, target - before);
-        const dug = await this.harvestReachableTree(bot, base, match, remaining, token, reportProgress);
+        const dug = await this.harvestReachableTree(bot, base, match, remaining, token, reportProgress, direct);
         if (dug <= 0) throw new Error("could not dig accessible tree trunk");
         this.begun.add(trunkKey(base.position));
         // Yaprak drop'undaki fidanı da al; logType filtresi sapling'i kaçırır.
         await collectDropsAfterDig(this.instance, undefined, token);
         await this.tryReplant(bot, base.position, base.name, token, reportProgress);
       } catch (error) {
+        if (direct && !token.cancelled && countNow() <= before && /noPath|No progress|timed out/.test(error instanceof Error ? error.message : "")) {
+          later.add(baseKey);
+          blockedTrees.set(baseKey, 2);
+          continue;
+        }
         const failures = (blockedTrees.get(baseKey) ?? 0) + 1;
         blockedTrees.set(baseKey, failures);
         this.log().warn(
@@ -209,6 +223,7 @@ export class GatherService {
         }
       } else {
         noProgressTrees = 0;
+        direct = true;
       }
       reportProgress();
     }
@@ -292,7 +307,8 @@ export class GatherService {
     match: (name: string) => boolean,
     remaining: number,
     token: TaskToken,
-    report: (label?: string) => void
+    report: (label?: string) => void,
+    nearOnly = false
   ): Promise<number> {
     // Arazi kazma kapalı; yalnızca yaprak/vine ile tünel açılır ki gövdeye girilebilsin.
     // of a tree that was begun the rest hangs in the air: walk to the ground below it
@@ -306,7 +322,7 @@ export class GatherService {
       2,
       token,
       () => {},
-      TREE_MOVE
+      { ...TREE_MOVE, nearOnly }
     );
 
     report("clearing leaves around trunk");
@@ -484,7 +500,8 @@ export class GatherService {
     if (horiz <= range + 0.35 && Math.abs(bot.entity.position.y - standY) < 1.8) return;
     await runGoto(this.instance, log.x, standY, log.z, range, token, () => {}, {
       ...TREE_MOVE,
-      timeoutMs: 10_000
+      timeoutMs: 10_000,
+      nearOnly: true // the bot is at the tree already: a step or two, or not at all
     });
     this.stopPath(bot);
   }
