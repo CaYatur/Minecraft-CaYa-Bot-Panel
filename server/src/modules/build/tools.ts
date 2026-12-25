@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { rawOf } from "./oldNames";
 
 /** Tool selection + scaffold item helpers (no BotInstance dependency). */
 
@@ -47,7 +48,7 @@ export async function equipBestToolForBlock(bot: Bot, block: { name: string }): 
   const { tool } = bot as unknown as { tool?: { equipForBlock(b: unknown): Promise<void> } };
   if (tool) {
     // it leaves out what the user has banned: when it finds nothing, nothing else is tried
-    await tool.equipForBlock(block).catch(() => {});
+    await tool.equipForBlock(rawOf(block)).catch(() => {});
     return;
   }
 

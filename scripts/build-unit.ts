@@ -11,6 +11,7 @@ import * as path from "path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
+import { knownBefore113, namesToday, nameThere, rawOf, viewOf } from "../server/src/modules/build/oldNames";
 import {
   isAirLike,
   isGravityBlock,
@@ -53,8 +54,8 @@ import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/b
 import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
-import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, itemNameForBlock, leftOpen, pathNear, placeBlockAt } from "../server/src/modules/build/place";
+import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
+import { canPlaceFromHere, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -902,6 +903,117 @@ async function schematicFiles() {
   assert("own blocks: item names stay, nonsense is reported", names(own) === "redstone,stone" && own.unknown?.nonsense === 1 && own.width === 3, names(own));
 }
 
+/** Before 1.13 the game knew blocks by a number and a data value. The build sees them under the names of today. */
+async function oldServers() {
+  type Entry = { name: string; id: number; metadata: number };
+  const today = require("minecraft-data")("1.21.11");
+  const { items: oldItems } = require("minecraft-data").legacy.pc as { items: Record<string, string> };
+  // what is in a pot was no block of its own: the server tells of it a moment after the click
+  let [inPot, clicks] = ["flower_pot", 0];
+  const gardener = { bot: { blockAt: () => ({ name: inPot, getProperties: () => ({}) }), inventory: { items: () => [{ name: "poppy", count: 1 }] } } };
+  const use = async () => {
+    clicks++;
+    setTimeout(() => (inPot = inPot === "flower_pot" ? "potted_poppy" : "flower_pot"), 60);
+    return false;
+  };
+  const potted = await finishBlock(gardener as never, new Vec3(0, 64, 0), "potted_poppy", undefined, { cancelled: false } as never, { use } as never);
+  assert("a flower goes into its pot once and is not taken out again", potted && clicks === 1, `${potted}, ${clicks} clicks`);
+
+  for (const v of ["1.13.2", "1.21.11"]) {
+    const instance = { bot: { registry: require("prismarine-registry")(v) } } as never;
+    assert(`${v}: the build works with the bot itself`, viewOf(instance) === instance && nameThere((instance as { bot: never }).bot, "stone") === "stone");
+  }
+
+  for (const v of ["1.8.8", "1.12.2"]) {
+    const registry = require("prismarine-registry")(v);
+    const Block = require("prismarine-block")(registry);
+    const Item = require("prismarine-item")(registry);
+    const cells = new Map<string, unknown>();
+    const given: unknown[] = [];
+    const real = {
+      registry,
+      heldItem: null as unknown,
+      name: "bot",
+      inventory: { slots: [] as unknown[], items: () => real.inventory.slots.filter(Boolean) },
+      blockAt: (p: Vec3) => cells.get(String(p)) ?? null,
+      equip(item: unknown) {
+        given.push(item, this);
+      }
+    };
+    const instance = { bot: real } as never;
+    const bot = (viewOf(instance) as unknown as { bot: Bot }).bot;
+    const known = knownBefore113(registry)!;
+    const names = (bot.registry as unknown as { itemsByName: Record<string, Entry> }).itemsByName;
+    const seenAs = (id: number, metadata: number) => {
+      real.heldItem = new Item(id, 1, metadata);
+      return bot.heldItem!.name;
+    };
+    const off = Object.values(names).filter((i) => seenAs(i.id, i.metadata) !== i.name);
+    assert(`${v}: every item goes to its old number and back`, off.length === 0 && Object.keys(names).length > 500, off.map((i) => i.name).join(" "));
+    const strange = Object.keys(names).filter((n) => !(n in today.itemsByName) && !(n in today.blocksByName) && !/^(rose_red|cactus_green|dandelion_yellow)$/.test(n));
+    assert(`${v}: they are the names of today`, strange.length === 0, strange.join(" "));
+    assert(`${v}: planks, wool and signs have names of their own`, ["birch_planks", "dark_oak_log", "red_wool", "oak_sign", "oak_door", "spruce_door", "short_grass", "smooth_stone_slab", "red_bed"].every(known) && !["planks", "wool", "kelp", "oxidized_copper"].some(known) && seenAs(35, 14) === "red_wool" && seenAs(276, 1200) === "diamond_sword");
+    assert(`${v}: other parts of the program ask by the old name`, nameThere(bot, "birch_planks") === "planks" && namesToday(bot, "planks").length === 6 && namesToday(bot, "cobblestone").join() === "cobblestone" && nameThere(bot, "no_such_thing") === "no_such_thing");
+
+    const put = (x: number, y: number, z: number, id: number, metadata: number, beside?: Record<string, unknown>) => {
+      const block = new Block(id, 1, metadata);
+      block.position = new Vec3(x, y, z);
+      if (beside) block.entity = { value: Object.fromEntries(Object.entries(beside).map(([k, value]) => [k, { value }])) };
+      cells.set(String(block.position), block);
+      return block;
+    };
+    const at = (x: number, y: number, z: number) => {
+      const b = bot.blockAt(new Vec3(x, y, z))!;
+      const p = b.getProperties() as Record<string, unknown>;
+      return `${b.name} ${Object.keys(p).sort().filter((k) => /^(facing|half|hinge|open|axis|type|rotation|part)$/.test(k)).map((k) => p[k]).join(" ")}`.trim();
+    };
+    put(0, 0, 0, 5, 2);
+    put(1, 0, 0, 17, 6);
+    put(2, 0, 0, 44, 9);
+    const wool = put(3, 0, 0, 35, 14);
+    assert(`${v}: blocks have names and states of today`, at(0, 0, 0) === "birch_planks" && at(1, 0, 0) === "birch_log x" && at(2, 0, 0) === "sandstone_slab top" && at(3, 0, 0) === "red_wool", [0, 1, 2, 3].map((x) => at(x, 0, 0)).join(", "));
+    put(0, 2, 0, 64, 1);
+    put(0, 3, 0, 64, 9);
+    assert(`${v}: a door is put together from its halves`, at(0, 2, 0) === "oak_door south lower right false" && at(0, 3, 0) === "oak_door south upper right false", `${at(0, 2, 0)}, ${at(0, 3, 0)}`);
+    put(2, 2, 0, 175, 5);
+    put(2, 3, 0, 175, 10);
+    assert(`${v}: the upper half of a peony is one too`, at(2, 2, 0) === "peony lower" && at(2, 3, 0) === "peony upper", at(2, 3, 0));
+    put(4, 2, 0, 54, 2);
+    assert(`${v}: a chest does not say whether it is half of one`, at(4, 2, 0) === "chest north", at(4, 2, 0));
+    put(8, 2, 0, 69, 5);
+    put(9, 2, 0, 77, 4);
+    assert(`${v}: only a lever on a wall has a side`, at(8, 2, 0) === "lever" && at(9, 2, 0) === "stone_button north", `${at(8, 2, 0)}, ${at(9, 2, 0)}`);
+    put(5, 2, 0, 140, 0, { Item: "minecraft:red_flower", Data: 0 });
+    put(6, 2, 0, 176, 8, { Base: 1 });
+    put(7, 2, 0, 144, 1, { SkullType: 2, Rot: 4 });
+    assert(`${v}: pots, banners and heads tell the rest beside the block`, at(5, 2, 0) === "potted_poppy" && at(6, 2, 0) === "red_banner 8" && at(7, 2, 0).startsWith("zombie_head") && at(7, 2, 0).endsWith("4"), [5, 6, 7].map((x) => at(x, 2, 0)).join(", "));
+
+    // a finished block of the build is known by its old name too
+    guardStructure(bot, { plannedName: (x: number, y: number) => (x === 3 && y === 0 ? "red_wool" : undefined) } as never);
+    assert(`${v}: the others leave alone what is being built`, partOfBuild(real as never, wool) && partOfBuild(bot, bot.blockAt(new Vec3(3, 0, 0))) && !partOfBuild(real as never, cells.get(String(new Vec3(0, 0, 0))) as never));
+    guardStructure(bot, null);
+
+    real.inventory.slots = [null, new Item(17, 3, 2), new Item(17, 5, 1)];
+    const birch = bot.inventory.items().find((i) => i.name === "birch_log")!;
+    void bot.equip(birch, "hand");
+    assert(`${v}: the bot gets the things themselves`, birch.count === 3 && bot.inventory.slots[2]?.name === "spruce_log" && given[0] === real.inventory.slots[1] && given[1] === real && rawOf(bot) === (real as never));
+    (bot as unknown as { name: string }).name = "other";
+    assert(`${v}: and is changed itself`, real.name === "other");
+
+    const plan = fitToVersion(
+      [
+        { dx: 0, dy: 0, dz: 0, name: "birch_planks" },
+        { dx: 1, dy: 0, dz: 0, name: "oak_stairs", properties: { facing: "east", waterlogged: "true" } },
+        { dx: 2, dy: 0, dz: 0, name: "blue_bed" },
+        { dx: 3, dy: 0, dz: 0, name: "blackstone" }
+      ],
+      known
+    );
+    assert(`${v}: a schematic of today fits as far as it can`, plan.blocks.map((b) => b.name).join() === `birch_planks,oak_stairs,${v === "1.8.8" ? "red" : "blue"}_bed` && plan.blocks[1]!.properties?.waterlogged === false && JSON.stringify(plan.unknown) === '{"blackstone":1}', JSON.stringify(plan));
+    assert(`${v}: every old item has a name`, Object.keys(oldItems).every((key) => !registry.items[Number(key.split(":")[0])] || seenAs(...(key.split(":").map(Number) as [number, number])) !== ""));
+  }
+}
+
 async function main() {
   console.log("— build rules —\n");
 
@@ -976,8 +1088,7 @@ async function main() {
   assert("every item of a block is counted, water is not", JSON.stringify(materialsOf("candle", { candles: "3" })) === '[["candle",3]]' && JSON.stringify(materialsOf("potted_poppy")) === '[["potted_poppy",1],["poppy",1]]' && materialsOf("oak_stairs", { waterlogged: "true" }).length === 1 && materialsOf("stone")[0]![1] === 1);
   assert("only blocks with more clicks make the bot stand still", takesMore("candle", { candles: "2" }) && !takesMore("candle", { candles: "1" }) && !takesMore("campfire", { lit: "true" }) && !takesMore("oak_planks") && !takesMore("oak_stairs", { facing: "north", waterlogged: "false" }));
   assert("renamed blocks are found", nameOnServer("chain", (n) => n === "iron_chain") === "iron_chain" && nameOnServer("short_grass", (n) => n === "grass") === "grass" && nameOnServer("stone", () => false) === "stone");
-  const old = (n: string) => ["grass", "tallgrass", "snow", "snow_layer"].includes(n);
-  assert("grass and snow blocks are found before 1.13", nameOnServer("grass_block", old) === "grass" && nameOnServer("snow_block", old) === "snow" && nameOnServer("short_grass", old) === "tallgrass" && nameOnServer("grass", (n) => n === "grass" || n === "grass_block") === "grass");
+  assert("grass stays the plant where both names are known", nameOnServer("grass", (n) => n === "grass" || n === "grass_block") === "grass");
   assert("a crop is sown with its seeds", itemNameForBlock("wheat").join() === "wheat_seeds" && itemNameForBlock("potted_poppy").join() === "flower_pot");
   assert("opposite of north is south", oppositeFacing("north") === "south" && oppositeFacing("east") === "west");
 
@@ -1041,6 +1152,7 @@ async function main() {
   assert("the best weapon ignores a banned sword", pickBestWeaponName(["diamond_sword", "iron_pickaxe", "dirt"], ["diamond_sword"]) === "iron_pickaxe");
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
+  await oldServers();
   await schematicFiles();
   towers();
   doors();

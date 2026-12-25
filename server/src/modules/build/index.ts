@@ -5,6 +5,7 @@ import type { TaskSummary } from "../../types";
 import { runSmartCollectDrops } from "../gather/smartGather";
 import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
+import { nameOf, namesToday, nameThere, viewOf } from "./oldNames";
 import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
@@ -12,11 +13,11 @@ import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
 import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { comesBack } from "./tools";
-import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, scanNearbyStorage } from "./stock";
+import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, remembered, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
 import { materialsOf } from "./finish";
-import { attachOffset, doorSides, goesAfterDoor, hingeNeighbors, hingeSpoiledBy, needsNeighbor, preferredOffsets, type Offset } from "./attach";
+import { attachOffset, doorSides, goesAfterDoor, hingeNeighbors, hingeSpoiledBy, isTurned, needsNeighbor, preferredOffsets, type BlockProps, type Offset } from "./attach";
 import { normalizeRotateY, type BuildTransform, type RotateY } from "./transform";
 import {
   emptyBuildRuntime,
@@ -170,10 +171,15 @@ export class BuildService {
   /** the user paused the tasks of this bot */
   private paused = false;
 
-  constructor(private readonly instance: BotInstance) {
-    services.set(instance.config.id, this);
-    instance.tasks.on("held", (held: boolean) => this.onHeld(held));
-    instance.tasks.on("update", () => this.onTasks());
+  /** the bot the build works with; names of blocks and items are those of today on every server (oldNames.ts) */
+  private get instance(): BotInstance {
+    return viewOf(this.raw);
+  }
+
+  constructor(private readonly raw: BotInstance) {
+    services.set(raw.config.id, this);
+    raw.tasks.on("held", (held: boolean) => this.onHeld(held));
+    raw.tasks.on("update", () => this.onTasks());
   }
 
   // ---------------------------------------------------------------- runtime & UI
@@ -462,7 +468,7 @@ export class BuildService {
   /** Picks up what temporary blocks left behind. */
   private async sweepUp(token: TaskToken): Promise<void> {
     try {
-      await runSmartCollectDrops(this.instance, undefined, 8, token, () => {}, 6_000);
+      await runSmartCollectDrops(this.raw, undefined, 8, token, () => {}, 6_000);
     } catch {
       /* what is out of reach stays */
     }
@@ -491,7 +497,7 @@ export class BuildService {
 
   private seedStockFromWorldMemory() {
     try {
-      this.stock.refresh(this.instance.getKnownChests?.() ?? [], this.instance.bot);
+      this.stock.refresh(remembered(this.instance), this.instance.bot);
     } catch {
       /* seed is best-effort */
     }
@@ -950,10 +956,15 @@ export class BuildService {
       report({ done: Math.min(this.countHaveItem(names), targetHave), total: targetHave, label });
     };
 
+    // Before 1.13 the other parts of the program use the old names. There "planks" are any planks: good for
+    // picking up, but nothing to ask for when it has to be birch.
+    const there = nameThere(this.raw.bot, item);
+    const asked = namesToday(this.raw.bot, there).length === 1 ? there : item;
+
     // 1) dropped items nearby
     try {
       refresh(`Searching ground: ${item}`);
-      await runSmartCollectDrops(this.instance, item, 16, token, (p) => refresh(p.label ?? `Ground: ${item}`), 20_000);
+      await runSmartCollectDrops(this.raw, there, 16, token, (p) => refresh(p.label ?? `Ground: ${item}`), 20_000);
     } catch (e) {
       if (token.cancelled) throw e;
     }
@@ -972,10 +983,10 @@ export class BuildService {
     if (this.countHaveItem(names) >= targetHave) return;
 
     // 3) craft chain (e.g. dark_oak_fence → planks → log)
-    if (this.instance.craft.canCraft(item)) {
+    if (this.instance.craft.canCraft(asked)) {
       try {
         refresh(`Craft chain: ${item} · target ${targetHave}`);
-        await this.instance.craft.runCraftInline(item, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
+        await this.instance.craft.runCraftInline(asked, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
       } catch (error) {
         if (token.cancelled) throw error;
         this.log().warn(`Craft chain incomplete: ${item}`, error instanceof Error ? error.message : String(error));
@@ -988,15 +999,15 @@ export class BuildService {
     refresh(`Searching resource: ${item} · target ${targetHave}`);
     const scoped = budgetToken(token, MATERIAL_GATHER_BUDGET_MS, `${item}: search budget exceeded`);
     try {
-      await this.instance.gather.runCollectBlock(item, targetHave, scoped, (p) => refresh(p.label ?? `Collecting: ${item}`));
+      await this.instance.gather.runCollectBlock(asked, targetHave, scoped, (p) => refresh(p.label ?? `Collecting: ${item}`));
     } catch (e) {
       if (token.cancelled) throw e;
       this.log().warn(`Gather step ended: ${item}`, e instanceof Error ? e.message : String(e));
     }
 
     // raw inputs may have arrived — craft once more
-    if (this.countHaveItem(names) < targetHave && this.instance.craft.canCraft(item)) {
-      await this.instance.craft.runCraftInline(item, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
+    if (this.countHaveItem(names) < targetHave && this.instance.craft.canCraft(asked)) {
+      await this.instance.craft.runCraftInline(asked, targetHave, token, (p) => refresh(p.label ?? `Craft: ${item}`));
     }
     refreshUI();
     if (this.countHaveItem(names) < targetHave) {
@@ -1180,12 +1191,13 @@ export class BuildService {
       // from the place call: that one reports a failure when the server confirms late.
       const trackedBot = this.instance.bot!;
       const trackPlaced = (old: Block | null, now: Block | null) => {
-        if (!now || !old || old.boundingBox !== "empty" || trackedBot.heldItem?.name !== now.name) return;
-        if (!this.instance.config.movement.scaffoldBlocks.includes(now.name)) return;
+        if (!now || !old || old.boundingBox !== "empty") return;
+        const name = nameOf(trackedBot, now);
+        if (trackedBot.heldItem?.name !== name || !this.instance.config.movement.scaffoldBlocks.includes(name)) return;
         const { x, y, z } = now.position;
         if (placeDist(trackedBot, x + 0.5, y + 0.5, z + 0.5) > 6) return;
         // a dirt or cobblestone block of the structure itself
-        if (this.scaffolds.plannedName(x, y, z) === now.name) return;
+        if (this.scaffolds.plannedName(x, y, z) === name) return;
         // somebody else may have put it there
         const others = Object.values(trackedBot.players).some(
           (p) =>
@@ -1194,7 +1206,7 @@ export class BuildService {
             p.entity.position.distanceTo(now.position) < 7 &&
             !this.isTeammate(p.username)
         );
-        if (!others && (!team || team.claimTemp(this.instance.config.id, x, y, z))) this.scaffolds.record(x, y, z, now.name);
+        if (!others && (!team || team.claimTemp(this.instance.config.id, x, y, z))) this.scaffolds.record(x, y, z, name);
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
@@ -1296,12 +1308,19 @@ export class BuildService {
         this.log().warn("Blocks that do not stay", `${lost.length} block(s) are missing at the end`);
       }
 
+      // some things nobody can place that way round there, like a piston that looks up from the ground before 1.13
+      const turned = jobs.filter((j) => {
+        const b = last ? this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
+        return b && holds(b, j.name) && isTurned(j.name, j.block.properties, b.getProperties() as BlockProps);
+      });
+      if (turned.length) this.log().warn("Some blocks look another way than planned", turned.slice(0, 5).map((j) => `${j.name} @${j.wx},${j.wy},${j.wz}`).join(" · ") + (turned.length > 5 ? ` · +${turned.length - 5}` : ""));
+
       const placed = this.runtime.placed;
       const skipped = this.runtime.skipped;
       const failed = team ? (this.runtime.failed = team.failed) : this.runtime.failed;
       const label = `done: ${placed} placed, ${skipped} existing, ${failed} failed${
         this.runtime.repaired ? `, ${this.runtime.repaired} repaired` : ""
-      }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}, scaffold ${cleanupRes.cleared}${
+      }${this.runtime.fixedWrong ? `, ${this.runtime.fixedWrong} corrected` : ""}${turned.length ? `, ${turned.length} turned` : ""}, scaffold ${cleanupRes.cleared}${
         cleanupRes.left ? ` (+${cleanupRes.left} left)` : ""
       }${leftOut ? `, ${leftOut} not in this version` : ""}${outside ? `, ${outside} outside the world` : ""}`;
       this.runtime.materials = this.materialsFromNeedMap(ctx.needLedger);
@@ -2056,7 +2075,7 @@ export class BuildService {
         if (!creative) {
           // survival only: stray drops may hold the missing material (pointless in creative)
           try {
-            await runSmartCollectDrops(instance, undefined, 12, token, () => {}, RECOVERY_COLLECT_MS);
+            await runSmartCollectDrops(this.raw, undefined, 12, token, () => {}, RECOVERY_COLLECT_MS);
           } catch {
             cancelCheck();
           }
@@ -2105,7 +2124,7 @@ export class BuildService {
       if (pendingFixSweep) {
         pendingFixSweep = false;
         try {
-          await runSmartCollectDrops(instance, undefined, 7, token, () => {}, 5_000);
+          await runSmartCollectDrops(this.raw, undefined, 7, token, () => {}, 5_000);
         } catch {
           /* */
         }
@@ -2456,7 +2475,7 @@ export class BuildService {
     this.setPhase("acquiring", `build waiting — material pass ${passNo}`);
     this.setActivity("Collecting dropped build materials…", null);
     try {
-      await runSmartCollectDrops(this.instance, undefined, 20, token, () => {}, 15_000);
+      await runSmartCollectDrops(this.raw, undefined, 20, token, () => {}, 15_000);
     } catch (e) {
       if (token.cancelled) throw e;
     }

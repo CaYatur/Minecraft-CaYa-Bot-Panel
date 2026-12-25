@@ -5,6 +5,7 @@ import { PanelError } from "../../core/errors";
 import { newId } from "../../types";
 import { looksLikeLitematic, parseLitematicBuffer, MAX_LITEMATIC_BLOCKS } from "./litematic";
 import { assertSchematicId, resolveSchematicFile } from "./pathSafe";
+import { knownBefore113 } from "./oldNames";
 import { fitToVersion, parseSchem } from "./schem";
 import type { ParsedSchematic, SchematicBlock, SchematicFormat, SchematicMeta } from "./types";
 import { materialsOf } from "./finish";
@@ -437,7 +438,7 @@ export async function loadParsedSchematic(
 function blockNamesOf(version: string): ((name: string) => boolean) | null {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const data = (require("minecraft-data") as (v: string) => { blocksByName: Record<string, unknown>; itemsByName: Record<string, unknown> } | null)(version);
-  return data ? (name) => name in data.blocksByName || name in data.itemsByName : null;
+  return data && (knownBefore113(data) ?? ((name) => name in data.blocksByName || name in data.itemsByName));
 }
 
 export function filePathFor(meta: SchematicMeta): string {

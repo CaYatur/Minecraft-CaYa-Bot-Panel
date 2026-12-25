@@ -1,7 +1,7 @@
 import type { BotInstance } from "../../core/BotInstance";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
-import { withHand } from "../../core/hand";
+import { withHand } from "./hands";
 import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";

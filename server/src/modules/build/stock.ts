@@ -6,6 +6,7 @@ import type { TaskToken } from "../../core/TaskQueue";
 import { chestPartner, type BlockProps } from "./attach";
 import { standStill } from "./click";
 import { sleep } from "./maneuver";
+import { namesToday, nameThere } from "./oldNames";
 import { boundedOp, pathNear } from "./place";
 import type { BuildStorageInfo } from "./types";
 import { v3 } from "./vec3util";
@@ -92,6 +93,18 @@ export interface RememberedChest extends At {
   dimension: string;
   items: { name: string; count: number }[];
   updatedAt?: number;
+}
+
+/**
+ * What the program remembers of chests. It does so under the names of the server, and before 1.13 "planks"
+ * were six kinds: which of them are in there shows only when the bot looks into it.
+ */
+export function remembered(instance: BotInstance): RememberedChest[] {
+  const today = (name: string) => {
+    const kinds = namesToday(instance.bot, name);
+    return kinds.length === 1 ? kinds[0]! : name;
+  };
+  return (instance.getKnownChests?.() ?? []).map((row) => ({ ...row, items: row.items.map((i) => ({ ...i, name: today(i.name) })) }));
 }
 
 export class ChestStockIndex {
@@ -294,7 +307,8 @@ async function visit(
     } catch {
       /* no-op */
     }
-    instance.emit("chestOpened", { serverId: instance.config.serverId, x, y, z, dimension, items: index.itemsIn(x, y, z, dimension) });
+    const items = countItems(index.itemsIn(x, y, z, dimension).map((i) => ({ ...i, name: nameThere(bot, i.name) })));
+    instance.emit("chestOpened", { serverId: instance.config.serverId, x, y, z, dimension, items: [...items].map(([name, count]) => ({ name, count })) });
   }
 }
 
@@ -521,7 +535,7 @@ export async function makeInventoryRoom(
           if (isProtected(it.name)) continue;
           if (!container.deposit) break;
           try {
-            await boundedOp(container.deposit(it.type, null, it.count), null, 8_000, "deposit");
+            await boundedOp(container.deposit(it.type, it.metadata ?? null, it.count), null, 8_000, "deposit");
             index.applyDeposit(target.x, target.y, target.z, dimension, it.name, it.count);
             onActivity(`Deposited: ${it.name} ×${it.count}`);
             await sleep(60);

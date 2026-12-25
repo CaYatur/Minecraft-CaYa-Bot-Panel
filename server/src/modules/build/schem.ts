@@ -66,16 +66,21 @@ function add(blocks: SchematicBlock[], dx: number, dy: number, dz: number, s: { 
   blocks.push(s.properties ? { dx, dy, dz, name: s.name, properties: { ...s.properties } } : { dx, dy, dz, name: s.name });
 }
 
-const COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+/** Block and item numbers from before 1.13 ("5:2") with the name they got then ("minecraft:birch_planks"). */
+export function oldNumbers(): { blocks: Record<string, string>; items: Record<string, string> } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require("minecraft-data") as { legacy: { pc: { blocks: Record<string, string>; items: Record<string, string> } } }).legacy.pc;
+}
+
+export const COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
 const SKULLS = ["skeleton", "wither_skeleton", "zombie", "player", "creeper", "dragon"];
-const POTTED: Record<string, number> = { red_flower: 38, yellow_flower: 37, sapling: 6, red_mushroom: 40, brown_mushroom: 39, cactus: 81, deadbush: 32, tallgrass: 31 };
+export const POTTED: Record<string, number> = { red_flower: 38, yellow_flower: 37, sapling: 6, red_mushroom: 40, brown_mushroom: 39, cactus: 81, deadbush: 32, tallgrass: 31 };
 /** clockwise of the way a chest looks: there is the partner of a "left" half */
 const CLOCKWISE: Record<string, [number, number]> = { north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1] };
 
 /** Block numbers with a data value, as before 1.13. A few things only came out together with the block next to them. */
 function readNumbered(root: NbtCompound, ids: Int8Array, { width, height, length }: { width: number; height: number; length: number }, maxBlocks: number): SchematicBlock[] {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const table = (require("minecraft-data") as { legacy: { pc: { blocks: Record<string, string> } } }).legacy.pc.blocks;
+  const table = oldNumbers().blocks;
   const volume = width * height * length;
   const data = root.Data instanceof Int8Array ? root.Data : new Int8Array(volume);
   const high = root.AddBlocks instanceof Int8Array ? root.AddBlocks : null;
@@ -118,22 +123,29 @@ function readNumbered(root: NbtCompound, ids: Int8Array, { width, height, length
           const [cx, cz] = CLOCKWISE[String(p.facing)] ?? [0, 0];
           const same = (n: number) => idAt(n) === id && state(n).properties?.facing === p!.facing;
           p = { ...p, type: same(at(x + cx, y, z + cz)) ? "left" : same(at(x - cx, y, z - cz)) ? "right" : "single" };
-        } else if (extra && name === "red_bed" && typeof extra.color === "number") {
-          name = `${COLORS[extra.color & 15]}_bed`;
-        } else if (extra && /^white_(wall_)?banner$/.test(name) && typeof extra.Base === "number") {
-          name = name.replace("white", COLORS[15 - (extra.Base & 15)]!);
-        } else if (extra && id === 144) {
-          const kind = SKULLS[Number(extra.SkullType) || 0] ?? "skeleton";
-          name = `${kind}${name.includes("_wall_") ? "_wall" : ""}_${/skeleton/.test(kind) ? "skull" : "head"}`;
-          if (p?.rotation !== undefined) p = { ...p, rotation: String((Number(extra.Rot) || 0) & 15) };
-        } else if (extra && id === 140) {
-          const plant = typeof extra.Item === "string" ? POTTED[extra.Item.replace("minecraft:", "")] : Number(extra.Item);
-          const inside = plant && table[`${plant}:${Number(extra.Data) || 0}`];
-          if (inside) name = `potted_${parseState(inside).name}`;
+        } else if (extra) {
+          ({ name, properties: p } = toldBy(extra, name, p));
         }
         add(out, x, y, z, { name, properties: p }, maxBlocks);
       }
   return out;
+}
+
+/** The colour of a bed or a banner, whose head it is and what grows in a pot: not in the number, but in the data beside it. */
+export function toldBy(extra: Record<string, unknown>, name: string, properties?: Props): { name: string; properties?: Props } {
+  if (name === "red_bed" && typeof extra.color === "number") return { name: `${COLORS[extra.color & 15]}_bed`, properties };
+  if (/^white_(wall_)?banner$/.test(name) && typeof extra.Base === "number") return { name: name.replace("white", COLORS[15 - (extra.Base & 15)]!), properties };
+  if (/^skeleton_(wall_)?skull$/.test(name)) {
+    const kind = SKULLS[Number(extra.SkullType) || 0] ?? "skeleton";
+    const rotation = String((Number(extra.Rot) || 0) & 15);
+    return { name: `${kind}${name.includes("_wall_") ? "_wall" : ""}_${/skeleton/.test(kind) ? "skull" : "head"}`, properties: properties?.rotation === undefined ? properties : { ...properties, rotation } };
+  }
+  if (/^(flower_pot$|potted_)/.test(name)) {
+    const plant = typeof extra.Item === "string" ? POTTED[extra.Item.replace("minecraft:", "")] : Number(extra.Item);
+    const inside = plant && oldNumbers().blocks[`${plant}:${Number(extra.Data) || 0}`];
+    if (inside) return { name: `potted_${parseState(inside).name}`, properties };
+  }
+  return { name, properties };
 }
 
 /** Same block, other name: the older one first. */
@@ -146,6 +158,9 @@ const RENAMED: ReadonlyArray<readonly [string, string]> = [
 ];
 const BEFORE_1_14 = 1901;
 
+/** What a block or an item with a name from 1.13 is called today. */
+export const nameToday = (name: string) => (name === "stone_slab" ? "smooth_stone_slab" : (RENAMED.find(([older]) => older === name)?.[1] ?? name));
+
 /**
  * Blocks by the names the server's version uses. One it does not know at all is left out and counted: a
  * bot would look for its item for ever.
@@ -156,11 +171,17 @@ export function fitToVersion(blocks: SchematicBlock[], knows: (name: string) => 
   const nameFor = (name: string): string | null => {
     if (name === "stone_slab" && dataVersion !== null && dataVersion < BEFORE_1_14 && knows("smooth_stone_slab")) return "smooth_stone_slab";
     if (knows(name)) return name;
+    // before 1.13 every pumpkin had a face, and before 1.12 every bed was red
+    if (name === "pumpkin" && knows("carved_pumpkin")) return "carved_pumpkin";
+    if (name.endsWith("_bed") && knows("red_bed")) return "red_bed";
     const other = RENAMED.find((r) => r.includes(name))?.find((n) => n !== name && knows(n));
     return other ?? null;
   };
   const out: SchematicBlock[] = [];
-  for (const b of blocks) {
+  // kelp and blocks with water in them came with the same version
+  const dry = !knows("kelp");
+  for (const block of blocks) {
+    const b = dry && block.properties?.waterlogged !== undefined ? { ...block, properties: { ...block.properties, waterlogged: false } } : block;
     let name = names.get(b.name);
     if (name === undefined) names.set(b.name, (name = nameFor(b.name)));
     // a cauldron with water in it is a block of its own since 1.17

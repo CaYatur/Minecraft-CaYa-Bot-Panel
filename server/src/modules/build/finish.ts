@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
-import { withHand } from "../../core/hand";
+import { withHand } from "./hands";
 import type { TaskToken } from "../../core/TaskQueue";
 import { yawOfCardinal, type BlockProps, type Look, type Offset } from "./attach";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
@@ -215,6 +215,14 @@ export async function finishBlock(
     const step = nextStep(name, props, now);
     if (!step || (step.late && !late)) return true;
     let changed = false;
+    // the server tells of water, and before 1.13 of what is in a pot, a moment later
+    const settles = async () => {
+      const before = JSON.stringify(now);
+      for (let t = 0; t < 14 && !changed; t++) {
+        await sleep(40);
+        changed = JSON.stringify(read(bot.blockAt(target))) !== before;
+      }
+    };
     try {
       let item: Item | null = null;
       if (step.items) {
@@ -236,12 +244,12 @@ export async function finishBlock(
           await sleep(110);
           await pour(bot);
         });
-        const before = JSON.stringify(now);
-        for (let t = 0; t < 14 && !changed; t++) {
-          await sleep(40);
-          changed = JSON.stringify(read(bot.blockAt(target))) !== before;
-        }
-      } else changed = await tools.use(target, name, step, item);
+        await settles();
+      } else {
+        changed = await tools.use(target, name, step, item);
+        // a second click would take the flower out again
+        if (name.startsWith("potted_")) await settles();
+      }
     } catch (e) {
       if (token.cancelled) throw e;
     }

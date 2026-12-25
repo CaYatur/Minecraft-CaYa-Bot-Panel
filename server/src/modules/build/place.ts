@@ -3,7 +3,8 @@ import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
 import { goals } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
-import { handFree, handUser, takeHand, withHand } from "../../core/hand";
+import { handFree, handUser, takeHand, withHand } from "./hands";
+import { nameOf, planOf, rawOf, setPlan } from "./oldNames";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
 import { cutPathAtDrop } from "../movement/trail";
@@ -167,17 +168,13 @@ export async function digCancelable(bot: Bot, block: Block, token: TaskToken): P
  * Cancel aborts immediately (does not wait for long onTick/dig).
  */
 /** Structure being built per bot: its finished blocks are no way through for the pathfinder. */
-const structures = new WeakMap<Bot, ScaffoldTracker>();
-
-export function guardStructure(bot: Bot, scaffolds: ScaffoldTracker | null) {
-  if (scaffolds) structures.set(bot, scaffolds);
-  else structures.delete(bot);
-}
+export const guardStructure = (bot: Bot, scaffolds: ScaffoldTracker | null) => setPlan(bot, scaffolds);
 
 /** A finished block of what the bot is building right now: never a source of material. */
 export function partOfBuild(bot: Bot, block: { name?: string; position?: { x: number; y: number; z: number } | null } | null | undefined): boolean {
   const p = block?.position;
-  return Boolean(p) && structures.get(bot)?.plannedName(p!.x, p!.y, p!.z) === block!.name;
+  const planned = p && planOf(bot)?.plannedName(p.x, p.y, p.z);
+  return Boolean(planned) && planned === nameOf(bot, block as Block);
 }
 
 export async function pathNear(
@@ -194,15 +191,14 @@ export async function pathNear(
     movement?: EnsureMovementOpts;
   }
 ) {
-  const bot = ensureMovement(instance, opts?.movement);
+  ensureMovement(rawOf(instance), opts?.movement);
+  const bot = instance.bot!;
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-  const structure = structures.get(bot);
+  const structure = planOf(bot);
   let digOut = false;
   if (structure) {
     const movements = (bot.pathfinder as unknown as { movements?: { exclusionAreasBreak: Array<(b: Block) => number> } }).movements;
-    movements?.exclusionAreasBreak.push((b) =>
-      !digOut && b?.position && structure.plannedName(b.position.x, b.position.y, b.position.z) === b.name ? 100 : 0
-    );
+    movements?.exclusionAreasBreak.push((b) => (!digOut && partOfBuild(bot, b) ? 100 : 0));
   }
   if (dist3(bot, x, y, z) <= range + 0.5) return;
   if (instance.config.movement.allowPlace !== false && opts?.movement?.allowPlace !== false) await bridgeBlockAtHand(instance, bot);
@@ -1067,10 +1063,10 @@ const turnedOnce = new WeakMap<ScaffoldTracker, Set<string>>();
 /** Digging it gives the block back: deepslate falls apart into cobbled deepslate, a campfire into charcoal. */
 function dropsItself(bot: Bot, block: Block): boolean {
   if (block.name.endsWith("_bed")) return true; // missing in the data
-  const items = itemNameForBlock(block.name);
+  const items = itemNameForBlock(block.name).map((n) => bot.registry.itemsByName[n]?.id);
   return (block.drops as unknown as Array<number | { drop?: unknown }> | undefined ?? []).some((d) => {
     const id = typeof d === "number" ? d : d?.drop;
-    return typeof id === "number" && items.includes(bot.registry.items[id]?.name ?? "");
+    return typeof id === "number" && items.includes(id);
   });
 }
 
@@ -1572,7 +1568,8 @@ async function bridgeBlockAtHand(instance: BotInstance, bot: Bot): Promise<void>
  * to its block, the build takes a plank, and the plank hangs in the air on the way. So they take turns, and
  * the route finder never clicks with anything but its own blocks. Returns how to undo it.
  */
-export function guardRoutePlacing(bot: Bot, allowed: (name: string) => boolean): () => void {
+export function guardRoutePlacing(seen: Bot, allowed: (name: string) => boolean): () => void {
+  const bot = rawOf(seen);
   const place = bot.placeBlock;
   const equip = bot.equip;
   const take = async function (...args: Parameters<Bot["equip"]>) {

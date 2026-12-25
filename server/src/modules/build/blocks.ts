@@ -23,9 +23,6 @@ export const SKIP_BLOCKS = new Set([
 /** Blocks that were renamed: a schematic from an older or newer version uses the other name. */
 const RENAMED: ReadonlyArray<readonly [string, string]> = [
   ["grass", "short_grass"],
-  // before 1.13 the grass block and the snow block had the short names
-  ["grass", "grass_block"],
-  ["snow", "snow_block"],
   ["grass_path", "dirt_path"],
   ["chain", "iron_chain"],
   ["sign", "oak_sign"],
@@ -34,8 +31,6 @@ const RENAMED: ReadonlyArray<readonly [string, string]> = [
 
 /** The name this server knows the block by. */
 export function nameOnServer(name: string, known: (name: string) => boolean): string {
-  // before 1.13 "grass" is the block, the plant has a name of its own
-  if (/^(short_)?grass$/.test(name) && known("tallgrass")) return "tallgrass";
   if (known(name)) return name;
   for (const [older, newer] of RENAMED) {
     if (name === older && known(newer)) return newer;
