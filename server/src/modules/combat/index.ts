@@ -1140,9 +1140,12 @@ getRuntime(): CombatRuntime {
     const listed = new Set(settings.whitelist.map((w) => w.trim().toLowerCase()));
     let best: { e: Entity; ward: string; urgent: boolean } | null = null;
     let bestScore = Infinity;
+    // Further away than it chases, a fight ended as soon as it began, twice a second, and each time the way
+    // to the player with it: the bot stood still for good. It goes to the player first.
+    const reach = this.chaseRange();
     for (const id in bot.entities) {
       const e = bot.entities[id];
-      if (!e?.position || e === bot.entity || e.isValid === false || this.dying.has(e) || this.isFriend(e) || this.isTargetTemporarilyUnreachable(e)) continue;
+      if (!e?.position || e === bot.entity || bot.entity.position.distanceTo(e.position) > reach - (e === current ? 0 : 2) || e.isValid === false || this.dying.has(e) || this.isFriend(e) || this.isTargetTemporarilyUnreachable(e)) continue;
       const known = this.threats?.has(e) ?? false;
       if (isPlayerEntity(e)) {
         if (!settings.retaliatePlayers || listed.has((e.username ?? "").toLowerCase()) || !(everyone || known)) continue;
@@ -1160,6 +1163,11 @@ getRuntime(): CombatRuntime {
       }
     }
     return best;
+  }
+
+  /** How far away a fight is given up. A distance of nothing would end every one of them. */
+  private chaseRange(): number {
+    return Math.max(12, Number(this.cfg().chaseDistance) || 24);
   }
 
   private protectTick() {
@@ -1835,8 +1843,7 @@ getRuntime(): CombatRuntime {
     this.setMode("defending", label);
     await this.equipBestWeapon(true);
 
-    // chaseDistance 0/bozuksa yine de combatü terk etme
-    const chase = Math.max(12, Number(this.cfg().chaseDistance) || 24);
+    const chase = this.chaseRange();
     const t0 = Date.now();
     let targetId: number | null = typeof initial?.id === "number" ? initial.id : null;
     let lostSince: number | null = null;
