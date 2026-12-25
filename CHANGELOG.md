@@ -16,6 +16,8 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Several bots share one build.** Choose helpers in the Build tab (bots online on the same server). Each takes a part, helps with the rest when it is done, and takes over when another one leaves, is stopped or has to fight. They use what is in their inventories and in the chests nearby, and clean up their temporary blocks. A 447-block house took three bots 105 seconds; one bot needs 150 to 200. *Stop for all bots* ends it for everyone. Agent tools: `build_schematic` with `helpers`, `stop_build` with `team`.
 - **Panel password and other devices.** Set a password under *Settings → Password and other devices* and open the panel from your phone or another computer in your network. Without a password nothing changes: the panel only answers on this computer.
 - **Docker.** `docker-compose.yml` for a Linux server or NAS, see [docs/docker.md](docs/docker.md).
+- **Parkour with a plan.** Where there is no way to walk, the bot works out a whole route of walks and jumps before the first step: gaps up to four blocks (the *Max gap* setting; three unless you change it), jumps round a wall up to three blocks long (neo jumps), under a low ceiling, round corners, up and down, onto fences, ladders and vines, and one jump after the other. It works in *Go to*, in *Follow* and in the parkour action, also on servers with an anti-cheat.
+- **Players far away.** *Follow* and *Go to player* work for a player who is out of sight. The bot goes where the server's locator bar, another bot or its own memory says the player is, and looks round from there. Long ways are walked in parts, so 300 blocks are no longer too far.
 - **Fishing.** Until a number of catches or until stopped. The bot finds open water, uses up worn rods first without breaking them, and puts the catch in a chest when the inventory is full.
 - **Breeding.** Feeds pairs of grown animals with food it carries, up to a herd size you set, and closes the gates it opens.
 - **Villager trading.** Lists what the villagers nearby offer and trades one offer, or everything that gives or takes an item, up to a price.
@@ -30,7 +32,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 ### Changed
 - **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
 - **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run. Against a group it backs out of the ring, hits the nearest one and steps aside from arrows. Critical hits, which never landed before, now do.
-- **Protecting a player.** The bot knows who hit whom and goes for the attacker that is the greatest danger, player, monster or angered animal, also round a corner, and moves on to the next one without a pause. It leaves alone who did nothing: a friend standing by when you fall, a calm enderman, a monster in a cave below.
+- **Protecting a player.** The bot knows who hit whom and goes for the attacker that is the greatest danger, player, monster or angered animal, also round a corner, and moves on to the next one without a pause. When the player has run ahead it catches up first instead of standing there for an enemy it could not reach. It leaves alone who did nothing: a friend standing by when you fall, a calm enderman, a monster in a cave below.
 - **The game's own movement rules** from 1.13 on: water, soul sand, honey, slime, bushes, vines, ladders and sneaking move the bot exactly as they move a player.
 
 ### Fixes
@@ -41,10 +43,13 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Jobs survive a lost connection.** Gathering, mining, farming, hunting, crafting and storing go on where they stopped after the bot is back. After a death the bot does not gather again what it already had.
 - **Rivers and lakes.** A bot that had to cross deep water floated on the spot for ever; it now swims across at the surface.
 - **Under ice** the bot drowned. It now swims to the hole, or digs one.
+- **Out of deep water.** The way out of a pool or lake with steep sides was found by luck only. The bot swims up, along the surface and out, and digs a step into the bank when there is none.
+- **Jungles.** The bot hopped at the foot of a tree with vines without end, and hung in the air on bamboo it did not see where it was.
 - **Fire, lava, falling.** Collecting stone or dirt no longer digs open a lava pocket or the ground above one, a bot does not slip into lava at a corner, and digs itself out of a shaft that lava ran into. A burning bot goes into water or pours some, gets out of lava, and puts out a bucket under itself when it falls.
 - **Banned items** were still used for digging and could be put on as armour. They now stay unused in every job.
 - **The best tool** was not chosen on 1.20.5 and newer when it was enchanted.
-- **Old versions.** Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
+- **Builds.** Double doors, turned and mirrored schematics, neighbouring chests, flat log roofs, pools, fountains and old `.schem` files come out as planned. *Pause* really pauses, an interrupted build goes on with what is left, a hungry bot eats in between, few temporary blocks are enough, a build in a protected area stops and says why, and in creative mode blocks in the air are placed too.
+- **Old versions.** Up to 1.12 builds find birch planks, red wool and oak doors, and bots go through doors. Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
 - **Log.** The Logs tab was empty after the page was loaded again; it shows the last 1000 entries.
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
