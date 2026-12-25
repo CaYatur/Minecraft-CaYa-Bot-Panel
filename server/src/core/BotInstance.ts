@@ -127,6 +127,7 @@ export class BotInstance extends EventEmitter {
   private serverCommandState: ServerCommandList | null = null;
   /** Movement packet fixes for the current connection (see protocolCompat.ts). */
   protocolCompat: ProtocolCompatHandle | null = null;
+  private carefulAt = "";
   /** ViaProxy in use by the current connection (newer server than mineflayer speaks). */
   private viaLease: ProxyLease | null = null;
   private onEnd: ((reason: unknown) => void) | null = null;
@@ -1236,7 +1237,11 @@ export class BotInstance extends EventEmitter {
       this.log.warn(`Ignored an invalid ${r.kind} value from the server`, `${r.detail} — last packets: ${r.recentPackets.slice(-12).join(", ")}`)
     );
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
+    // what a server checks it still checks after a new connection: no need to have blocks refused once more
+    const checked = this.protocolCompat?.stats.careful && this.carefulAt === this.config.serverId;
     this.protocolCompat = installProtocolCompat(bot!);
+    this.carefulAt = this.config.serverId;
+    if (checked) this.protocolCompat.stats.careful = true;
     installLibraryFixes(bot!);
     installOldDoors(bot!);
     installLocator(bot!, () => this.config.serverId);
