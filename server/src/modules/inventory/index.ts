@@ -4,6 +4,7 @@ import type { Item } from "prismarine-item";
 import type { BotInstance } from "../../core/BotInstance";
 import { PanelError } from "../../core/errors";
 import type { InventoryItem, InventorySnapshot } from "../../types";
+import { dropFrom } from "./drop";
 
 /** Oyuncu inventoryi window düzeni (TODO.md Faz 5) */
 export const SLOTS = {
@@ -134,8 +135,7 @@ export async function runInventoryOp(instance: BotInstance, input: InventoryOp):
         throw new PanelError(`"${item.displayName}" is kept — remove keep before dropping.`);
       }
       const amount = Math.max(1, Math.min(item.count, Math.floor(Number(input.amount ?? item.count))));
-      if (amount >= item.count) await bot.tossStack(item);
-      else await bot.toss(item.type, null, amount);
+      await dropFrom(bot, item, amount);
       return;
     }
     case "setHotbar": {

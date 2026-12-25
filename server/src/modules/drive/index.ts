@@ -3,6 +3,7 @@ import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { restoreDefaultMovement } from "../movement";
+import { dropFrom } from "../inventory/drop";
 
 /**
  * Driving a bot by hand from the panel. It runs as a task, so everything else waits and then goes
@@ -155,7 +156,7 @@ async function runAct(inst: BotInstance, owner: string, act: DriveAct, slot?: nu
     case "drop":
       if (!bot.heldItem) return {};
       if (inst.config.inventory.keepItems.includes(bot.heldItem.name)) throw new Error("This item is protected.");
-      await bot.toss(bot.heldItem.type, null, 1);
+      await dropFrom(bot, bot.heldItem, 1);
       return {};
     case "stop-attack":
       if (bot.targetDigBlock) bot.stopDigging();

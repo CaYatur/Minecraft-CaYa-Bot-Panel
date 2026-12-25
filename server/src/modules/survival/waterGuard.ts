@@ -31,6 +31,9 @@ export interface WaterGuardState {
   action: string;
 }
 
+/** So long a job may stop between two steps or blocks and still be at work. */
+const PAUSE_MS = 1_200;
+
 /**
  * Suda doğma / boğulma koruması:
  * - su altındayken swim up (jump = swim up)
@@ -48,6 +51,7 @@ export class WaterGuardService {
   private lastLandSeek = 0;
   private lastLog = 0;
   private holdingSwimUp = false;
+  private workedAt = 0;
   private state: WaterGuardState = idleState();
 
   constructor(private readonly instance: BotInstance) {}
@@ -219,7 +223,9 @@ export class WaterGuardService {
   /** A task moves the bot along a route or digs right now. */
   private isWorking(bot: Bot): boolean {
     if (this.busyLand || !this.instance.tasks.currentSummary) return false;
-    return Boolean(bot.pathfinder?.goal) || Boolean((bot as unknown as { targetDigBlock?: unknown }).targetDigBlock);
+    if (bot.pathfinder?.goal || (bot as unknown as { targetDigBlock?: unknown }).targetDigBlock) this.workedAt = Date.now();
+    // between two blocks there is a pause: a jump in it left the bot floating, and digging afloat takes five times as long
+    return Date.now() - this.workedAt < PAUSE_MS;
   }
 
   /** Dövüş / savunma / fleeing aktif mi? */

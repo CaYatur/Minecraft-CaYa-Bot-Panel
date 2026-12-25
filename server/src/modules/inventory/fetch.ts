@@ -3,6 +3,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { withdrawBuildMaterials } from "../build/storage";
 import { easeLookAt, entityLookPoint, runGotoPlayer } from "../movement";
 import { online, sleep, stopIfCancelled } from "../village/common";
+import { dropFrom } from "./drop";
 
 /** Bring things to a player: what the bot carries, and the rest from chests nearby. */
 export async function runFetch(inst: BotInstance, wanted: string, count: number, player: string, token: TaskToken, report: ProgressFn): Promise<void> {
@@ -43,7 +44,7 @@ export async function runFetch(inst: BotInstance, wanted: string, count: number,
     if (!stack) throw new Error(`Item disappeared: ${item}`);
     const n = Math.min(left, stack.count);
     try {
-      await bot.toss(stack.type, null, n);
+      await dropFrom(bot, stack, n);
     } catch (e) {
       throw new Error(`Toss failed: ${e instanceof Error ? e.message : e}`);
     }

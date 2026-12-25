@@ -165,7 +165,10 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
     try {
       const tools = bot as unknown as { tool?: { equipForBlock(block: unknown, o?: object): Promise<void> } };
       await boundedOp(tools.tool?.equipForBlock(b, {}) ?? Promise.resolve(), token, 3_000, "equip tool");
-      const wait = bot.digTime(b);
+      // afloat a block takes five times as long: let the bot sink to the ground first
+      const wet = () => Boolean((bot.entity as unknown as { isInWater?: boolean }).isInWater);
+      for (let i = 0; i < 16 && wet() && !bot.entity.onGround; i++) await bot.waitForTicks(1);
+      const wait = bot.digTime(b) * (wet() && bot.entity.onGround ? 5 : 1);
       await boundedOp(digCancelable(bot, b, token), token, Math.max(3_000, (Number.isFinite(wait) ? wait : 1_000) * 1.3 + 2_500), `dig ${b.name}`, () => bot.stopDigging());
       dug++;
       tell();

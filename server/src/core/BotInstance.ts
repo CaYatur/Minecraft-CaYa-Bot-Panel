@@ -53,6 +53,7 @@ import { CombatService } from "../modules/combat";
 import { rememberDamageTypes } from "../modules/combat/threats";
 import { CraftService } from "../modules/craft";
 import { FarmService } from "../modules/farm";
+import { dropFrom } from "../modules/inventory/drop";
 import { GatherService } from "../modules/gather";
 import { snapshotInventory, usedMainSlots } from "../modules/inventory";
 import { depositToChest, withdrawFromChest } from "../modules/inventory/chestOps";
@@ -1066,7 +1067,7 @@ export class BotInstance extends EventEmitter {
           if (!stack) break;
           const amount = Math.min(stack.count, planned - dropped);
           try {
-            await bot.toss(stack.type, stack.metadata ?? null, amount);
+            await dropFrom(bot, stack, amount);
           } catch (error) {
             throw new Error(`Could not drop item (${stack.name}×${amount}): ${error instanceof Error ? error.message : String(error)}`);
           }
@@ -1237,6 +1238,8 @@ export class BotInstance extends EventEmitter {
       this.log.warn(`Ignored an invalid ${r.kind} value from the server`, `${r.detail} — last packets: ${r.recentPackets.slice(-12).join(", ")}`)
     );
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
+    // a dozen modules listen to every step: that is no leak, and the log is not the place for a warning about it
+    bot!.setMaxListeners(60);
     // what a server checks it still checks after a new connection: no need to have blocks refused once more
     const checked = this.protocolCompat?.stats.careful && this.carefulAt === this.config.serverId;
     this.protocolCompat = installProtocolCompat(bot!);

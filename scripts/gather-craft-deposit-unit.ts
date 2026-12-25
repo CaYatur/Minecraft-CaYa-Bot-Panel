@@ -28,6 +28,8 @@ import { GatherJob } from "../server/src/modules/gather/job";
 import { ResumeJobs } from "../server/src/core/resumeJobs";
 import { isBurning, isSource, pointOnFluid } from "../server/src/modules/survival/fluids";
 import { wayOut } from "../server/src/modules/survival/hazardGuard";
+import { WaterGuardService } from "../server/src/modules/survival/waterGuard";
+import { dropFrom } from "../server/src/modules/inventory/drop";
 import { avoidLavaCorners } from "../server/src/modules/movement/lavaCorners";
 import { alreadyTried, countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
@@ -676,6 +678,39 @@ console.log("fire, lava and buckets");
   assert("out of a lava pool onto its bank", Boolean(last && last.y === 64 && Math.max(Math.abs(last.x), Math.abs(last.z)) === 2));
   const box = (x: number, y: number, z: number) => (x === 0 && z === 0 && (y === 64 || y === 65) ? { name: y === 64 ? "fire" : "air", boundingBox: "empty" } : { name: "stone", boundingBox: "block" });
   assert("walled in there is none", wayOut(box, at, 7) === null);
+}
+
+console.log("under water at work");
+{
+  const bot = { pathfinder: { goal: null as unknown }, targetDigBlock: null as unknown };
+  const instance = { tasks: { currentSummary: { type: "dig-area" } as unknown } };
+  const guard = new WaterGuardService(instance as never) as unknown as { isWorking(b: unknown): boolean; workedAt: number };
+  assert("a job that never moved or dug is not at work", !guard.isWorking(bot));
+  bot.targetDigBlock = {};
+  assert("digging is work", guard.isWorking(bot));
+  bot.targetDigBlock = null;
+  assert("the pause before the next block belongs to it", guard.isWorking(bot));
+  guard.workedAt -= 2_000;
+  assert("a long stop does not", !guard.isWorking(bot));
+  bot.pathfinder.goal = {};
+  instance.tasks.currentSummary = null;
+  assert("without a task the guard takes over at once", !guard.isWorking(bot));
+}
+
+console.log("dropping");
+{
+  const clicks: string[] = [];
+  const window = (start: number) => ({ slots: [] as unknown[], inventoryStart: start, updateSlot: (slot: number) => clicks.push(`told ${slot}`) });
+  const bot = { inventory: window(9), currentWindow: null as unknown, clickWindow: async (...a: number[]) => void clicks.push(a.join("/")) };
+  await dropFrom(bot as never, { slot: 36, count: 20 }, 3);
+  assert("some of a stack: one press of the drop key for each", clicks.join() === "36/0/4,36/0/4,36/0/4,told 36", clicks.join());
+  clicks.length = 0;
+  await dropFrom(bot as never, { slot: 36, count: 20 }, 20);
+  assert("a whole stack at once", clicks.join() === "36/1/4,told 36", clicks.join());
+  clicks.length = 0;
+  bot.currentWindow = window(27);
+  await dropFrom(bot as never, { slot: 36, count: 20 }, 20);
+  assert("with a chest open the slot has another number", clicks.join() === "54/1/4,told 54", clicks.join());
 }
 
 if (failures > 0) {
