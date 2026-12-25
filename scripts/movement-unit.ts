@@ -105,6 +105,8 @@ function doors() {
     assert(`an open one stays open there`, never([0, 1], [[0, 0], [x, -1], [x, -2]], open) && never([0, 0], [[x, -1], [x, -2]], open));
   }
   assert("a door without walls is walked around", never([0, 0], [[1, -1], [1, -2]], { ground: true }) && never([0, 0], [[-1, -1], [-1, -2]], { ground: true }));
+  assert("a shut door the way jumps into over a gap is opened from the edge", once([0, 2], [[0, 0], [0, -1]]) && once([0, -3], [[0, 0], [0, 1]]));
+  assert("not when it stands open, and not before its turn", never([0, 2], [[0, 0], [0, -1]], open) && never([0, 2], [[0, 1], [0, 0], [0, -1]]));
   const pair = (left: boolean, right: boolean) => ({ doors: { "0,0": left, "1,0": right } });
   assert("of a shut double door one half is opened when the way crosses to the other", once([0, 1], [[0, 0], [1, -1], [1, -2]], pair(false, false)) && once([0, 0], [[1, -1], [1, -2]], pair(false, false)));
   assert("not when the other half stands open", never([0, 0], [[1, -1], [1, -2]], pair(false, true)));

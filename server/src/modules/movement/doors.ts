@@ -412,8 +412,8 @@ function pathfinderHasGoal(bot: Bot): boolean {
 }
 
 /**
- * The next step is up into a doorway one block higher. Seen from below, that door is out of the usual
- * range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
+ * The next step is up into a doorway one block higher, or a jump over a gap into one. That door is out of
+ * the usual range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
  * What counts is the side the bot comes from; the route may turn right behind the door.
  */
 function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNullable<ReturnType<Bot["blockAt"]>> | null {
@@ -421,11 +421,10 @@ function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNul
   const block = bot.blockAt(new Vec3(Math.floor(next.x), Math.floor(next.y), Math.floor(next.z)));
   if (!block || !isDoorOrGateBlock(block) || isIronDoorBlock(block)) return null;
   const door = resolveDoorActivateTarget(bot, block);
-  const up = door.position.y - p.y;
-  if (up < 0.6 || up > 1.25) return null;
+  if (Math.abs(door.position.y - p.y) > 1.25) return null;
   const dx = door.position.x + 0.5 - p.x;
   const dz = door.position.z + 0.5 - p.z;
-  if (Math.hypot(dx, dz) > 1.6 || propsOf(door).open === true) return null;
+  if (Math.hypot(dx, dz) > 4 || propsOf(door).open === true) return null;
   const shut = (Math.abs(dx) > 0.5 && shouldToggleDoor(bot, door, { dx, dz: 0 })) || (Math.abs(dz) > 0.5 && shouldToggleDoor(bot, door, { dx: 0, dz }));
   return shut ? door : null;
 }
