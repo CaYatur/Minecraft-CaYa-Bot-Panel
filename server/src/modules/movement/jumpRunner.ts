@@ -78,14 +78,21 @@ function stands(bot: Bot): boolean {
 export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: RunnerHooks, close = 0.004): Promise<number> {
   press(bot, null);
   let quiet = 0;
+  let idle = 0;
+  let last = bot.entity.position.clone();
   const help = groundHelper(bot, solver.terrain);
   const why = await onTicks(bot, hooks, 200, () => {
     help();
+    const moved = bot.entity.position.distanceTo(last);
+    last = bot.entity.position.clone();
     if (!bot.entity.onGround) return false;
     const crouched = bot.getControlState("sneak");
     const k = solver.approach(now(bot), to, close, crouched);
     if (k) {
       quiet = 0;
+      // something is in the way that the plan does not know of
+      idle = moved < 0.001 ? idle + 1 : 0;
+      if (idle >= 10) return true;
       // The game slows a walk down from the tick after the crouch key only: go down in a tick without a step.
       press(bot, k.sneak === crouched ? k : { ...k, forward: false });
       return false;

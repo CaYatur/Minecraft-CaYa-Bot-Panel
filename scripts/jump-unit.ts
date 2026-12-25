@@ -582,6 +582,19 @@ async function main() {
     });
     assert("a small step back is a small one", back.x < 0.44 && back.x > 0.34, String(back.x));
     assert("and the run is planned as it will be, standing up", shifts[0] === shifts[1], shifts.join());
+    // no room behind the bot: half a second and no more
+    const walled = [...row(0, 6), [-1, 0, 0], [-1, 1, 0], [6, 0, 0], [6, 1, 0]] as Cell[];
+    let room: boolean | undefined;
+    const against = await run(walled, [0.3, 0, 0.5], 0, async (bot) => {
+      bot.entity.yaw = -Math.PI / 2;
+      room = await sneakBack(bot as never, east, 0.3, { cancelled: false } as never);
+    });
+    assert("a step back against a wall is given up at once", room === false && against.keys.length <= 10, `${room} ${against.keys.length}`);
+    let off = 0;
+    const barred = await run(walled, [4.2, 0, 0.5], 0, async (bot) => {
+      off = await standAt(bot as never, new JumpSolver(bot as never, { x: 4, y: 64, z: 0 }), { x: 6.5, y: 64, z: 0.5 }, { cancelled: () => false });
+    });
+    assert("and so is a walk to a spot that something stands in front of", off > 0.7 && barred.x > 5.6 && barred.keys.length < 60 && barred.keys.at(-1) === "", `${off} ${barred.x} ${barred.keys.length}`);
   }
 
   {

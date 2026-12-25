@@ -35,16 +35,28 @@ const JUMP = 1.25;
 
 const cellOf = (hash: string) => hash.split(",").map(Number) as [number, number, number];
 
+/** A fall in the wrong place that does no harm. */
+const SOFT_FALL = 3;
+
 /**
  * The walker begins a new path at the step nearest to the bot, or at the one after it when it takes
  * the bot to be in between. In the middle of a jump onto a block that was the step after the block,
- * two blocks up: the bot fell back and stood there. `ground`: the height it jumped from.
+ * two blocks up: the bot fell back and stood there. On top of a cliff it was a step behind the
+ * landing, as soon as that one lay higher: the bot fell beside the water it was meant to land in.
+ * `ground`: the height the bot stands at or jumped from.
  */
-export function putBackStep(path: Step[], whole: Step[], ground: number): void {
+export function putBackSteps(path: Step[], whole: Step[], ground: number, inAir: boolean): void {
   const next = path[0];
-  const before = next && whole[whole.indexOf(next) - 1];
-  if (!before || next.y - ground <= JUMP || before.y - ground > JUMP) return;
-  if (!before.toBreak.length && !before.toPlace.length) path.unshift(before);
+  if (!next) return;
+  let i = whole.indexOf(next);
+  const high = (s: Step) => s.y - ground > JUMP;
+  const low = (s: Step) => ground - s.y > (inAir ? SOFT_FALL : 1);
+  if (high(next)) {
+    const before = whole[i - 1];
+    if (before && !high(before) && !before.toBreak.length && !before.toPlace.length) path.unshift(before);
+  } else if (low(next)) {
+    while (i > 0 && low(whole[i - 1]!)) path.unshift(whole[--i]!);
+  }
 }
 
 /**
@@ -133,7 +145,7 @@ export function installStepGuard(instance: BotInstance): void {
     path = r.path ?? [];
     whole = r.whole ?? [];
     start = r.start ?? "";
-    if (bot.entity) putBackStep(path, whole, ground);
+    if (bot.entity) putBackSteps(path, whole, ground, isAirborne(bot));
     aimInVines(path, at);
     // no way without the steps that did not work: better try them again
     if (r.status === "noPath" || r.status === "timeout") leftOut.clear();

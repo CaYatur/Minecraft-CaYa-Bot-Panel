@@ -1256,10 +1256,16 @@ async function prepareRunUp(
   await alignManualLookAt(bot, v3(bx, pos.y + 0.4, bz));
   bot.setControlState("forward", true);
   const t0 = Date.now();
+  let last = pos.clone();
+  let movedAt = t0;
   while (Date.now() - t0 < 750 && !token.cancelled && bot.entity) {
     const p = bot.entity.position;
     if (Math.hypot(p.x - bx, p.z - bz) < 0.38) break;
     if (distToFrontEdge(bot, -dir.ux, -dir.uz) < 0.18) break;
+    if (p.distanceTo(last) > 0.01) {
+      last = p.clone();
+      movedAt = Date.now();
+    } else if (Date.now() - movedAt > 250) break; // against a wall
     await sleep(20);
   }
   clearControls(bot);
@@ -1269,26 +1275,31 @@ async function prepareRunUp(
 /**
  * Sprint toward the committed landing and jump on the last half of the takeoff block.
  * Jumping at 0.16 is too late at sprint speed — we skip the window and walk off.
+ * `lands`: does the jump work from where the bot stands? False when it does not and there is no
+ * room for a run-up: then nothing was tried.
  */
 async function sprintJumpAtEdge(
   bot: Bot,
   dir: { ux: number; uz: number },
   gap: number,
   token: TaskToken,
-  sprint = true
-): Promise<void> {
+  sprint: boolean,
+  lands: () => boolean
+): Promise<boolean> {
   const maxTicks = Math.ceil((400 + gap * 220) / 50) + 6;
   // Where the last tick on the lip falls depends on where the run starts: from one
   // spot it is 0.01 past the support edge, from another 0.16, and a 4-gap needs the
   // far one. Shift the start back a little (sneaking, before the run) so it lands at
   // the far end. Sprint is not toggled during the run: anti-cheats flag that.
   if (gap >= 3) {
+    let blocked = false;
     try {
-      for (let round = 0; round < 3 && !token.cancelled; round++) {
+      for (let round = 0; round < 3 && !blocked && !token.cancelled; round++) {
       const shift = planBackShift(bot, dir);
       if (shift < 0.05) break;
-      await sneakBack(bot, dir, shift, token);
+      blocked = !(await sneakBack(bot, dir, shift, token));
       }
+      if (blocked && !token.cancelled && !lands()) return false;
     } catch {
       /* run from here */
     }
@@ -1366,7 +1377,7 @@ async function sprintJumpAtEdge(
   }
   if (gaveUp || token.cancelled) {
     clearControls(bot); // stopped or teleported: no jump at all
-    return;
+    return true;
   }
   // keep jump held until a tick actually lifts us
   for (let i = 0; i < 3 && bot.entity?.onGround && !token.cancelled; i++) {
@@ -1379,6 +1390,7 @@ async function sprintJumpAtEdge(
   } catch {
     /* */
   }
+  return true;
 }
 
 type PlayerStateCtor = new (bot: Bot, control: Record<string, boolean>) => { onGround: boolean };
@@ -1459,20 +1471,24 @@ export function planBackShift(bot: Bot, dir: { ux: number; uz: number }): number
   return best.shift;
 }
 
-/** Sneak straight back (still facing the jump) by about `dist` blocks. */
-export async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<void> {
+/** Sneak straight back (still facing the jump) by about `dist` blocks. False when something stands behind the bot. */
+export async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist: number, token: TaskToken): Promise<boolean> {
   const p0 = bot.entity.position.clone();
   bot.setControlState("sprint", false);
   bot.setControlState("forward", false);
   bot.setControlState("sneak", true);
   await waitTicks(bot, 1); // the slow walk begins a step after the key, and a full step is too long here
   bot.setControlState("back", true);
-  for (let t = 0; t < 30 && !token.cancelled && bot.entity; t++) {
+  let last = p0;
+  let idle = 0;
+  for (let t = 0; t < 30 && idle < 5 && !token.cancelled && bot.entity; t++) {
     await waitTicks(bot, 1);
     const p = bot.entity.position;
     const moved = -((p.x - p0.x) * dir.ux + (p.z - p0.z) * dir.uz);
     if (moved >= dist - 0.015) break;
     if (distToFrontEdge(bot, -dir.ux, -dir.uz) < 0.2) break;
+    idle = p.distanceTo(last) < 0.002 ? idle + 1 : 0;
+    last = p.clone();
   }
   bot.setControlState("back", false);
   // let the sneak step come to rest so the run starts from standstill
@@ -1480,6 +1496,7 @@ export async function sneakBack(bot: Bot, dir: { ux: number; uz: number }, dist:
     await waitTicks(bot, 1);
   }
   bot.setControlState("sneak", false);
+  return idle < 5;
 }
 
 /**
@@ -1690,7 +1707,11 @@ export async function executeGapJump(
       instance.getLogger().debug("Parkour jump skipped", `would not land (gap=${g} short=${plan.short.toFixed(2)} from ${bp.x.toFixed(2)},${bp.y.toFixed(2)},${bp.z.toFixed(2)} v=${bot.entity.velocity.x.toFixed(2)},${bot.entity.velocity.z.toFixed(2)} → ${landing.x},${landing.y},${landing.z} sprint=${sprintMode})`);
       return false;
     }
-    await sprintJumpAtEdge(bot, dir, g, token, sprintMode);
+    if (!(await sprintJumpAtEdge(bot, dir, g, token, sprintMode, () => rehearseGapJump(bot, landing, sprintMode, brake).lands))) {
+      clearControls(bot);
+      instance.getLogger().debug("Parkour jump skipped", `no room for a run-up to ${landing.x},${landing.y},${landing.z}`);
+      return false;
+    }
     if (token.cancelled) {
       clearControls(bot);
       throw new Error(token.reason ?? "cancelled");
