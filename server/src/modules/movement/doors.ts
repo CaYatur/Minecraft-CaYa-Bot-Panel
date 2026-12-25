@@ -161,9 +161,10 @@ function centerDoorPathNodes(bot: Bot, path: Array<{ x: number; y: number; z: nu
     const door = isDoorOrGateBlock(here) ? here : isDoorOrGateBlock(below) ? below : null;
     if (!door) continue;
     const feet = resolveDoorActivateTarget(bot, door);
-    node.x = feet.position.x + 0.5;
+    const off = awayFromHinge(feet);
+    node.x = feet.position.x + 0.5 + off.x;
     node.y = feet.position.y;
-    node.z = feet.position.z + 0.5;
+    node.z = feet.position.z + 0.5 + off.z;
   }
 }
 
@@ -185,7 +186,10 @@ function cellIsPassage(bot: Bot, x: number, y: number, z: number): boolean {
   return isAirishBlock(feet) && isAirishBlock(head);
 }
 
-/** Which face holds the 0.1875 collision leaf (vanilla DoorBlock / FenceGateBlock). */
+/**
+ * Which of the four leaf boxes the block has (vanilla DoorBlock / FenceGateBlock). The game names them after the
+ * way the door faces, and the leaf lies on the other side: the "north" one at the south end of the cell.
+ */
 function doorCollisionFace(block: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): DoorFace | null {
   const name = String(block.name ?? "").toLowerCase();
   const props = propsOf(block);
@@ -221,13 +225,24 @@ function slabBlocksAxis(slab: DoorFace | null, axis: "x" | "z"): boolean {
   return slab === "north" || slab === "south";
 }
 
+/** From the middle of the cell to the middle of the room the leaf leaves. */
 function passOffset(slab: DoorFace | null): { x: number; z: number } {
-  const o = 0.22;
-  if (slab === "north") return { x: 0, z: o };
-  if (slab === "south") return { x: 0, z: -o };
-  if (slab === "west") return { x: o, z: 0 };
-  if (slab === "east") return { x: -o, z: 0 };
+  const o = 0.09;
+  if (slab === "north") return { x: 0, z: -o };
+  if (slab === "south") return { x: 0, z: o };
+  if (slab === "west") return { x: -o, z: 0 };
+  if (slab === "east") return { x: o, z: 0 };
   return { x: 0, z: 0 };
+}
+
+/**
+ * In the exact middle of a doorway only a hundredth of a block is left beside the leaf, and old servers put a bot back
+ * that got into it. Shut or open, the leaf lies at the corner with the hinge: the way leads past a little away from there.
+ */
+function awayFromHinge(door: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): { x: number; z: number } {
+  if (!String(door.name ?? "").endsWith("_door")) return { x: 0, z: 0 };
+  const [shut, open] = [false, true].map((to) => passOffset(doorCollisionFace({ name: door.name, _properties: { ...propsOf(door), open: to } })));
+  return { x: shut!.x + open!.x, z: shut!.z + open!.z };
 }
 
 /** From the door cell sideways and on from there (`turned`: straight out first). A second door shut the same way is a wall. */
@@ -397,8 +412,8 @@ function pathfinderHasGoal(bot: Bot): boolean {
 }
 
 /**
- * The next step is up into a doorway one block higher. Seen from below, that door is out of the usual
- * range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
+ * The next step is up into a doorway one block higher, or a jump over a gap into one. That door is out of
+ * the usual range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
  * What counts is the side the bot comes from; the route may turn right behind the door.
  */
 function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNullable<ReturnType<Bot["blockAt"]>> | null {
@@ -406,11 +421,10 @@ function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNul
   const block = bot.blockAt(new Vec3(Math.floor(next.x), Math.floor(next.y), Math.floor(next.z)));
   if (!block || !isDoorOrGateBlock(block) || isIronDoorBlock(block)) return null;
   const door = resolveDoorActivateTarget(bot, block);
-  const up = door.position.y - p.y;
-  if (up < 0.6 || up > 1.25) return null;
+  if (Math.abs(door.position.y - p.y) > 1.25) return null;
   const dx = door.position.x + 0.5 - p.x;
   const dz = door.position.z + 0.5 - p.z;
-  if (Math.hypot(dx, dz) > 1.6 || propsOf(door).open === true) return null;
+  if (Math.hypot(dx, dz) > 4 || propsOf(door).open === true) return null;
   const shut = (Math.abs(dx) > 0.5 && shouldToggleDoor(bot, door, { dx, dz: 0 })) || (Math.abs(dz) > 0.5 && shouldToggleDoor(bot, door, { dx: 0, dz }));
   return shut ? door : null;
 }

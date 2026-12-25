@@ -13,7 +13,6 @@ import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/f
 import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
 import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
 import { SurvivalService } from "../server/src/modules/survival";
-import { EventEmitter } from "node:events";
 import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import {
@@ -33,6 +32,7 @@ import {
   pushObservedJump,
   type ObservedJump
 } from "../server/src/modules/movement/parkour";
+import { takeHand } from "../server/src/core/hand";
 import { fallDamageHp } from "../server/src/modules/survival/fallGuard";
 import { foodScore, isFood, isRawMeat } from "../server/src/modules/survival/foods";
 import type { MovementConfig } from "../server/src/types";
@@ -106,6 +106,8 @@ function doors() {
     assert(`an open one stays open there`, never([0, 1], [[0, 0], [x, -1], [x, -2]], open) && never([0, 0], [[x, -1], [x, -2]], open));
   }
   assert("a door without walls is walked around", never([0, 0], [[1, -1], [1, -2]], { ground: true }) && never([0, 0], [[-1, -1], [-1, -2]], { ground: true }));
+  assert("a shut door the way jumps into over a gap is opened from the edge", once([0, 2], [[0, 0], [0, -1]]) && once([0, -3], [[0, 0], [0, 1]]));
+  assert("not when it stands open, and not before its turn", never([0, 2], [[0, 0], [0, -1]], open) && never([0, 2], [[0, 1], [0, 0], [0, -1]]));
   const pair = (left: boolean, right: boolean) => ({ doors: { "0,0": left, "1,0": right } });
   assert("of a shut double door one half is opened when the way crosses to the other", once([0, 1], [[0, 0], [1, -1], [1, -2]], pair(false, false)) && once([0, 0], [[1, -1], [1, -2]], pair(false, false)));
   assert("not when the other half stands open", never([0, 0], [[1, -1], [1, -2]], pair(false, true)));
@@ -113,6 +115,55 @@ function doors() {
   assert("an open gate is left alone", never([0, 1], [[0, 0], [1, -1]], { gate: true, ...open }));
   const pushed = (digs: boolean) => doorClicks([0, 1], [[0, 0], [0, -1]], { digs, ...open }).pushed;
   assert("a bot that got stuck in front of a door is pushed on, one that stands there and digs is not", pushed(false) && !pushed(true));
+}
+
+/** Real doors in all eight positions: the way leads past the leaf, and a bot that got stuck in an open one is pushed past it. */
+function leaves() {
+  const Block = require("prismarine-block")("1.21.11");
+  const into: string[] = [];
+  const tight: string[] = [];
+  for (const facing of ["north", "south", "west", "east"]) {
+    for (const hinge of ["left", "right"]) {
+      const door = (half: string, open = true) => Block.fromProperties("oak_door", { facing, hinge, half, open, powered: false }, 1);
+      const blockAt = (p: Vec3) => {
+        const { x, y, z } = p.floored();
+        const block = x || z || y < 64 || y > 65 ? Block.fromStateId(y < 64 ? 1 : 0, 1) : door(y === 64 ? "lower" : "upper");
+        return Object.assign(block, { position: new Vec3(x, y, z) });
+      };
+      const [gx, gz] = facing === "north" || facing === "south" ? [0, 3] : [3, 0];
+      const position = new Vec3(0.5, 64, 0.5);
+      let push = new Vec3(0, 0, 0);
+      const bot = Object.assign(new EventEmitter(), {
+        entity: { position, yaw: 0, onGround: true },
+        pathfinder: { goal: { x: gx, y: 64, z: gz } },
+        blockAt,
+        setControlState: () => {},
+        lookAt: (at: Vec3) => (push = at.minus(position)),
+        activateBlock: async () => {}
+      });
+      installDoorMovementAssist(bot as never);
+      const way = [{ x: 0.5, y: 64, z: 0.5 }];
+      bot.emit("path_update", { path: way });
+      const { x, z } = way[0]!;
+      for (const open of [true, false]) {
+        const [x1, , z1, x2, , z2] = door("lower", open).shapes[0] as number[];
+        const gap = Math.max(x - 0.3 - x2!, x1! - x - 0.3, z - 0.3 - z2!, z1! - z - 0.3);
+        const wall = Math.min(x - 0.3, z - 0.3, 0.7 - x, 0.7 - z);
+        if (gap < 0.05 || wall < 0.05) tight.push(`${facing} ${hinge} ${open ? "open" : "shut"} ${gap.toFixed(3)}`);
+      }
+      bot.emit("path_update", { path: [] });
+      bot.emit("physicsTick");
+      const { now } = Date;
+      Date.now = () => now() + 1000;
+      bot.emit("physicsTick");
+      Date.now = now;
+      const [x1, , z1, x2, , z2] = door("lower").shapes[0] as number[];
+      const leaf = [(x1! + x2!) / 2 - 0.5, (z1! + z2!) / 2 - 0.5];
+      if (push.x * leaf[0]! + push.z * leaf[1]! >= 0) into.push(`${facing} ${hinge}`);
+    }
+  }
+  assert("through a doorway the way keeps away from the leaf and from the walls", !tight.length, tight.join(", "));
+  assert("a bot that got stuck in an open door is pushed away from the leaf, not into it", !into.length, into.join(", "));
 }
 
 const move = (patch: Partial<MovementConfig> = {}): MovementConfig =>
@@ -232,6 +283,7 @@ async function main() {
   assert("only jumps older than 45 seconds are forgotten", jumps.length === kept);
 
   doors();
+  leaves();
   assert("wooden doors can be opened", isWoodenOpenableBlock({ name: "oak_door" }));
   assert("fence gates can be opened", isWoodenOpenableBlock({ name: "oak_fence_gate" }));
   assert("also the oak one of servers before 1.13", isWoodenOpenableBlock({ name: "fence_gate" }) && !isWoodenOpenableBlock({ name: "fence" }));
@@ -496,6 +548,14 @@ async function main() {
       ticks(1);
     }
     assert("a bot that gets on is left alone", planned === 3);
+    plan(way);
+    const placed = await takeHand(bot as never, "build");
+    ticks(100);
+    assert("neither is one that stands still to place a block of its build", planned === 3);
+    placed?.();
+    ticks(15);
+    assert("only when it does not get on after that", planned === 4);
+    planned = 3;
     const hop = (n: number, step: ReturnType<typeof way.at>) => {
       for (let i = 0; i < n; i++) {
         if (i % 8 === 0) plan([step!, way[1]!]);
