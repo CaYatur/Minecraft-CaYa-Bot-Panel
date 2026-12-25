@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "events";
 import { Vec3 } from "vec3";
-import { compatInfoFor, installProtocolCompat, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
+import { compatInfoFor, installProtocolCompat, looksAt, normalizeEntityTeleport } from "../server/src/core/protocolCompat";
 import { BotInstance } from "../server/src/core/BotInstance";
 import { TickPacer } from "../server/src/core/tickPacer";
 import { compareVersions, mineflayerSpeaks, normalizeViaProxyMode, parseJavaMajor, pickReleaseJar } from "../server/src/modules/versions/viaProxy";
@@ -385,12 +385,42 @@ async function main() {
       (client as unknown as { emit(name: string, p: unknown): void }).emit("block_change", { location, type: back });
     };
     dig(0);
-    assert("a block over the head is dug from below", sent.length === 2 && sent.every((q) => q.params.face === 0), JSON.stringify(sent));
+    assert("digging waits for the start of a step on every server", sent.length === 0);
+    tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    await flush();
+    const digs = sent.filter((q) => q.name === "block_dig");
+    assert("a block over the head is dug from below", digs.length === 2 && digs.every((q) => q.params.face === 0), JSON.stringify(sent));
     dig(0);
     dig(7);
     assert("one block that comes back says nothing", !handle.stats.careful);
     dig(7);
     assert("two make the bot careful", handle.stats.careful);
+  }
+
+  // the server knows the new look before the dig begins, else it refuses the block
+  {
+    const at = { x: 0.5, y: 65.62, z: 0.5 };
+    assert("a look meets a block or passes it", looksAt(at, 0, 0, { x: 0, y: 65, z: -3 }) && !looksAt(at, 0, 0, { x: 0, y: 65, z: -6 }) && !looksAt(at, 0, 0, { x: 1, y: 65, z: -3 }) && looksAt(at, -Math.PI / 2, -0.35, { x: 3, y: 64, z: 0 }));
+    const order: string[] = [];
+    const state = () => ({ control: control(), yaw: b.bot.entity.yaw, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    const b = fakeBot("1.21.11", (bot) => {
+      bot.lookAt = async () => void ((bot.entity as { yaw: number }).yaw = -Math.PI / 2);
+      bot.dig = async () => void order.push("dig");
+    }) as unknown as { bot: { entity: { yaw: number }; dig(block: object): Promise<void> }; sent: Sent[]; tick(state: object): void };
+    b.tick(state());
+    await flush();
+    b.sent.length = 0;
+    const block = { position: new Vec3(2, 65, 0) };
+    const first = b.bot.dig(block);
+    await flush();
+    assert("a bot that looks elsewhere does not dig yet", !order.length);
+    b.tick(state());
+    await first;
+    assert("it digs once the look has gone out", b.sent.map((q) => q.name).join() === "look,tick_end" && order.length === 1, JSON.stringify(b.sent));
+    const second = b.bot.dig(block);
+    await flush();
+    assert("one that looks at the block already digs at once", order.length === 2);
+    await second;
   }
 
   // a right click on an entity: where, then the click itself, in one tick

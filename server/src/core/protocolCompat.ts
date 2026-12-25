@@ -138,6 +138,23 @@ export interface CompatInfo {
 
 
 type Cell3 = { x: number; y: number; z: number };
+/** Does a look (radians, as the library counts them) from this eye meet the block within reach? */
+export function looksAt(eye: Cell3, yaw: number, pitch: number, cell: Cell3, reach = 4.5): boolean {
+  const flat = Math.cos(pitch);
+  const dir = { x: -Math.sin(yaw) * flat, y: Math.sin(pitch), z: -Math.cos(yaw) * flat };
+  let [from, to] = [0, reach];
+  for (const k of ["x", "y", "z"] as const) {
+    if (Math.abs(dir[k]) < 1e-9) {
+      if (eye[k] < cell[k] || eye[k] > cell[k] + 1) return false;
+      continue;
+    }
+    const [a, b] = [(cell[k] - eye[k]) / dir[k], (cell[k] + 1 - eye[k]) / dir[k]];
+    from = Math.max(from, Math.min(a, b));
+    to = Math.min(to, Math.max(a, b));
+  }
+  return from <= to;
+}
+
 /** The wanted side of a block when the bot can see it, else the one it sees best. Exported for unit tests. */
 export function visibleFace(bot: Pick<Bot, "entity">, cell: Cell3, wanted: number): number {
   const p = bot.entity?.position;
@@ -258,6 +275,8 @@ export interface ProtocolCompatHandle {
 
 /** Five ticks lie between two blocks a player digs, one more for the network. */
 const BETWEEN_DIGS_MS = 300;
+/** Two steps of the game: a new look has gone out by then. */
+const LOOK_FIRST_MS = 100;
 /** What a player does by hand: goes out at the start of a tick, before the step. */
 const ACTIONS = new Set(["held_item_slot", "block_dig", "block_place", "use_item", "use_entity", "attack", "arm_animation", "entity_action", "set_creative_slot", "window_click", "close_window"]);
 /** Of those, the ones that depend on where the player looks. */
@@ -370,7 +389,15 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       sentPitch = sim.pitch;
     }
     if (info.tickEnd) writeOwn("tick_end", {});
+    for (const go of afterTick.splice(0)) go();
   };
+  const afterTick: Array<() => void> = [];
+  /** Until the state of the next tick has gone out, or its time is over while the physics rest. */
+  const nextTickOut = () =>
+    new Promise<void>((r) => {
+      afterTick.push(r);
+      setTimeout(r, LOOK_FIRST_MS);
+    });
 
   let waiting: Waiting[] = [];
   /** a player who eats, draws or blocks walks at a fifth of the speed */
@@ -504,7 +531,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       }
     }
     // what comes after something that waits has to wait too, or the hand would change before the blow
-    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || (name === "block_dig" && params.status === 5);
+    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig";
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();
@@ -730,6 +757,14 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       // the game lets five ticks pass between two blocks; a server that checks refuses a block begun sooner
       const dig = bot.dig.bind(bot) as (...a: unknown[]) => Promise<void>;
       bot.dig = (async (...a: unknown[]) => {
+        const p = (a[0] as { position?: Vec3 } | null)?.position;
+        const e = bot.entity;
+        // the game knows where the player looks before the click comes; a block that is dug while the bot still
+        // turns to it is refused by servers that check. That is the time of one step.
+        if (info?.tickEnd && p && e?.position && bot.game?.gameMode !== "creative" && a[1] !== "ignore" && !looksAt(e.position.offset(0, (e as { eyeHeight?: number }).eyeHeight ?? 1.62, 0), e.yaw, e.pitch, p)) {
+          await bot.lookAt(p.offset(0.5, 0.5, 0.5), true);
+          await nextTickOut();
+        }
         const left = dugAt + BETWEEN_DIGS_MS - Date.now();
         if (handle.stats.careful && left > 0 && bot.game?.gameMode !== "creative") await new Promise((r) => setTimeout(r, left));
         return dig(...a);
