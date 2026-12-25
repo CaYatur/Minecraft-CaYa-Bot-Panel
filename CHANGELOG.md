@@ -8,7 +8,7 @@ The release after **1.0.4** is **3.0.5**. There was never a 2.x release and no 3
 
 The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation templates, the bot view and the Windows installer) was first marked 1.0.5. That tag was withdrawn before it was published, and the batch was released as 3.0.5 instead, because it changed how the panel is used far more than a patch release would suggest (sign-in, stored secrets, a desktop installer). Nothing was skipped: every change between 1.0.4 and 3.0.5 is listed under 3.0.5 below. From 3.0.5 on, versions move one step at a time again.
 
-## 3.1.0 — 2026-12-24
+## 3.1.0 — 2026-12-25
 
 A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading, enchanting and digging out areas. Under it, a long round of trying every job in the real game, on a plain server, on one with an anti-cheat and on old versions, and mending what failed.
 
@@ -29,17 +29,19 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 
 ### Changed
 - **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
-- **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run.
+- **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run. Against a group it backs out of the ring, hits the nearest one and steps aside from arrows. Critical hits, which never landed before, now do.
+- **Protecting a player.** The bot knows who hit whom and goes for the attacker that is the greatest danger, player, monster or angered animal, also round a corner, and moves on to the next one without a pause. It leaves alone who did nothing: a friend standing by when you fall, a calm enderman, a monster in a cave below.
 - **The game's own movement rules** from 1.13 on: water, soul sand, honey, slime, bushes, vines, ladders and sneaking move the bot exactly as they move a player.
 
 ### Fixes
+- **Bots that stood still for a while and then went on.** Three causes. After any hiccup of the computer the bot made up for the missed steps at four times the speed, and a server with an anti-cheat pulled it back until it had caught up, or threw it out. A search for blocks could hold up every bot of the panel for half a second, many times a minute. And a bot waited up to ten seconds in front of a tree or a stone it had no way to.
 - **Servers with an anti-cheat.** Movement, digging, placing, clicks and blows are sent in the order and at the moment the game sends them, blocks are dug from a side the bot can see, and there is the game's pause between two blocks. The bot notices when a server pulls it back or puts a dug block back, and is more careful from then on; other servers keep the full speed. Before, gathering and building on such a server mostly failed.
 - **Gathering** left many drops lying, went to farther blocks first and gave up early. It takes the nearest block, picks up what it dug, makes a tool when it needs one, empties a full inventory into a chest, and gets out of the hole it dug.
 - **Mining** brought too little home: raw ore, ore next to lava, ore in the wall of a cave and drops in low holes are all dealt with.
 - **Jobs survive a lost connection.** Gathering, mining, farming, hunting, crafting and storing go on where they stopped after the bot is back. After a death the bot does not gather again what it already had.
 - **Rivers and lakes.** A bot that had to cross deep water floated on the spot for ever; it now swims across at the surface.
 - **Under ice** the bot drowned. It now swims to the hole, or digs one.
-- **Fire, lava, falling.** A burning bot goes into water or pours some, gets out of lava, and puts out a bucket under itself when it falls.
+- **Fire, lava, falling.** Collecting stone or dirt no longer digs open a lava pocket or the ground above one, a bot does not slip into lava at a corner, and digs itself out of a shaft that lava ran into. A burning bot goes into water or pours some, gets out of lava, and puts out a bucket under itself when it falls.
 - **Banned items** were still used for digging and could be put on as armour. They now stay unused in every job.
 - **The best tool** was not chosen on 1.20.5 and newer when it was enchanted.
 - **Old versions.** Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
