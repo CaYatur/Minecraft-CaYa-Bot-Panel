@@ -28,10 +28,11 @@ import { GatherJob } from "../server/src/modules/gather/job";
 import { ResumeJobs } from "../server/src/core/resumeJobs";
 import { isBurning, isSource, pointOnFluid } from "../server/src/modules/survival/fluids";
 import { wayOut } from "../server/src/modules/survival/hazardGuard";
+import { avoidLavaCorners } from "../server/src/modules/movement/lavaCorners";
 import { alreadyTried, countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
 import { isLogName, isPartOfHouse } from "../server/src/modules/gather/trees";
-import { canGetDrop, ensureToolFor, hasOpenSide, normalizeOreName, lavaBeside, oreInventoryNames, oreVariants, toolToMake } from "../server/src/modules/gather/mine";
+import { canGetDrop, ensureToolFor, hasOpenSide, normalizeOreName, lavaBeside, oreInventoryNames, oreVariants, safeUnder, toolToMake } from "../server/src/modules/gather/mine";
 import { bake, burns, fuelsOf } from "../server/src/modules/craft/furnace";
 import { planStage } from "../server/src/modules/build/stage";
 
@@ -483,6 +484,21 @@ for (const version of ["1.8.8", "1.12.2", "1.21.11"]) {
   };
   const p = { x: 0, y: 0, z: 0 };
   assert("ore next to lava is seen on all six sides", ["1,0,0", "-1,0,0", "0,1,0", "0,-1,0", "0,0,1", "0,0,-1"].every((c) => lavaBeside(world({ [c]: "lava" }), p)) && !lavaBeside(world({ "1,1,0": "lava", "1,0,0": "water" }), p));
+  const under = (cells: Record<string, string>) => (x: number, y: number, z: number) => ({ name: cells[y] ?? "air", boundingBox: ["air", "lava", "water"].includes(cells[y] ?? "air") ? "empty" : "block" });
+  assert("the block under the feet may go when there is ground right below", safeUnder(under({ "62": "stone" }), { x: 0, y: 64, z: 0 }));
+  assert("and stays above lava or a deep hole", !safeUnder(under({ "62": "lava" }), { x: 0, y: 64, z: 0 }) && !safeUnder(under({ "59": "stone" }), { x: 0, y: 64, z: 0 }));
+  const corner = (cells: Record<string, string>) => {
+    const steps = [{ x: 1, y: 64, z: 1, cost: 1.4 }, { x: 1, y: 64, z: 0, cost: 1 }];
+    avoidLavaCorners(
+      { getBlock: (n, dx, dy, dz) => { const name = cells[`${n.x + dx},${n.y + dy},${n.z + dz}`] ?? (n.y + dy < 64 ? "stone" : "air"); return { name, physical: !["air", "lava"].includes(name) }; } },
+      { x: 0, y: 64, z: 0 },
+      steps
+    );
+    return steps;
+  };
+  const wallAndLava = corner({ "1,63,0": "lava", "0,64,1": "stone" });
+  assert("no slanting step between a wall and lava", wallAndLava.length === 1 && wallAndLava[0]!.cost === 1);
+  assert("past open lava it costs more, on firm ground nothing", corner({ "1,63,0": "lava" })[0]!.cost > 20 && corner({ "0,64,1": "stone" })[0]!.cost === 1.4);
   assert("a buried ore has no open side", !hasOpenSide(world({}), p) && hasOpenSide(world({ "0,-1,0": "air" }), p));
   assert("ore names, old ones too", oreVariants("minecraft:deepslate_iron_ore").join() === "iron_ore,deepslate_iron_ore" && oreVariants("quartz").includes("quartz_ore") && oreVariants("redstone").includes("lit_redstone_ore") && oreInventoryNames("raw_iron").has("raw_iron"));
   assert("fuel lasts as long as in the game", burns("coal") === 8 && burns("charcoal") === 8 && burns("oak_planks") === 1.5 && burns("stick") === 0.5 && burns("beef") === 0);

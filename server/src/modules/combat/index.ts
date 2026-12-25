@@ -9,8 +9,8 @@ import { runSmartCollectDrops } from "../gather/smartGather";
 import { ensureMovement, runFollow, runGoto, stopMovement, tryPassNearbyDoor } from "../movement";
 import { stopInPlace } from "../../core/protocolCompat";
 import { stepLookAtEntity } from "../movement/look";
-import { isHostileMob, isPlayerEntity } from "./mobs";
-import { aimBow, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling } from "./tactics";
+import { isCalm, isHostileMob, isPlayerEntity } from "./mobs";
+import { aimBow, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling, safeStep } from "./tactics";
 import {
   distanceEyeToEntity,
   eyePos,
@@ -21,6 +21,7 @@ import {
   randomReactionMs,
   tryRealisticAttack
 } from "./realism";
+import { ThreatBook, type Blow } from "./threats";
 import { isBadCombatHeld, isMeleeWeapon, pickBestWeaponName } from "./weapons";
 
 const DEATH_LOOT_MS = 5 * 60 * 1000;
@@ -69,6 +70,7 @@ export class CombatService {
   private deathHook: (() => void) | null = null;
   private entityGoneHook: ((e: Entity) => void) | null = null;
   private entityDeadHook: ((e: Entity) => void) | null = null;
+  private drawHook: ((e: Entity) => void) | null = null;
   private companion: CompanionState = defaultCompanion();
   /** After Stop build / soft free-bot: don't re-enqueue follow for a few seconds */
   private companionPathPausedUntil = 0;
@@ -87,8 +89,10 @@ export class CombatService {
   private attackTaskId: string | null = null;
   /** ölüm → respawn arası hareket/koruma dondur (pathfinder kilitlenmesi) */
   private deadPaused = false;
-  /** threats modu: yakın zamanda botu vuran oyuncular (label → expireMs) */
-  private recentThreats = new Map<string, number>();
+  /** who hit the bot, or somebody it guards, a short while ago */
+  private threats: ThreatBook | null = null;
+  /** the fighters of this panel: two that guard the same player are no enemies because one was grazed */
+  private static readonly active = new Set<CombatService>();
   /** entity id → tekrar denenebileceği zaman */
   private unreachableTargets = new Map<number, number>();
 
@@ -107,29 +111,6 @@ export class CombatService {
       /* */
     }
     return false;
-  }
-
-  private markThreat(label: string, ttlMs = 20_000) {
-    if (!label) return;
-    this.recentThreats.set(label, Date.now() + ttlMs);
-  }
-
-  private isRecentThreat(label: string): boolean {
-    const exp = this.recentThreats.get(label);
-    if (!exp) return false;
-    if (Date.now() > exp) {
-      this.recentThreats.delete(label);
-      return false;
-    }
-    return true;
-  }
-
-  private pruneThreats() {
-    const now = Date.now();
-    for (const [k, exp] of this.recentThreats) {
-      if (now > exp) this.recentThreats.delete(k);
-    }
-    this.pruneUnreachableTargets(now);
   }
 
   private pruneUnreachableTargets(now = Date.now()) {
@@ -231,6 +212,8 @@ getRuntime(): CombatRuntime {
     this.bot = bot;
     this.lastHealth = bot.health ?? 20;
     this.lastSwing.t = 0;
+    this.threats = new ThreatBook(bot, (blow) => this.onBlow(blow));
+    CombatService.active.add(this);
 
     this.healthHook = () => this.onHealthChange();
     bot.on("health", this.healthHook);
@@ -244,6 +227,12 @@ getRuntime(): CombatRuntime {
       }
     };
     bot.on("entityGone", this.entityGoneHook);
+    this.drawHook = (e: Entity) => {
+      if (!isShooter(e)) return;
+      if (!isDrawing(e, bot.version)) this.drawnAt.delete(e.id);
+      else if (!this.drawnAt.has(e.id)) this.drawnAt.set(e.id, Date.now());
+    };
+    bot.on("entityUpdate", this.drawHook);
     this.entityDeadHook = (e: Entity) => void this.dying.add(e);
     bot.on("entityDead", this.entityDeadHook);
 
@@ -309,7 +298,11 @@ getRuntime(): CombatRuntime {
       if (this.deathHook) bot.removeListener("death", this.deathHook);
       if (this.entityGoneHook) bot.removeListener("entityGone", this.entityGoneHook);
       if (this.entityDeadHook) bot.removeListener("entityDead", this.entityDeadHook);
+      if (this.drawHook) bot.removeListener("entityUpdate", this.drawHook);
     }
+    this.threats?.close();
+    this.threats = null;
+    CombatService.active.delete(this);
     this.healthHook = null;
     this.deathHook = null;
     this.entityGoneHook = null;
@@ -992,7 +985,6 @@ getRuntime(): CombatRuntime {
 
     // zaten combat/fleeing görevi var veya kuyrukta — spam görev açma
     if (this.hasActiveCombatTask()) return;
-    if (this.mode === "fleeing" || this.mode === "attacking" || this.mode === "defending") return;
 
     const range = Math.max(4, Math.min(32, Math.floor(this.cfg().defendRange ?? 12)));
     const target = this.pickSelfGuardTarget(mode, range);
@@ -1010,16 +1002,7 @@ getRuntime(): CombatRuntime {
 
     const dist = bot.entity.position.distanceTo(target.position);
     this.log().info(`Self-defense: ${label}`, `mode=${mode} r=${range} d=${dist.toFixed(1)} id=${target.id}`);
-    this.instance.tasks.enqueue(
-      {
-        type: "defend",
-        label: `self-defense: ${label}`,
-        priority: PRIORITY.DEFENSE,
-        params: { target: label, selfGuard: true, entityId: target.id },
-        requeueOnPreempt: false
-      },
-      () => (token, report) => this.runDefend(target, label, token, report)
-    );
+    this.enqueueDefend(target, label, `self-defense: ${label}`, null);
   }
 
   /** savun/saldır/kaç aktif veya kuyrukta mı */
@@ -1034,7 +1017,7 @@ getRuntime(): CombatRuntime {
   private pickSelfGuardTarget(mode: CombatConfig["defendMode"], range: number): Entity | null {
     const bot = this.bot ?? this.instance.bot;
     if (!bot?.entity || mode === "off") return null;
-    this.pruneThreats();
+    this.pruneUnreachableTargets();
 
     let best: Entity | null = null;
     let bestD = range + 0.01;
@@ -1046,20 +1029,10 @@ getRuntime(): CombatRuntime {
       const d = bot.entity.position.distanceTo(e.position);
       if (d > range) continue;
 
-      const player = isPlayerEntity(e);
-      const hostile = isHostileMob(String(e.name ?? e.displayName ?? ""));
-      const elabel = labelEntity(e);
-
-      if (player) {
+      if (isPlayerEntity(e)) {
         if (mode !== "player" && mode !== "all") continue;
-        if (e.username && e.username === bot.username) continue;
-        // korunan / takip edilene asla
-        if (e.username && this.isProtectedName(e.username)) continue;
-        if (this.companion.followPlayer && e.username?.toLowerCase() === this.companion.followPlayer.toLowerCase()) {
-          continue;
-        }
-        if (!this.isRecentThreat(elabel) && !(e.username && this.isRecentThreat(e.username))) continue;
-      } else if (hostile) {
+        if (this.isFriend(e) || !this.threats?.has(e)) continue;
+      } else if (this.isEnemyMob(e)) {
         if (mode !== "mob" && mode !== "all") continue;
       } else continue;
 
@@ -1073,98 +1046,144 @@ getRuntime(): CombatRuntime {
     return best;
   }
 
+  /** Never fought, whatever happened: the guarded, the followed and the bot itself. */
+  private isFriend(e: Entity): boolean {
+    const name = e.username;
+    if (!name) return false;
+    return e === this.bot?.entity || this.isSelfName(name) || this.isProtectedName(name) || this.companion.followPlayer?.toLowerCase() === name.toLowerCase();
+  }
+
+  /** Goes for people by itself, or has just hit the bot or somebody it guards. */
+  private isEnemyMob(e: Entity): boolean {
+    if (isPlayerEntity(e)) return false;
+    if (this.threats?.has(e)) return true;
+    const name = String(e.name ?? e.displayName ?? "");
+    if (!isHostileMob(name)) return false;
+    const kind = (this.bot?.registry.entitiesByName as Record<string, { metadataKeys?: string[] }> | undefined)?.[String(e.name)];
+    return !isCalm(e, kind?.metadataKeys);
+  }
+
+  /** Has this bot been told to fight that player? */
+  private isAfter(name: string): boolean {
+    const n = name.toLowerCase();
+    return this.companion.attackPlayer?.toLowerCase() === n || (this.mode === "attacking" && this.activeTargetLabel?.toLowerCase() === n);
+  }
+
+  /** A blow that landed on the bot or on somebody it guards. */
+  private onBlow({ victim, attacker }: Blow) {
+    const bot = this.bot;
+    if (!bot?.entity || this.deadPaused || this.instance.status !== "online") return;
+    const own = victim === bot.entity;
+    if (!own && !(victim.username && this.isProtectedName(victim.username))) return;
+    if (!attacker || this.isFriend(attacker)) return;
+    const player = isPlayerEntity(attacker);
+    const name = attacker.username ?? "";
+    if (player) {
+      const mate = [...CombatService.active].find((c) => c.isSelfName(name) && c.instance.config.serverId === this.instance.config.serverId);
+      if (mate && !mate.isAfter(victim.username ?? "")) return; // the edge of a mate's sword
+    }
+    const label = labelEntity(attacker);
+
+    if (!own) {
+      const settings = this.companion.protectSettings;
+      if (player ? !settings.retaliatePlayers || settings.whitelist.some((w) => w.trim().toLowerCase() === name.toLowerCase()) : !settings.retaliateMobs) return;
+      if (!this.threats?.has(attacker)) this.log().info(`${victim.username} was hit by ${label}`);
+      this.threats?.mark(attacker);
+      this.clearTargetUnreachable(attacker);
+      this.protectTick();
+      return;
+    }
+
+    this.threats?.mark(attacker);
+    this.clearTargetUnreachable(attacker);
+    this.instance.emit("attacked", { botId: this.instance.config.id, attacker: label, source: player ? ("player" as const) : ("mob" as const) });
+
+    const mode = this.cfg().defendMode;
+    if (mode === "off" || (mode === "player" && !player) || (mode === "mob" && player)) return;
+    // one that is fighting already sees for itself who stands next to it
+    if (this.hasActiveCombatTask() || (bot.health ?? 20) <= (this.cfg().fleeAtHealth ?? 6)) return;
+    this.log().info(`Defense: ${label} (mode=${mode})`);
+    this.enqueueDefend(attacker, label, `savun: ${label}`, null);
+  }
+
+  private enqueueDefend(target: Entity, label: string, title: string, ward: string | null) {
+    this.instance.tasks.enqueue(
+      { type: "defend", label: title, priority: PRIORITY.DEFENSE, params: { target: label, entityId: target.id, ward }, requeueOnPreempt: false },
+      () => (token, report) => this.runDefend(target, label, token, report, Boolean(ward))
+    );
+  }
+
+  private wards(): { name: string; ent: Entity }[] {
+    const bot = this.bot ?? this.instance.bot;
+    const list: { name: string; ent: Entity }[] = [];
+    if (!bot) return list;
+    for (const name of this.companion.protectPlayers) {
+      const key = bot.players[name] ? name : Object.keys(bot.players).find((k) => k.toLowerCase() === name.toLowerCase());
+      const ent = key ? bot.players[key]?.entity : undefined;
+      if (ent?.position && ent !== bot.entity) list.push({ name, ent });
+    }
+    return list;
+  }
+
   /**
-   * Tüm korunanların yanındaki targetleri tara → DEFENSE.
-   * protectAggro:
-   *  - threats: saldırgan tehdit (hostile mob + near enemy oyuncu)
-   *  - non_whitelist: beyaz listede olmayan her oyuncu (+ mob opsiyonel)
+   * The one to fight first for those the bot guards: who has just hit them, then who is nearest to them.
+   *  - threats: mobs that go for people, and players who hit somebody guarded, or the bot
+   *  - non_whitelist: every player who is not on the list as well
+   * What the guarded player can see counts even where the bot cannot see it yet.
    */
+  private wardThreat(current: Entity | null): { e: Entity; ward: string; urgent: boolean } | null {
+    const bot = this.bot ?? this.instance.bot;
+    const wards = this.wards();
+    if (!bot?.entity || !wards.length) return null;
+    const settings = this.companion.protectSettings;
+    const everyone = settings.protectAggro === "non_whitelist";
+    const listed = new Set(settings.whitelist.map((w) => w.trim().toLowerCase()));
+    let best: { e: Entity; ward: string; urgent: boolean } | null = null;
+    let bestScore = Infinity;
+    for (const id in bot.entities) {
+      const e = bot.entities[id];
+      if (!e?.position || e === bot.entity || e.isValid === false || this.dying.has(e) || this.isFriend(e) || this.isTargetTemporarilyUnreachable(e)) continue;
+      const known = this.threats?.has(e) ?? false;
+      if (isPlayerEntity(e)) {
+        if (!settings.retaliatePlayers || listed.has((e.username ?? "").toLowerCase()) || !(everyone || known)) continue;
+      } else if (!settings.retaliateMobs || !this.isEnemyMob(e)) continue;
+      const urgent = (this.threats?.hitAgo(e) ?? Infinity) < 3_000;
+      const range = known ? Math.max(settings.range, 24) : settings.range;
+      for (const { name, ent } of wards) {
+        const d = ent.position.distanceTo(e.position);
+        if (d > range) continue;
+        const score = d + bot.entity.position.distanceTo(e.position) * 0.25 - (urgent ? 30 : 0) - (e === current ? 2 : 0);
+        if (score >= bestScore) continue;
+        if (!urgent && !hasLineOfSight(bot, e) && !hasLineOfSightFrom(bot, ent.position.offset(0, 1.62, 0), e)) continue;
+        best = { e, ward: name, urgent };
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   private protectTick() {
     if (this.deadPaused) return;
-    if (Date.now() < this.companionPathPausedUntil) return;
     if (!this.hasProtect() || this.instance.status !== "online") return;
     const bot = this.bot ?? this.instance.bot;
     if (!bot?.entity) return;
     // ölüm animasyonu / can 0
     if ((bot.health ?? 0) <= 0) return;
 
-    this.pruneThreats();
+    this.pruneUnreachableTargets();
 
-    // main follow: followPlayer veya ilk korunan
+    // main follow: followPlayer veya ilk korunan (holds still by itself while pathing is paused)
     const main = this.companion.followPlayer ?? this.companion.protectPlayers[0]!;
     if (!this.companion.followPlayer) this.companion.followPlayer = main;
     this.ensureFollowTask(main, this.companion.followDistance);
 
-    const settings = this.companion.protectSettings;
-    const aggro = settings.protectAggro === "non_whitelist" ? "non_whitelist" : "threats";
-    const wl = new Set(settings.whitelist.map((w) => w.toLowerCase()));
-    for (const p of this.companion.protectPlayers) wl.add(p.toLowerCase());
-    wl.add(bot.username.toLowerCase());
-
-    // korunan entity'ler (görünenler)
-    const wardEntities: { name: string; ent: Entity }[] = [];
-    for (const name of this.companion.protectPlayers) {
-      const ent = bot.players[name]?.entity;
-      if (ent) wardEntities.push({ name, ent });
-    }
-    if (!wardEntities.length) return;
-
-    let best: Entity | null = null;
-    let bestD = settings.range + 0.01;
-    let bestWard = wardEntities[0]!.name;
-
-    for (const { name: wardName, ent: wardEnt } of wardEntities) {
-      for (const id in bot.entities) {
-        const e = bot.entities[id];
-        if (!e || e === bot.entity) continue;
-      if (this.isTargetTemporarilyUnreachable(e)) continue;
-        if (wardEntities.some((w) => w.ent === e)) continue;
-        const d = wardEnt.position.distanceTo(e.position);
-        if (d > settings.range) continue;
-
-        const player = isPlayerEntity(e);
-        const hostile = isHostileMob(String(e.name ?? e.displayName ?? ""));
-        const uname = (e.username ?? "").toLowerCase();
-        const elabel = labelEntity(e);
-
-        if (player) {
-          if (uname && wl.has(uname)) continue;
-          if (!settings.retaliatePlayers) continue;
-          if (aggro === "non_whitelist") {
-            // beyaz liste dışı her oyuncu
-          } else {
-            // threats: yalnızca botu vurmuş / entrieslı saldırgan oyuncu
-            if (!this.isRecentThreat(elabel) && !(uname && this.isRecentThreat(uname))) continue;
-          }
-        } else if (hostile) {
-          if (!settings.retaliateMobs) continue;
-        } else continue;
-
-        if (!hasLineOfSight(bot, e)) continue;
-
-        if (d < bestD) {
-          bestD = d;
-          best = e;
-          bestWard = wardName;
-        }
-      }
-    }
-
-    if (!best) return;
-    const label = labelEntity(best);
-    const cur = this.instance.tasks.currentSummary;
-    if (cur?.type === "defend" || cur?.type === "attack") return;
-
-    this.instance.tasks.enqueue(
-      {
-        type: "defend",
-        label: `koru(${bestWard}/${aggro})→${label}`,
-        priority: PRIORITY.DEFENSE,
-        params: { target: label, ward: bestWard, aggro },
-        requeueOnPreempt: false
-      },
-      () => (token, report) => this.runDefend(best!, label, token, report)
-    );
+    const cur = this.instance.tasks.currentSummary?.type;
+    const busy = (type: string) => cur === type || this.instance.tasks.queueSummaries.some((t) => t.type === type);
+    if (busy("defend") || busy("flee")) return;
+    const found = this.wardThreat(null);
+    if (!found || ((cur === "attack" || cur === "clear-mobs") && !found.urgent)) return;
+    const label = labelEntity(found.e);
+    this.enqueueDefend(found.e, label, `koru(${found.ward}/${this.companion.protectSettings.protectAggro})→${label}`, found.ward);
   }
 
   /** Enqueue user attack-on-player task */
@@ -1321,7 +1340,7 @@ getRuntime(): CombatRuntime {
         }
 
         await this.ensureCombatWeapon();
-        const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token);
+        const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token, () => this.crowd(swingAt));
         if (res.ok) {
           const isCleave = swingAt !== entity && swingAt.id !== entity.id;
           report({
@@ -1359,11 +1378,20 @@ getRuntime(): CombatRuntime {
         }, 1200);
       } else if (!token.cancelled) {
         this.restoreCompanionMode();
-      }
+      } else if (this.mode === "attacking" && !this.companion.attackPlayer) this.setMode("idle", null);
     }
   }
 
   private async runClearMobs(radius: number, token: TaskToken, report: ProgressFn) {
+    try {
+      await this.clearMobs(radius, token, report);
+    } finally {
+      // a mode left behind would keep the bot from eating and from defending itself
+      if (this.mode === "attacking") this.setMode("idle", null);
+    }
+  }
+
+  private async clearMobs(radius: number, token: TaskToken, report: ProgressFn) {
     const bot = this.requireBot();
     this.setMode("attacking", "moblar");
     await sleep(randomReactionMs(this.cfg()));
@@ -1413,14 +1441,13 @@ getRuntime(): CombatRuntime {
         continue;
       }
       await this.ensureCombatWeapon();
-      const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token);
+      const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token, () => this.crowd(swingAt));
       if (!res.ok && (res.reason === "los" || res.reason === "range") && !isSwelling(target, bot.version)) {
         await this.approachEntity(target, 2, token);
       }
       await sleep(50);
     }
 
-    this.setMode("idle", null);
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     this.log().success(`Mob clear finished (${killed} target(s) handled)`);
   }
@@ -1440,6 +1467,7 @@ getRuntime(): CombatRuntime {
     let noWay = 0;
     let lastPos = bot.entity.position.clone();
     let movedAt = started;
+    let safeSince = 0;
     const onPath = (r: { status?: string }) => {
       noWay = r?.status === "noPath" ? noWay + 1 : 0;
     };
@@ -1455,12 +1483,15 @@ getRuntime(): CombatRuntime {
         const enemies = this.enemiesNear(FLEE_FAR, fromLabel);
         const nearest = enemies[0] ? me.distanceTo(enemies[0].position) : Infinity;
         const healthy = (bot.health ?? 0) > (this.cfg().fleeAtHealth ?? 6) + 4;
-        if (!enemies.length) {
+        if (enemies.length) safeSince = 0;
+        else {
           stop();
           if (healthy) break;
+          safeSince ||= Date.now();
           report({ done: 0, total: 1, label: `fleeing · can ${bot.health?.toFixed?.(0) ?? "?"}` });
-          await this.instance.survival.eatBest().catch(() => false);
-          if (Date.now() - started > 30_000) break;
+          const ate = await this.instance.survival.eatBest().catch(() => false);
+          // nothing to eat and too hungry to heal: standing here helps nobody
+          if (!ate && Date.now() - safeSince > ((bot.food ?? 20) >= 18 ? 12_000 : 1_500)) break;
           await sleep(400);
           continue;
         }
@@ -1473,7 +1504,7 @@ getRuntime(): CombatRuntime {
         if (cornered && nearest < 3.6 && hasLineOfSight(bot, enemies[0]!)) {
           stop();
           await this.ensureCombatWeapon();
-          await tryRealisticAttack(bot, enemies[0]!, this.cfg(), this.lastSwing, token);
+          await tryRealisticAttack(bot, enemies[0]!, this.cfg(), this.lastSwing, token, () => this.crowd(enemies[0]!));
           noWay = 0;
           movedAt = Date.now() - 600;
           continue;
@@ -1493,9 +1524,9 @@ getRuntime(): CombatRuntime {
     } finally {
       bot.removeListener("path_update", onPath as never);
       stop();
+      if (this.mode === "fleeing") this.setMode("idle", null);
     }
 
-    this.setMode("idle", null);
     report({ done: 1, total: 1, label: "fleeing tamam" });
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
   }
@@ -1509,8 +1540,8 @@ getRuntime(): CombatRuntime {
       .filter((e) => {
         if (!e || e === bot.entity || !e.position || this.dying.has(e) || me.distanceTo(e.position) > radius) return false;
         const name = labelEntity(e);
-        if (isPlayerEntity(e)) return !this.isProtectedName(name) && (name.toLowerCase() === wanted || this.isRecentThreat(name));
-        return isHostileMob(String(e.name ?? e.displayName ?? "")) || name.toLowerCase() === wanted;
+        if (isPlayerEntity(e)) return !this.isFriend(e) && (name.toLowerCase() === wanted || Boolean(this.threats?.has(e)));
+        return this.isEnemyMob(e) || name.toLowerCase() === wanted;
       })
       .sort((a, b) => me.distanceTo(a.position) - me.distanceTo(b.position));
   }
@@ -1525,6 +1556,7 @@ getRuntime(): CombatRuntime {
   private readonly dying = new WeakSet<Entity>();
   /** when each shooter began to draw */
   private readonly drawnAt = new Map<number, number>();
+  private dodgeSide = 0;
 
   private slotItem(slot: number) {
     return (this.bot?.inventory.slots[slot] ?? null) as { name: string; type: number } | null;
@@ -1564,6 +1596,82 @@ getRuntime(): CombatRuntime {
     if (!this.drawnAt.has(e.id)) this.drawnAt.set(e.id, now);
     if (!this.hasShield() || now - this.drawnAt.get(e.id)! < 450) return false;
     return bot.entity.position.distanceTo(e.position) > 2.6 && hasLineOfSight(bot, e);
+  }
+
+  /** Without a shield: the one whose arrow leaves soonest, while there is still room to step aside. */
+  private aboutToShoot(): Entity | null {
+    const bot = this.bot;
+    if (!bot?.entity || this.hasShield()) return null;
+    const now = Date.now();
+    let first: Entity | null = null;
+    for (const e of Object.values(bot.entities)) {
+      if (!e?.position || !isShooter(e)) continue;
+      if (this.dying.has(e) || !isDrawing(e, bot.version)) {
+        this.drawnAt.delete(e.id);
+        continue;
+      }
+      if (!this.drawnAt.has(e.id)) this.drawnAt.set(e.id, now);
+      const d = bot.entity.position.distanceTo(e.position);
+      if (now - this.drawnAt.get(e.id)! < 300 || d < 4.5 || d > 20 || !hasLineOfSight(bot, e)) continue;
+      if (!first || this.drawnAt.get(e.id)! < this.drawnAt.get(first.id)!) first = e;
+    }
+    return first;
+  }
+
+  /** They aim at where the bot is, not at where it will be: across the line of fire, and nearer to the enemy. */
+  private async sidestep(shooter: Entity, wanted: Entity, token: TaskToken): Promise<boolean> {
+    const bot = this.requireBot();
+    const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+    const ways = () => {
+      const me = bot.entity.position;
+      const d = Math.hypot(shooter.position.x - me.x, shooter.position.z - me.z) || 1;
+      const [ux, uz] = [(shooter.position.x - me.x) / d, (shooter.position.z - me.z) / d];
+      const t = Math.hypot(wanted.position.x - me.x, wanted.position.z - me.z) || 1;
+      const [tx, tz] = [(wanted.position.x - me.x) / t, (wanted.position.z - me.z) / t];
+      return [1, -1].map((side) => ({ x: -uz * side * 0.7 + tx, z: ux * side * 0.7 + tz }));
+    };
+    const free = (w: { x: number; z: number }) => {
+      const n = Math.hypot(w.x, w.z) || 1;
+      return safeStep(at, bot.entity.position, w.x / n, w.z / n, 1.8);
+    };
+    // to the side that leads to the wanted one as well; else on along the way it went last
+    const lead = (w: { x: number; z: number }) => {
+      const me = bot.entity.position;
+      return w.x * (wanted.position.x - me.x) + w.z * (wanted.position.z - me.z);
+    };
+    let side = this.dodgeSide;
+    if (wanted !== shooter && lead(ways()[1 - side]!) > lead(ways()[side]!) + 1) side = 1 - side;
+    if (!free(ways()[side]!)) side = 1 - side;
+    if (!free(ways()[side]!) || inMeleeRange(bot, wanted, this.cfg().reach ?? 3)) return false;
+    bot.pathfinder.setGoal(null);
+    const started = Date.now();
+    let overAt = 0;
+    let steps = 0;
+    try {
+      while (!token.cancelled && Date.now() - started < 1_600) {
+        if (shooter.isValid === false || this.dying.has(shooter)) break;
+        const d = bot.entity.position.distanceTo(shooter.position);
+        if (isDrawing(shooter, bot.version)) overAt = 0;
+        else overAt ||= Date.now();
+        if (d < 4 || (overAt && Date.now() - overAt > 60 + d * 32)) break;
+        if (inMeleeRange(bot, wanted, this.cfg().reach ?? 3)) break;
+        const way = ways()[side]!;
+        if (bot.entity.onGround && !free(way)) break;
+        // straight at a run, which is twice as fast as going sideways
+        const turn = Math.atan2(-way.x, -way.z) - bot.entity.yaw;
+        const off = Math.atan2(Math.sin(turn), Math.cos(turn));
+        void bot.look(bot.entity.yaw + Math.max(-1, Math.min(1, off)), 0, true);
+        bot.setControlState("forward", Math.abs(off) < 1.2);
+        bot.setControlState("sprint", Math.abs(off) < 1.2);
+        steps++;
+        await sleep(50);
+      }
+    } finally {
+      for (const key of ["forward", "sprint"] as const) bot.setControlState(key, false);
+      this.dodgeSide = side;
+    }
+    // no step, no time gone: the caller must not simply ask again
+    return steps > 0;
   }
 
   /** Behind the shield, facing it, until the arrow is over or the fuse is out. */
@@ -1635,6 +1743,10 @@ getRuntime(): CombatRuntime {
   /** The things that come before walking up and hitting. True when this turn is used up. */
   private async useShieldOrBow(e: Entity, token: TaskToken): Promise<boolean> {
     const bot = this.requireBot();
+    if (!isSwelling(e, bot.version)) {
+      const lit = Object.values(bot.entities).find((x) => x && x !== e && isCreeper(x) && !this.dying.has(x) && isSwelling(x, bot.version) && bot.entity.position.distanceTo(x.position) < 5);
+      if (lit) e = lit;
+    }
     if (isSwelling(e, bot.version) && bot.entity.position.distanceTo(e.position) < 7.5) {
       if (this.hasShield()) await this.block(e, token);
       else await this.runFromFuse(e, token);
@@ -1702,62 +1814,19 @@ getRuntime(): CombatRuntime {
 
     if (!dropped) return;
 
-    this.pruneThreats();
-    const mode = this.cfg().defendMode;
-    // otomasyon her zaman (savunma kapalı olsa da) saldırgan adayını dener
-    const attackerForRules = this.pickDefenseTarget(mode === "off" ? "all" : mode);
-    if (attackerForRules) {
-      const label0 = labelEntity(attackerForRules);
-      const isPlayer = Boolean(attackerForRules.username) || attackerForRules.type === "player";
-      // koruma "threats" modu for saldırganı kaydet
-      this.markThreat(label0);
-      if (attackerForRules.username) this.markThreat(attackerForRules.username);
-      this.instance.emit("attacked", {
-        botId: this.instance.config.id,
-        attacker: label0,
-        source: isPlayer ? ("player" as const) : ("mob" as const)
-      });
-    }
-
-    if (mode === "off") {
-      if (hp <= (this.cfg().fleeAtHealth ?? 6) && this.mode !== "fleeing") {
-        if (this.mode === "attacking" || this.mode === "defending") {
-          this.enqueueFlee();
-        }
-      }
-      return;
-    }
-
-    if (hp <= (this.cfg().fleeAtHealth ?? 6)) {
-      if (this.mode !== "fleeing") {
-        this.log().warn(`Health ${hp} ≤ flee threshold — fleeing instead of defending`);
-        this.enqueueFlee();
-      }
-      return;
-    }
-
-    const attacker = attackerForRules ?? this.pickDefenseTarget(mode);
-    if (!attacker) return;
-
-    const label = labelEntity(attacker);
-    // don't stack infinite defense tasks
-    if (this.hasActiveCombatTask()) return;
-    if (this.mode === "defending" && this.activeTargetLabel === label) return;
-
-    this.log().info(`Defense: ${label} (mode=${mode})`);
-    this.instance.tasks.enqueue(
-      {
-        type: "defend",
-        label: `savun: ${label}`,
-        priority: PRIORITY.DEFENSE,
-        params: { target: label, entityId: attacker.id },
-        requeueOnPreempt: false
-      },
-      () => (token, report) => this.runDefend(attacker, label, token, report)
-    );
+    // who did it, and what to do about it: onBlow
+    if (hp > (this.cfg().fleeAtHealth ?? 6) || this.mode === "fleeing") return;
+    if (this.cfg().defendMode === "off" && this.mode !== "attacking" && this.mode !== "defending") return;
+    // hunger, a fall or a fire is nothing to run from
+    if (!this.enemiesNear(FLEE_FAR, this.activeTargetLabel ?? undefined).length) return;
+    const types = this.instance.tasks.queueSummaries.map((t) => t.type);
+    if (types.includes("flee") || this.instance.tasks.currentSummary?.type === "flee") return;
+    this.log().warn(`Health ${hp} ≤ flee threshold — fleeing instead of defending`);
+    this.enqueueFlee();
   }
 
-  private async runDefend(initial: Entity, label: string, token: TaskToken, report: ProgressFn) {
+  /** guard: for somebody else. Then the target is chosen anew all the time, by who is worst for them. */
+  private async runDefend(initial: Entity, label: string, token: TaskToken, report: ProgressFn, guard = false) {
     // kısa tepki — 300ms+ beklerken zombi vuruyor; öz savunmada hızlı ol
     const react = Math.min(120, randomReactionMs(this.cfg()));
     await sleep(react);
@@ -1773,7 +1842,7 @@ getRuntime(): CombatRuntime {
     let lostSince: number | null = null;
     let hits = 0;
     let lastWeaponCheck = 0;
-    let lastSeenPos = initial?.position?.clone?.() ?? null;
+    let lastSeenPos: Vec3 | null = initial?.position?.clone?.() ?? null;
 
     try {
       while (!token.cancelled && Date.now() - t0 < 120_000) {
@@ -1791,16 +1860,18 @@ getRuntime(): CombatRuntime {
           await this.ensureCombatWeapon();
         }
 
-        // 1) entity id  2) en yakın aynı etiket  3) görünür tehdit — asla uzak `initial`'e dönme
-        let entity =
-          this.resolveCombatEntity(targetId, label, chase) ??
-          this.pickSelfGuardTarget(this.cfg().defendMode === "off" ? "all" : this.cfg().defendMode, chase);
+        // the same one while it lives; then the next one, without going home in between
+        const mine = targetId == null ? null : bot.entities[targetId];
+        const alive = mine && mine.isValid !== false && !this.dying.has(mine) && !this.isTargetTemporarilyUnreachable(mine) ? mine : null;
+        const mode = this.cfg().defendMode;
+        const entity: Entity | null = guard
+          ? (this.wardThreat(alive)?.e ?? null)
+          : (alive ?? (isPlayerEntity(initial) ? this.findNearestByLabel(label, chase) : null) ?? this.pickSelfGuardTarget(mode === "off" ? "all" : mode, Math.min(chase, Math.max(4, this.cfg().defendRange ?? 12))));
 
-        if (entity && this.dying.has(entity)) break;
         if (!entity || entity.isValid === false) {
           if (lostSince == null) lostSince = Date.now();
-          if (Date.now() - lostSince > 800) {
-            this.log().info("Attacker disappeared — defense ended", label);
+          if (Date.now() - lostSince > 400) {
+            if (!hits) this.log().info("Attacker disappeared — defense ended", label);
             break;
           }
           report({ done: 0, total: 1, label: `savun ${label} · searching` });
@@ -1808,7 +1879,12 @@ getRuntime(): CombatRuntime {
           continue;
         }
         lostSince = null;
-        if (typeof entity.id === "number") targetId = entity.id;
+        if (entity.id !== targetId) {
+          targetId = entity.id;
+          lastSeenPos = null;
+          label = labelEntity(entity);
+          this.setMode("defending", label);
+        }
 
         const dist = bot.entity.position.distanceTo(entity.position);
         if (lastSeenPos && entity.position.distanceTo(lastSeenPos) >= TARGET_TELEPORT_DELTA) {
@@ -1821,7 +1897,7 @@ getRuntime(): CombatRuntime {
           this.log().info("Attacker left range — chase abandoned", `${dist.toFixed(1)}>${chase}`);
           break;
         }
-        if (!hasLineOfSight(bot, entity)) {
+        if (!guard && !hasLineOfSight(bot, entity)) {
           const vantage = this.findCombatVantagePoint(entity, 5);
           if (!vantage) {
             this.markTargetUnreachable(entity, "no line of sight", 4_000);
@@ -1836,8 +1912,8 @@ getRuntime(): CombatRuntime {
         });
 
         if (entity.health !== undefined && entity.health <= 0) {
-          this.log().info(`Target died: ${labelEntity(entity)}`);
-          break;
+          this.dying.add(entity);
+          continue;
         }
 
         const reach = this.cfg().reach ?? 3;
@@ -1846,18 +1922,25 @@ getRuntime(): CombatRuntime {
         const swingInRange = inMeleeRange(bot, swingAt, reach);
 
         if (await this.useShieldOrBow(entity, token)) continue;
+        // on the way there somebody may come who is worse
+        const better = guard
+          ? () => {
+              const next = this.wardThreat(entity);
+              return next !== null && next.e !== entity;
+            }
+          : undefined;
 
         if (!primaryInRange && !swingInRange) {
-          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token);
+          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }
         if (!swingInRange) {
-          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token);
+          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }
 
         await this.ensureCombatWeapon();
-        const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token);
+        const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token, () => this.crowd(swingAt));
         if (res.ok) {
           hits += 1;
           const isCleave = swingAt !== entity && swingAt.id !== entity.id;
@@ -1868,10 +1951,8 @@ getRuntime(): CombatRuntime {
               label: `cleave ${labelEntity(swingAt)} · main ${labelEntity(entity)} · ${hits} hit`
             });
           }
-          // main target öldüyse bitir (cleave targeti değil)
-          if (entity.health !== undefined && entity.health <= 0) break;
         } else if (res.reason === "range" || res.reason === "los") {
-          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token);
+          await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
         } else if (res.reason === "cancelled") {
           throw new Error(res.detail ?? token.reason ?? "cancelled");
         }
@@ -1968,7 +2049,7 @@ getRuntime(): CombatRuntime {
 
     for (const id in bot.entities) {
       const e = bot.entities[id];
-      if (!e || e === bot.entity) continue;
+      if (!e || e === bot.entity || this.dying.has(e)) continue;
       if (primaryId != null && e.id === primaryId) continue;
       if (primary && e === primary) continue;
       if (this.isTargetTemporarilyUnreachable(e)) continue;
@@ -1983,25 +2064,10 @@ getRuntime(): CombatRuntime {
       }
       if (dist > range) continue;
 
-      const player = isPlayerEntity(e);
-      const hostile = isHostileMob(String(e.name ?? e.displayName ?? ""));
-
-      if (player) {
-        if (!allowPlayers) continue;
-        const uname = e.username ?? "";
-        if (uname && uname === bot.username) continue;
-        if (uname && this.isProtectedName(uname)) continue;
-        if (
-          this.companion.followPlayer &&
-          uname &&
-          uname.toLowerCase() === this.companion.followPlayer.toLowerCase()
-        ) {
-          continue;
-        }
+      if (isPlayerEntity(e)) {
         // yalnızca bize zarar veren / tehdit kaydı olan oyuncu
-        const lab = labelEntity(e);
-        if (!this.isRecentThreat(lab) && !(uname && this.isRecentThreat(uname))) continue;
-      } else if (hostile) {
+        if (!allowPlayers || this.isFriend(e) || !this.threats?.has(e)) continue;
+      } else if (this.isEnemyMob(e)) {
         if (!allowMobs) continue;
       } else {
         continue;
@@ -2015,16 +2081,39 @@ getRuntime(): CombatRuntime {
     return best;
   }
 
+  /** A mob that can be hit right now, while the one that is wanted cannot. On the way to a player only one that has hit the bot. */
+  private mobAtArm(primary: Entity, reach: number): Entity | null {
+    const bot = this.requireBot();
+    let best: Entity | null = null;
+    for (const e of Object.values(bot.entities)) {
+      if (!e?.position || e === primary || e === bot.entity || this.dying.has(e) || e.isValid === false || isCreeper(e)) continue;
+      const d = bot.entity.position.distanceTo(e.position);
+      if (d > reach + 1 || (best && d >= bot.entity.position.distanceTo(best.position))) continue;
+      if (!this.isEnemyMob(e) || (isPlayerEntity(primary) && !this.threats?.has(e))) continue;
+      if (inMeleeRange(bot, e, reach) && hasLineOfSight(bot, e)) best = e;
+    }
+    return best;
+  }
+
+  /** Where the other mobs stand that could reach the bot. */
+  private crowd(target: Entity): Vec3[] {
+    const bot = this.bot;
+    if (!bot?.entity) return [];
+    return Object.values(bot.entities)
+      .filter((e) => e?.position && e !== target && e !== bot.entity && bot.entity.position.distanceTo(e.position) < 4 && !this.dying.has(e) && this.isEnemyMob(e))
+      .map((e) => e.position);
+  }
+
   /**
    * Ana targete kenetlenme korunur; çok yakın hasar veren / mob varsa cleave seçilir.
    */
   private chooseSwingTarget(primary: Entity): Entity {
-    const cleave = this.pickCleaveCandidate(primary);
-    if (!cleave) return primary;
     const bot = this.bot ?? this.instance.bot;
     if (!bot?.entity) return primary;
-
     const reach = this.cfg().reach ?? 3;
+    const cleave = this.pickCleaveCandidate(primary);
+    if (!cleave) return inMeleeRange(bot, primary, reach) ? primary : (this.mobAtArm(primary, reach) ?? primary);
+
     const pIn = inMeleeRange(bot, primary, reach);
     const cIn = inMeleeRange(bot, cleave, reach);
     if (!cIn) return primary;
@@ -2041,37 +2130,6 @@ getRuntime(): CombatRuntime {
     // çok yakın ve main kadar yakın / daha yakın → cleave
     if (cd <= 2.35 && cd <= pd + 0.2) return cleave;
     return primary;
-  }
-
-  /** Hasar alınca saldırgan adayı (reaktif) — en yakın uygun target */
-  private pickDefenseTarget(mode: CombatConfig["defendMode"]): Entity | null {
-    if (mode === "off") return null;
-    const bot = this.bot;
-    if (!bot?.entity) return null;
-    const range = Math.max(4, Math.min(32, Math.floor(this.cfg().defendRange ?? 12)));
-    const candidates: Entity[] = [];
-    for (const id in bot.entities) {
-      const e = bot.entities[id];
-      if (!e || e === bot.entity || this.dying.has(e)) continue;
-      if (this.isTargetTemporarilyUnreachable(e)) continue;
-      const dist = bot.entity.position.distanceTo(e.position);
-      if (dist > range) continue;
-      if (e.username && this.isProtectedName(e.username)) continue;
-      if (this.companion.followPlayer && e.username?.toLowerCase() === this.companion.followPlayer.toLowerCase()) {
-        continue;
-      }
-      const player = isPlayerEntity(e);
-      const hostile = isHostileMob(String(e.name ?? e.displayName ?? ""));
-      if (mode === "player" && player) candidates.push(e);
-      else if (mode === "mob" && hostile) candidates.push(e);
-      else if (mode === "all" && (player || hostile)) candidates.push(e);
-    }
-    const visible = candidates.filter((e) => hasLineOfSight(bot, e));
-    const pool = visible.length ? visible : [];
-    pool.sort(
-      (a, b) => bot.entity.position.distanceTo(a.position) - bot.entity.position.distanceTo(b.position)
-    );
-    return pool[0] ?? null;
   }
 
   private nearestHostile(radius: number): Entity | null {
@@ -2167,25 +2225,6 @@ getRuntime(): CombatRuntime {
     return best;
   }
 
-  /** id ile tut, yoksa en yakın label */
-  private resolveCombatEntity(id: number | null, label: string, maxDist: number): Entity | null {
-    const bot = this.bot ?? this.instance.bot;
-    if (!bot?.entity) return null;
-
-    if (id != null) {
-      const byId = bot.entities[id];
-      if (byId && byId.isValid !== false && !this.isTargetTemporarilyUnreachable(byId)) {
-        try {
-          const d = bot.entity.position.distanceTo(byId.position);
-          if (d <= maxDist) return byId;
-        } catch {
-          /* */
-        }
-      }
-    }
-    return this.findNearestByLabel(label, maxDist);
-  }
-
   private findCombatVantagePoint(entity: Entity, maxRadius = 7): Vec3 | null {
     const bot = this.requireBot();
     const target = entity.position;
@@ -2215,7 +2254,8 @@ getRuntime(): CombatRuntime {
     return bestPos;
   }
 
-  private async approachEntity(entity: Entity, range: number, token: TaskToken) {
+  /** better: somebody else has become more important than this one; the caller chooses again. */
+  private async approachEntity(entity: Entity, range: number, token: TaskToken, better?: () => boolean) {
     if (this.deadPaused) return;
     const bot = this.requireBot();
     if ((bot.health ?? 0) <= 0 || !bot.entity) return;
@@ -2277,6 +2317,7 @@ getRuntime(): CombatRuntime {
       bot.on("path_update", onPathUpdate);
       setFollowGoal(tracked);
       const startedAt = Date.now();
+      let lookedAt = 0;
       const approachEpoch = this.instance.controlEpoch;
 
       while (!isTokenAborted(token) && !this.deadPaused && this.instance.controlEpoch === approachEpoch && Date.now() - startedAt < 15_000) {
@@ -2302,7 +2343,7 @@ getRuntime(): CombatRuntime {
           tracked = live;
           setFollowGoal(tracked);
         }
-        if (!hasLineOfSight(bot, live) && !canDigRoute) {
+        if (!better && !hasLineOfSight(bot, live) && !canDigRoute) {
           const vantage = this.findCombatVantagePoint(live, 5);
           if (!vantage) {
             this.markTargetUnreachable(live, "no line of sight", 4_000);
@@ -2312,9 +2353,22 @@ getRuntime(): CombatRuntime {
 
         const reach = this.cfg().reach ?? 3;
         if (isSwelling(live, bot.version)) break; // the caller gets out of its way
+        if (now - lookedAt >= 200) {
+          lookedAt = now;
+          if (better?.()) break;
+          // one that hits the bot on its way is answered, not carried along
+          const near = this.chooseSwingTarget(live);
+          if (near !== live && hasLineOfSight(bot, near)) break;
+        }
         if (this.mustBlock(live)) {
           bot.pathfinder.setGoal(null);
           await this.block(live, token);
+          lastProgressAt = Date.now();
+          setFollowGoal(live);
+          continue;
+        }
+        const archer = this.aboutToShoot();
+        if (archer && (await this.sidestep(archer, live, token))) {
           lastProgressAt = Date.now();
           setFollowGoal(live);
           continue;
@@ -2348,6 +2402,11 @@ getRuntime(): CombatRuntime {
         const stalledFor = now - lastProgressAt;
         const noPathFor = noPathSince ? now - noPathSince : 0;
 
+        // no way over there, and a bow at hand: that is the way
+        if ((noPathFor >= 900 || stalledFor >= 1_200) && this.bowReady() && hasLineOfSight(bot, live) && bot.entity.position.distanceTo(live.position) < 40) {
+          this.markTargetUnreachable(live, "no way there, using the bow", 10_000);
+          break;
+        }
         if (!routeRetried && (stalledFor >= APPROACH_STALL_RETRY_MS || noPathFor >= 1_500)) {
           if (await tryPassNearbyDoor(this.instance)) {
             ensureMovement(this.instance, { mode: "goto", allowSprintNow: true, parkour: true, canDig: canDigRoute, canOpenDoors: true, allowPlace: canPlaceRoute });

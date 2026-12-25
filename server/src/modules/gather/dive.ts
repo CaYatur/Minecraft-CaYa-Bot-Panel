@@ -3,6 +3,7 @@ import type { Block } from "prismarine-block";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { quickLook } from "../../core/nearestBlocks";
 import type { TaskToken } from "../../core/TaskQueue";
 import { boundedOp, digCancelable } from "../build/place";
 import { runGoto } from "../movement";
@@ -116,12 +117,12 @@ function drops(bot: Bot, item: string, around: Vec3): Entity[] {
 
 /** Nearest block under water that a dive reaches. */
 export function findSunken(bot: Bot, matching: (block: Block) => boolean): { block: Block; surface: number } | null {
-  const at: At = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false) as unknown as CellLike | null;
+  const at: At = quickLook(bot);
   const found = bot.findBlocks({
     matching: matching as never,
     maxDistance: 32,
     count: 24,
-    useExtraInfo: ((b: Block) => surfaceAbove(at, b.position.x, b.position.y, b.position.z) !== null) as never
+    cell: (x: number, y: number, z: number) => surfaceAbove(at, x, y, z) !== null
   } as never);
   for (const p of found) {
     const surface = surfaceAbove(at, p.x, p.y, p.z);
