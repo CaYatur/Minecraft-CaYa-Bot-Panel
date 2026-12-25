@@ -410,6 +410,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
+    pruneVineHops(m as unknown as Parameters<typeof pruneVineHops>[0], node, neighbors);
     const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
     swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
@@ -440,6 +441,25 @@ export function preferFirmFooting(
     if (mv.y > node.y && mv.x !== node.x && mv.z !== node.z && m.getBlock(mv, 0, -1, 0)?.name?.endsWith("_door")) {
       neighbors.splice(i, 1);
     }
+  }
+}
+
+/**
+ * Nobody jumps off a vine, and nobody stands on one. Ways up a jungle tree went from one column of vines
+ * to the next, up to two blocks higher each time: the bot hopped at the foot of the trunk for good.
+ * Vines are climbed straight up and sideways; what lies higher beside them has to be firm ground.
+ */
+export function pruneVineHops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { name?: string } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const vine = (at: PathNode, dy: number) => m.getBlock(at, 0, dy, 0)?.name === "vine";
+  if (!vine(node, 0) && !vine(node, -1)) return;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode;
+    if (mv.y <= node.y || (mv.x === node.x && mv.z === node.z)) continue;
+    if (mv.y > node.y + 1 || vine(mv, 0) || vine(mv, -1)) neighbors.splice(i, 1);
   }
 }
 

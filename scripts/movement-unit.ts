@@ -26,6 +26,7 @@ import {
   isLongSprintGap,
   parkourFromMovement,
   preferFirmFooting,
+  pruneVineHops,
   pruneJumpsIntoWater,
   pruneObservedJumps,
   pushObservedJump,
@@ -333,6 +334,18 @@ async function main() {
     assert("vines that hang in the air are not", !vinesOnWall(wall, 0, 66, 0));
     const climb = [step(0, 65, 0), { ...step(0, 66, 0), y: 64 }, { ...step(0, 67, 0), y: 63 }, step(1, 67, 0)];
     aimInVines(climb, wall);
+    {
+      // two columns of vines on one wall, the left one with a hole, and a ledge beside the right one
+      const trunk = plants({ "0,64,0": "vine", "0,65,0": "vine", "0,67,0": "vine", "1,64,0": "vine", "1,65,0": "vine", "1,66,0": "vine", "2,65,0": "stone" });
+      const ways = (x: number, y: number, to: number[][]) => {
+        const list = to.map(([a, b, c]) => ({ x: a!, y: b!, z: c! }));
+        pruneVineHops({ getBlock: (n, dx, dy, dz) => trunk(n.x + dx, n.y + dy, n.z + dz) }, { x, y, z: 0 }, list);
+        return list.map((n) => `${n.x},${n.y}`).join(" ");
+      };
+      assert("vines are climbed up and sideways, not in hops", ways(0, 65, [[0, 66, 0], [1, 65, 0], [1, 66, 0], [1, 67, 0]]) === "0,66 1,65");
+      assert("nobody jumps off the top of a vine to the next one", ways(1, 67, [[0, 68, 0], [0, 67, 0]]) === "0,67");
+      assert("the way from vines onto a ledge stays", ways(1, 65, [[2, 66, 0]]) === "2,66");
+    }
     assert("the way up vines ends as high as the way out", climb[0]!.y === 65 && climb[1]!.y === 67 && climb[2]!.y === 68);
     const down = [{ ...step(0, 67, 0), y: 66 }, step(0, 66, 0)];
     aimInVines(down, wall);
