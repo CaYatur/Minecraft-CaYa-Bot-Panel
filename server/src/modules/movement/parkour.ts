@@ -9,6 +9,7 @@ import { v3 } from "../build/vec3util";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
+import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
 
 /**
@@ -400,14 +401,18 @@ export function patchMovementsForTurningLadders(movements: unknown) {
   m.getNeighbors = (node: PathNode) => {
     const neighbors = orig(node);
     addTurningLadderMoves(m, node, neighbors);
-    addSwimUp(m as unknown as Parameters<typeof addSwimUp>[0], node, neighbors);
-    addWaterExits(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } }, node, neighbors);
+    addWaterExits(m as unknown as Parameters<typeof addWaterExits>[0], node, neighbors);
+    slowDiggingAfloat(m as unknown as Parameters<typeof slowDiggingAfloat>[0], node, neighbors);
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
+    pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
+    pruneVineHops(m as unknown as Parameters<typeof pruneVineHops>[0], node, neighbors);
+    const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
+    swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
     return neighbors;
   };
@@ -440,6 +445,25 @@ export function preferFirmFooting(
 }
 
 /**
+ * Nobody jumps off a vine, and nobody stands on one. Ways up a jungle tree went from one column of vines
+ * to the next, up to two blocks higher each time: the bot hopped at the foot of the trunk for good.
+ * Vines are climbed straight up and sideways; what lies higher beside them has to be firm ground.
+ */
+export function pruneVineHops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { name?: string } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const vine = (at: PathNode, dy: number) => m.getBlock(at, 0, dy, 0)?.name === "vine";
+  if (!vine(node, 0) && !vine(node, -1)) return;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode;
+    if (mv.y <= node.y || (mv.x === node.x && mv.z === node.z)) continue;
+    if (mv.y > node.y + 1 || vine(mv, 0) || vine(mv, -1)) neighbors.splice(i, 1);
+  }
+}
+
+/**
  * Pathfinder takes a single pane, bar or rod for a whole block and sprint-jumps at it; the bot
  * slid off the thin top again and again. The planned jumps hit such tops, so leave them to those.
  */
@@ -462,6 +486,30 @@ export function pruneJumpsOnThinTops(
     if (!mv.parkour) continue;
     from ??= thin(node);
     if (from || thin(mv)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * Over open water to a spot that is just as wet: the bot can walk in and swim. The jump only made it
+ * look for a run-up on the shore.
+ */
+export function pruneJumpsIntoWater(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    if (!mv.parkour) continue;
+    const dx = mv.x - node.x;
+    const dz = mv.z - node.z;
+    const steps = Math.max(Math.abs(dx), Math.abs(dz));
+    let wet = steps > 0;
+    for (let k = 1; k <= steps && wet; k++) {
+      const cell = m.getBlock(node, (dx * k) / steps, mv.y - node.y, (dz * k) / steps);
+      wet = Boolean(cell?.liquid && cell.safe);
+    }
+    if (wet) neighbors.splice(i, 1);
   }
 }
 
@@ -837,33 +885,16 @@ function addLadderTopExits(
 }
 
 /**
- * Up through deep water. Pathfinder plans no way up there: a bot that had fallen into a pool, or sank a
- * little while it floated, found no way to the bank in front of it.
- */
-export function addSwimUp(
-  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; name?: string } },
-  node: PathNode,
-  neighbors: unknown[]
-) {
-  const water = (dy: number) => {
-    const b = m.getBlock(node, 0, dy, 0);
-    return Boolean(b?.liquid) && !b?.name?.includes("lava");
-  };
-  if (!water(0) || !water(1)) return;
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const Move = require("mineflayer-pathfinder/lib/move") as new (
-    x: number, y: number, z: number, remainingBlocks: number, cost: number, toBreak: unknown[], toPlace: unknown[], parkour?: boolean
-  ) => unknown;
-  neighbors.push(new Move(node.x, node.y + 1, node.z, (node as { remainingBlocks?: number }).remainingBlocks ?? 0, 1, [], []));
-}
-
-/**
  * Out of water onto a bank one block up. Pathfinder never plans a jump from water,
  * so a pool two blocks deep with a ledge at the far side had no way across: the bot
  * swam back to where it came in. Swimming up against the ledge lifts a player out.
+ * Nobody climbs out over a bank that is higher still: that one is dug down to the ledge.
  */
-function addWaterExits(
-  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } },
+export function addWaterExits(
+  m: {
+    getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string };
+    safeOrBreak?: (block: unknown, toBreak: unknown[]) => number;
+  },
   node: PathNode,
   neighbors: unknown[]
 ) {
@@ -887,13 +918,17 @@ function addWaterExits(
       const feet = m.getBlock(node, dir.x, 1, dir.z);
       const head = m.getBlock(node, dir.x, 2, dir.z);
       const over = m.getBlock(node, 0, 2, 0);
-      if (!bank?.physical || bank.liquid || !feet?.safe || feet.liquid || !head?.safe || !over?.safe) continue;
+      if (!bank?.physical || bank.liquid || !feet || feet.liquid || !head || !over?.safe) continue;
       const exists = neighbors.some((n) => {
         const mv = n as PathNode;
         return mv.x === node.x + dir.x && mv.y === node.y + 1 && mv.z === node.z + dir.z;
       });
       if (exists) continue;
-      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5, [], [], false));
+      const toBreak: unknown[] = [];
+      let labour = 0;
+      if (!feet.safe || !head.safe) labour = m.safeOrBreak ? m.safeOrBreak(feet, toBreak) + m.safeOrBreak(head, toBreak) : 100;
+      if (labour >= 100) continue;
+      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5 + labour, toBreak, [], false));
     } catch {
       /* */
     }

@@ -203,7 +203,7 @@ export class Floors {
     return { x0: x + 0.3, x1: x + 0.7, z0: z + 0.3, z1: z + 0.7, h: y, cx: x, cz: z, y, rungs };
   }
 
-  /** Cells of ladders and vines in a column between two feet heights, highest first. */
+  /** Cells of ladders and vines to climb on in a column between two feet heights, highest first. */
   protected *rungCells(x: number, z: number, low: number, high: number): Generator<Floor> {
     const top = Math.floor(high);
     const bottom = Math.floor(low);
@@ -214,7 +214,7 @@ export class Floors {
       if (!known) {
         known = [];
         for (let y = this.oy + sy * 16 + 15; y >= this.oy + sy * 16; y--) {
-          if (!this.terrain.hangs(x, y, z)) continue;
+          if (!this.terrain.climbs(x, y, z)) continue;
           const f = this.rungAt(x, y, z);
           if (f) known.push(f);
         }

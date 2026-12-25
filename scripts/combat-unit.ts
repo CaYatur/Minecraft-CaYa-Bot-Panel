@@ -1,4 +1,5 @@
 /** Fighting: reach, aim, footwork, signs of the enemy (server/src/modules/combat/tactics.ts). No Minecraft server. */
+import { CombatService } from "../server/src/modules/combat";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
@@ -123,6 +124,24 @@ ok("the game's word on who hit whom comes before any guess", () => {
   assert.equal(book.has(someone(8, 1, 0, { name: "zombie" })), false, "another zombie is another zombie");
   book.close();
   assert.equal(client.listenerCount("damage_event"), 0);
+});
+
+ok("a guard goes to its player first, not after a zombie it would give up at once", () => {
+  const zombie = someone(5, 60, 0, { name: "zombie" });
+  const pick = (guardAt: number) => {
+    const bot = { entity: someone(1, guardAt, 0), players: { ward: { entity: someone(2, 62, 0, { username: "ward" }) } }, entities: { 5: zombie }, registry: { entitiesByName: {} } };
+    const guard = Object.assign(Object.create(CombatService.prototype), {
+      bot,
+      instance: { bot, config: { combat: {} } },
+      companion: { protectPlayers: ["ward"], protectSettings: { protectAggro: "threats", whitelist: [], retaliateMobs: true, retaliatePlayers: true, range: 16 } },
+      threats: { has: () => true, hitAgo: () => 100 },
+      dying: new Set(),
+      unreachableTargets: new Map()
+    });
+    return guard.wardThreat(null)?.e ?? null;
+  };
+  assert.equal(pick(45), zombie);
+  assert.equal(pick(20), null, "40 blocks away");
 });
 
 ok("an enderman is left alone until it is provoked, old names are known", () => {

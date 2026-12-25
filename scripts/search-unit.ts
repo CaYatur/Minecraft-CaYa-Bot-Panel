@@ -4,6 +4,7 @@
  */
 import { Vec3 } from "vec3";
 import { installBlockCache } from "../server/src/core/blockCache";
+import { installShiftedBlocks, shiftAt } from "../server/src/core/shiftedBlocks";
 import { installNearestBlocks } from "../server/src/core/nearestBlocks";
 import { installSearchBudget, SearchBudget, stopWhenStill } from "../server/src/core/searchBudget";
 
@@ -236,6 +237,32 @@ console.log("search time is shared");
     many.used(one, ms, false);
   }
   assert("four steps at once do not get the time of four", burst < 55, `${burst} ms`);
+}
+
+console.log("bamboo stands where the game puts it");
+for (const version of ["1.14.4", "1.21.11"]) {
+  const registry = registryOf(version);
+  const { world } = worldOf(registry, () => undefined);
+  const bot = { world, blockAt: ((p: Vec3) => world.getBlock(p)) as (p: Vec3, extra?: boolean) => any };
+  installShiftedBlocks(bot as never);
+  installBlockCache(bot as never);
+  const put = (x: number, z: number, name: string) => world.setBlockStateId(new Vec3(x, 5, z), registry.blocksByName[name].defaultState);
+  const west = (x: number, z: number) => bot.blockAt(new Vec3(x, 5, z), false).shapes[0][0] as number;
+  put(0, 0, "bamboo");
+  put(3, 7, "bamboo");
+  put(4, 7, "stone");
+  // twice: the kept block must not move on
+  const at = [west(3, 7), west(3, 7)];
+  assert(`${version}: the one at 0, 0 is the one of the library, the others are shifted`, west(0, 0) === 0.15625 && at[0] === 0.40625 + shiftAt(3, 7, 0.25)[0] && at[1] === at[0] && west(4, 7) === 0, `${west(0, 0)} ${at}`);
+}
+{
+  // two spots of a real server where a bot hung in the air on a stalk it did not see
+  const on = (x: number, z: number, px: number, pz: number) => {
+    const [dx, dz] = shiftAt(x, z, 0.25);
+    const hits = (from: number, p: number) => from + 0.1875 > p - 0.3 && from < p + 0.3;
+    return hits(x + 0.40625 + dx, px) && hits(z + 0.40625 + dz, pz);
+  };
+  assert("a bot that the server held up was held up by bamboo", on(14178, 14026, 14178.85, 14026.47) && on(14004, 14155, 14004.785, 14155.476));
 }
 
 console.log(failures ? `\nsearch unit FAILED (${failures})` : "\nsearch unit passed");

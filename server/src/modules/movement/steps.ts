@@ -116,6 +116,9 @@ function keepWholePaths(): void {
 const STILL = 10;
 const STILL_AT_JUMP = 24; // the jump assist has its turn first
 const NOWHERE = 30;
+/** The same for a step with something to dig or to build first, while nobody does either: the walker waits without end. */
+const NOT_DIGGING = 30;
+const NOT_BUILDING = 80;
 /** What counts as the same place: hopping, or bobbing in vines, is getting nowhere too. */
 const samePlace = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.z - b.z) < 0.4 && Math.abs(a.y - b.y) < 0.9;
 
@@ -140,6 +143,8 @@ export function installStepGuard(instance: BotInstance): void {
   let place = last;
   let still = 0;
   let ticks = 0;
+  let work = "";
+  let idle = 0;
 
   bot.on("path_update" as never, ((r: Found) => {
     path = r.path ?? [];
@@ -186,9 +191,17 @@ export function installStepGuard(instance: BotInstance): void {
       place = last;
       ticks = 0;
     }
-    if (!pf.goal || step?.toBreak.length || step?.toPlace.length || pf.isMining() || pf.isBuilding() || isParkourLocked(bot)) {
+    const busy = pf.isMining() || pf.isBuilding();
+    if (!pf.goal || step?.toBreak.length || step?.toPlace.length || busy || isParkourLocked(bot)) {
       still = 0;
       ticks = 0;
+      const now = `${step?.hash} ${step?.toBreak.length} ${step?.toPlace.length}`;
+      if (now !== work || !pf.goal || bot.targetDigBlock || isParkourLocked(bot)) idle = 0;
+      else if (busy || !isAirborne(bot)) idle++;
+      work = now;
+      if (!step || idle < (busy ? NOT_BUILDING : NOT_DIGGING)) return;
+      idle = 0;
+      cannot(step);
       return;
     }
     // Still searching. Whoever follows somebody has a new plan every second and is no further for that.
@@ -203,6 +216,29 @@ export function installStepGuard(instance: BotInstance): void {
     ticks = 0;
     cannot(step);
   });
+}
+
+/** Steps of the game without a goal and without a hand on the bot, until its task sets the goal again. */
+const LEFT_ALONE = 10;
+const STEERING = ["forward", "back", "left", "right", "sneak"] as const;
+
+/**
+ * Whoever saves the bot from drowning, fire or a fall takes the goal away when it is done, and that
+ * may be the goal of a task begun meanwhile. The bot stood there for ten seconds, until the watch of
+ * the task noticed. `again` sets the goal; `busy`: somebody has a reason to hold the bot.
+ * Returns what ends it.
+ */
+export function keepGoal(bot: Bot, again: () => void, busy: () => boolean): () => void {
+  let alone = 0;
+  const tick = () => {
+    const held = bot.pathfinder.goal || isParkourLocked(bot) || isAirborne(bot) || STEERING.some((key) => bot.getControlState(key)) || busy();
+    alone = held ? 0 : alone + 1;
+    if (alone < LEFT_ALONE) return;
+    alone = 0;
+    again();
+  };
+  bot.on("physicsTick", tick);
+  return () => bot.removeListener("physicsTick", tick);
 }
 
 /** A door that is being opened, or a web to wade through: waiting there is no fault of the step. */

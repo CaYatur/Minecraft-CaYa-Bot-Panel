@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import { installBlockCache } from "./blockCache";
+import { installShiftedBlocks } from "./shiftedBlocks";
 import { installNearestBlocks } from "./nearestBlocks";
 import { installSearchBudget } from "./searchBudget";
 
@@ -83,6 +84,7 @@ export function installLibraryFixes(bot: Bot): void {
   };
 
   const install = () => {
+    installShiftedBlocks(bot);
     installBlockCache(bot);
     installNearestBlocks(bot);
     // The library keeps the recipes of the version loaded last for all bots of the process.
