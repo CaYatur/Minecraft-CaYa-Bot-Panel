@@ -164,29 +164,61 @@ export function slowDiggingAfloat(
   }
 }
 
+type Cell = { name: string; boundingBox?: string; metadata?: number } | null | undefined;
+
+/** The highest water above this cell, if it lies open; the foot of a waterfall is not lifted to its top. */
+function surfaceOf(at: (y: number) => Cell, from: number): number {
+  const still = (c: Cell) => Boolean(c && isWaterName(c.name) && !(c.name === "water" && (c.metadata ?? 0) >= 8));
+  if (!still(at(from))) return from;
+  let y = from;
+  while (y - from < 64 && still(at(y + 1))) y++;
+  const over = at(y + 1);
+  return over?.name === "lily_pad" || (over?.boundingBox === "empty" && over.name !== "lava") ? y : from;
+}
+
 /**
  * The planner walks along the ground, on the bottom of a river too. A bot in water swims at the surface and
  * never came near those steps. Each one that has nothing but water and then air above it moves up there.
  */
-export function liftToSurface<T extends StepLike>(
-  path: T[],
-  at: (x: number, y: number, z: number) => { name: string; boundingBox?: string } | null | undefined
-): void {
-  const cell = (x: number, y: number, z: number) => at(Math.floor(x), y, Math.floor(z));
+export function liftToSurface<T extends StepLike>(path: T[], at: (x: number, y: number, z: number) => Cell): void {
   for (let i = 0; i < path.length; i++) {
     const step = path[i]!;
     if (step.toBreak?.length || step.toPlace?.length) continue;
+    const column = (y: number) => at(Math.floor(step.x), y, Math.floor(step.z));
     const from = Math.floor(step.y);
-    let y = from;
-    if (!isWaterName(cell(step.x, y, step.z)?.name ?? "")) continue;
-    while (y - from < 64 && isWaterName(cell(step.x, y + 1, step.z)?.name ?? "")) y++;
-    const open = cell(step.x, y + 1, step.z);
+    let y = surfaceOf(column, from);
     // a lily pad carries the bot: it comes up on top of it
-    if (open?.name === "lily_pad") y++;
-    else if (y === from || open?.boundingBox !== "empty" || open.name === "lava") continue;
+    if (isWaterName(column(y)?.name ?? "") && column(y + 1)?.name === "lily_pad") y++;
+    if (y === from) continue;
     // a copy: the search goes on with its own nodes
     path[i] = Object.assign(Object.create(Object.getPrototypeOf(step)) as T, step, { y });
   }
+}
+
+/**
+ * The same for the search itself. It entered water a block under the surface, knew no step up from
+ * there, and so found no way out at a steep shore: neither onto a bank level with the water nor onto
+ * shallow ground. `isGoal`: a cell under water that is wanted itself stays what it is.
+ */
+export function swimAtSurface(
+  m: { getBlock: (node: Spot, dx: number, dy: number, dz: number) => Cell },
+  node: Spot,
+  neighbors: unknown[],
+  isGoal: (cell: Spot) => boolean = () => false
+): void {
+  const surface = (dx: number, y: number, dz: number) => surfaceOf((at) => m.getBlock(node, dx, at - node.y, dz), y);
+  for (const n of neighbors as Array<StepLike & { hash: string }>) {
+    if (n.toBreak?.length || n.toPlace?.length) continue;
+    const y = surface(n.x - node.x, n.y, n.z - node.z);
+    if (y === n.y || isGoal(n)) continue;
+    n.y = y;
+    n.hash = `${n.x},${y},${n.z}`;
+  }
+  const up = surface(0, node.y, 0);
+  if (up === node.y) return;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Move = require("mineflayer-pathfinder/lib/move") as new (x: number, y: number, z: number, blocks: number, cost: number) => unknown;
+  neighbors.push(new Move(node.x, up, node.z, (node as { remainingBlocks?: number }).remainingBlocks ?? 0, up - node.y));
 }
 
 /** Bot başına yalnızca bir kez kurulur. */

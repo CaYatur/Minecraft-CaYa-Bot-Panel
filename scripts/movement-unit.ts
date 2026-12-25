@@ -2,7 +2,7 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
-import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat } from "../server/src/modules/movement/water";
+import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat, swimAtSurface } from "../server/src/modules/movement/water";
 import { underRoof, wayToAir } from "../server/src/modules/survival/air";
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
@@ -536,6 +536,28 @@ async function main() {
     assert("out of deep water: a level bank is climbed", outs(0).length === 1 && outs(0)[0]!.toBreak.length === 0 && outs(0)[0]!.cost === 2.5);
     assert("a higher one is dug down, and that is dear", outs(1).length === 1 && outs(1)[0]!.toBreak.length === 1 && outs(1)[0]!.cost > 15);
     assert("two blocks higher it takes two", outs(2)[0]!.toBreak.length === 2);
+
+    // a pool three deep with a waterfall at x = -2, ice over x = -3
+    const water = (x: number, y: number) => {
+      if (y < 60 || x > 2) return { name: "stone", boundingBox: "block" };
+      if (y < 63) return { name: "water", boundingBox: "empty", metadata: 0 };
+      if (x === -2 && y < 70) return { name: "water", boundingBox: "empty", metadata: 8 };
+      return x === -3 && y === 63 ? { name: "ice", boundingBox: "block" } : { name: "air", boundingBox: "empty" };
+    };
+    let wanted = "";
+    const search = (from: [number, number], ...to: Array<[number, number]>) => {
+      const list = to.map(([x, y]) => ({ x, y, z: 0, hash: `${x},${y},0` }));
+      swimAtSurface({ getBlock: (n, dx, dy) => water(n.x + dx, n.y + dy) }, { x: from[0], y: from[1], z: 0 }, list, (c) => `${c.x},${c.y}` === wanted);
+      return list.map((mv) => mv.hash).join(" ");
+    };
+    assert("the search swims at the surface", search([1, 63], [0, 61], [1, 60]) === "0,62,0 1,62,0");
+    assert("from the ground of a pool it goes up", search([1, 60], [0, 60]) === "0,62,0 1,62,0");
+    assert("not up a waterfall, and not through ice", search([0, 62], [-2, 61], [-3, 61]) === "-2,62,0 -3,61,0");
+    wanted = "0,61";
+    assert("a goal under water stays where it is", search([1, 63], [0, 61], [1, 61]) === "0,61,0 1,62,0");
+    const foot = [{ x: -1.5, y: 61, z: 0.5 }];
+    liftToSurface(foot, (x, y) => water(x, y));
+    assert("nor does the walker climb the waterfall", foot[0]!.y === 62);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));

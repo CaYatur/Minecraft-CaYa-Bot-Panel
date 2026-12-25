@@ -9,7 +9,7 @@ import { v3 } from "../build/vec3util";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
-import { slowDiggingAfloat } from "./water";
+import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
 
 /**
@@ -410,6 +410,8 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
+    const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
+    swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
     return neighbors;
   };
