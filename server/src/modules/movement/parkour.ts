@@ -9,6 +9,7 @@ import { v3 } from "../build/vec3util";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
+import { slowDiggingAfloat } from "./water";
 import { Vec3 } from "vec3";
 
 /**
@@ -400,7 +401,8 @@ export function patchMovementsForTurningLadders(movements: unknown) {
   m.getNeighbors = (node: PathNode) => {
     const neighbors = orig(node);
     addTurningLadderMoves(m, node, neighbors);
-    addWaterExits(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } }, node, neighbors);
+    addWaterExits(m as unknown as Parameters<typeof addWaterExits>[0], node, neighbors);
+    slowDiggingAfloat(m as unknown as Parameters<typeof slowDiggingAfloat>[0], node, neighbors);
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
@@ -864,9 +866,13 @@ function addLadderTopExits(
  * Out of water onto a bank one block up. Pathfinder never plans a jump from water,
  * so a pool two blocks deep with a ledge at the far side had no way across: the bot
  * swam back to where it came in. Swimming up against the ledge lifts a player out.
+ * Nobody climbs out over a bank that is higher still: that one is dug down to the ledge.
  */
-function addWaterExits(
-  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } },
+export function addWaterExits(
+  m: {
+    getBlock: (node: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string };
+    safeOrBreak?: (block: unknown, toBreak: unknown[]) => number;
+  },
   node: PathNode,
   neighbors: unknown[]
 ) {
@@ -890,13 +896,17 @@ function addWaterExits(
       const feet = m.getBlock(node, dir.x, 1, dir.z);
       const head = m.getBlock(node, dir.x, 2, dir.z);
       const over = m.getBlock(node, 0, 2, 0);
-      if (!bank?.physical || bank.liquid || !feet?.safe || feet.liquid || !head?.safe || !over?.safe) continue;
+      if (!bank?.physical || bank.liquid || !feet || feet.liquid || !head || !over?.safe) continue;
       const exists = neighbors.some((n) => {
         const mv = n as PathNode;
         return mv.x === node.x + dir.x && mv.y === node.y + 1 && mv.z === node.z + dir.z;
       });
       if (exists) continue;
-      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5, [], [], false));
+      const toBreak: unknown[] = [];
+      let labour = 0;
+      if (!feet.safe || !head.safe) labour = m.safeOrBreak ? m.safeOrBreak(feet, toBreak) + m.safeOrBreak(head, toBreak) : 100;
+      if (labour >= 100) continue;
+      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, remaining, 2.5 + labour, toBreak, [], false));
     } catch {
       /* */
     }

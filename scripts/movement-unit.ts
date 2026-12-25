@@ -2,7 +2,7 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
-import { liftToSurface } from "../server/src/modules/movement/water";
+import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat } from "../server/src/modules/movement/water";
 import { underRoof, wayToAir } from "../server/src/modules/survival/air";
 import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
@@ -16,6 +16,7 @@ import { EventEmitter } from "node:events";
 import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import {
+  addWaterExits,
   dropPath,
   lockParkour,
   unlockParkour,
@@ -69,7 +70,7 @@ const row = (x0: number, x1: number, y: number, z: number) => {
   return out;
 };
 
-function main() {
+async function main() {
   {
     const at = (cells: Record<string, object>) => ({
       getBlock: (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) =>
@@ -388,9 +389,19 @@ function main() {
     plan(way);
     ticks(15);
     assert("and left out the second time", planned === 3 && left() === 1);
+    Object.assign(bot, { targetDigBlock: {} });
     plan([step(1, 64, 0, { toBreak: [{}] })]);
+    ticks(200);
+    assert("digging takes its time", planned === 3);
+    Object.assign(bot, { targetDigBlock: null });
+    ticks(20);
+    entity.onGround = false;
     ticks(60);
-    assert("digging and building take their time", planned === 3);
+    entity.onGround = true;
+    assert("a fall before it is no reason to give up", planned === 3);
+    ticks(12);
+    assert("a step at which nobody digs is", planned === 4);
+    planned = 3;
     plan(way);
     for (let i = 0; i < 40; i++) {
       entity.position = entity.position.offset(0.1, 0, 0);
@@ -453,6 +464,78 @@ function main() {
     };
     assert("from the shore the bot walks into the water, it only jumps to dry ground", left(lake()) === 2);
     assert("it still jumps over a bank into the water behind", left(lake([2])) === 3);
+  }
+  {
+    // digging in water: the walker wants ground under its feet for it
+    const pool = (depth: number, bank: number) => (x: number, y: number) =>
+      x >= 1 ? (y < 63 + bank ? "dirt" : "air") : y >= 63 ? "air" : y > 62 - depth ? "water" : "dirt";
+    const scene = (depth: number) => {
+      const name = pool(depth, 1);
+      const keys: Record<string, boolean> = {};
+      const dug: string[] = [];
+      let finish = () => {};
+      const bot = Object.assign(new EventEmitter(), {
+        entity: { position: new Vec3(0.5, 62.4, 0.5), velocity: new Vec3(0, 0, 0), yaw: 0, onGround: false, isInWater: true },
+        blockAt: (p: Vec3) => ({ name: name(p.x, p.y), boundingBox: name(p.x, p.y) === "dirt" ? "block" : "empty", position: p.floored(), metadata: 0 }),
+        setControlState: (key: string, on: boolean) => (keys[key] = on),
+        dig: (b: { position: Vec3 }) => new Promise<void>((done, abort) => {
+          dug.push(b.position.toString());
+          finish = done;
+          bot.stopDigging = () => (dug.push("stopped"), abort(new Error("aborted")));
+        }),
+        stopDigging: () => {},
+        pathfinder: { goal: {} as object | null, isMoving: () => true, isMining: () => false }
+      });
+      installWaterMovementAssist(bot as never);
+      const path = [{ x: 1, y: 63, z: 0, toBreak: [new Vec3(1, 63, 0)], toPlace: [] }];
+      const tick = (n: number) => {
+        for (let i = 0; i < n; i++) bot.emit("physicsTick");
+      };
+      return { bot, keys, dug, path, tick, plan: () => bot.emit("path_update", { status: "success", path }), done: () => finish() };
+    };
+    const low = scene(1);
+    low.plan();
+    low.tick(3);
+    assert("where the bot can stand it goes down to dig the bank", low.keys.jump === false && low.keys.sneak === true && low.dug.length === 0);
+    low.bot.entity.position.y = 62;
+    low.bot.entity.onGround = true;
+    low.tick(1);
+    assert("and digs from there, the walker does", low.keys.sneak === false && low.keys.jump === false && low.dug.length === 0);
+    low.path[0]!.toBreak.length = 0;
+    low.tick(1);
+    assert("then it swims on", low.keys.jump === true);
+
+    const deep = scene(3);
+    deep.plan();
+    deep.tick(30);
+    assert("in deep water it digs while it swims, once", deep.keys.jump === true && !deep.keys.sneak && deep.dug.join() === "(1, 63, 0)");
+    deep.done();
+    await new Promise((done) => setTimeout(done, 5));
+    assert("that block is done with", deep.path[0]!.toBreak.length === 0);
+    const away = scene(3);
+    away.plan();
+    away.tick(2);
+    away.bot.pathfinder.goal = null;
+    away.tick(2);
+    assert("no goal any more, no digging", away.dug.at(-1) === "stopped");
+
+    const cells = (bank: number) => {
+      const name = pool(3, bank);
+      const cell = (n: { x: number; y: number }, dx: number, dy: number) => name(n.x + dx, n.y + dy);
+      return {
+        getBlock: (n: { x: number; y: number }, dx: number, dy: number) => ({ name: cell(n, dx, dy), liquid: cell(n, dx, dy) === "water", physical: cell(n, dx, dy) === "dirt", safe: cell(n, dx, dy) !== "dirt" }),
+        safeOrBreak: (b: { safe: boolean }, out: unknown[]) => (b.safe ? 0 : (out.push(b), 3))
+      };
+    };
+    const outs = (bank: number) => {
+      const list: Array<{ x: number; y: number; cost: number; toBreak: unknown[] }> = [];
+      addWaterExits(cells(bank) as never, { x: 0, y: 62, z: 0 } as never, list);
+      slowDiggingAfloat(cells(bank), { x: 0, y: 62, z: 0 }, list);
+      return list.filter((mv) => mv.x === 1);
+    };
+    assert("out of deep water: a level bank is climbed", outs(0).length === 1 && outs(0)[0]!.toBreak.length === 0 && outs(0)[0]!.cost === 2.5);
+    assert("a higher one is dug down, and that is dear", outs(1).length === 1 && outs(1)[0]!.toBreak.length === 1 && outs(1)[0]!.cost > 15);
+    assert("two blocks higher it takes two", outs(2)[0]!.toBreak.length === 2);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));
@@ -571,4 +654,4 @@ function main() {
   process.exit(failures ? 1 : 0);
 }
 
-main();
+void main();

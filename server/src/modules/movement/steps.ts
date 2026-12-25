@@ -116,6 +116,9 @@ function keepWholePaths(): void {
 const STILL = 10;
 const STILL_AT_JUMP = 24; // the jump assist has its turn first
 const NOWHERE = 30;
+/** The same for a step with something to dig or to build first, while nobody does either: the walker waits without end. */
+const NOT_DIGGING = 30;
+const NOT_BUILDING = 80;
 /** What counts as the same place: hopping, or bobbing in vines, is getting nowhere too. */
 const samePlace = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.z - b.z) < 0.4 && Math.abs(a.y - b.y) < 0.9;
 
@@ -140,6 +143,8 @@ export function installStepGuard(instance: BotInstance): void {
   let place = last;
   let still = 0;
   let ticks = 0;
+  let work = "";
+  let idle = 0;
 
   bot.on("path_update" as never, ((r: Found) => {
     path = r.path ?? [];
@@ -186,9 +191,17 @@ export function installStepGuard(instance: BotInstance): void {
       place = last;
       ticks = 0;
     }
-    if (!pf.goal || step?.toBreak.length || step?.toPlace.length || pf.isMining() || pf.isBuilding() || isParkourLocked(bot)) {
+    const busy = pf.isMining() || pf.isBuilding();
+    if (!pf.goal || step?.toBreak.length || step?.toPlace.length || busy || isParkourLocked(bot)) {
       still = 0;
       ticks = 0;
+      const now = `${step?.hash} ${step?.toBreak.length} ${step?.toPlace.length}`;
+      if (now !== work || !pf.goal || bot.targetDigBlock || isParkourLocked(bot)) idle = 0;
+      else if (busy || !isAirborne(bot)) idle++;
+      work = now;
+      if (!step || idle < (busy ? NOT_BUILDING : NOT_DIGGING)) return;
+      idle = 0;
+      cannot(step);
       return;
     }
     // Still searching. Whoever follows somebody has a new plan every second and is no further for that.
