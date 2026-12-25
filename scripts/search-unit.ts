@@ -229,6 +229,13 @@ console.log("search time is shared");
   assert("a caller that wants one long answer gets it", many.share({}, 120, 3000) === 120);
   for (const b of bots) many.used(b, 0, true);
   assert("searches that ended do not count", many.share(one, 40, 3600) === 40);
+  let burst = 0;
+  for (let i = 0; i < 4; i++) {
+    const ms = many.share(one, 40, 5000 + i);
+    burst += ms;
+    many.used(one, ms, false);
+  }
+  assert("four steps at once do not get the time of four", burst < 55, `${burst} ms`);
 }
 
 console.log(failures ? `\nsearch unit FAILED (${failures})` : "\nsearch unit passed");
