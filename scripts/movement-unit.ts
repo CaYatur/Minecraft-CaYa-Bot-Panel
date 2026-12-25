@@ -114,13 +114,14 @@ function doors() {
   assert("a bot that got stuck in front of a door is pushed on, one that stands there and digs is not", pushed(false) && !pushed(true));
 }
 
-/** Real doors that stand open, in all eight positions: a bot that got stuck in one has to be pushed past the leaf. */
+/** Real doors in all eight positions: the way leads past the leaf, and a bot that got stuck in an open one is pushed past it. */
 function leaves() {
   const Block = require("prismarine-block")("1.21.11");
   const into: string[] = [];
+  const tight: string[] = [];
   for (const facing of ["north", "south", "west", "east"]) {
     for (const hinge of ["left", "right"]) {
-      const door = (half: string) => Block.fromProperties("oak_door", { facing, hinge, half, open: true, powered: false }, 1);
+      const door = (half: string, open = true) => Block.fromProperties("oak_door", { facing, hinge, half, open, powered: false }, 1);
       const blockAt = (p: Vec3) => {
         const { x, y, z } = p.floored();
         const block = x || z || y < 64 || y > 65 ? Block.fromStateId(y < 64 ? 1 : 0, 1) : door(y === 64 ? "lower" : "upper");
@@ -138,6 +139,16 @@ function leaves() {
         activateBlock: async () => {}
       });
       installDoorMovementAssist(bot as never);
+      const way = [{ x: 0.5, y: 64, z: 0.5 }];
+      bot.emit("path_update", { path: way });
+      const { x, z } = way[0]!;
+      for (const open of [true, false]) {
+        const [x1, , z1, x2, , z2] = door("lower", open).shapes[0] as number[];
+        const gap = Math.max(x - 0.3 - x2!, x1! - x - 0.3, z - 0.3 - z2!, z1! - z - 0.3);
+        const wall = Math.min(x - 0.3, z - 0.3, 0.7 - x, 0.7 - z);
+        if (gap < 0.05 || wall < 0.05) tight.push(`${facing} ${hinge} ${open ? "open" : "shut"} ${gap.toFixed(3)}`);
+      }
+      bot.emit("path_update", { path: [] });
       bot.emit("physicsTick");
       const { now } = Date;
       Date.now = () => now() + 1000;
@@ -148,6 +159,7 @@ function leaves() {
       if (push.x * leaf[0]! + push.z * leaf[1]! >= 0) into.push(`${facing} ${hinge}`);
     }
   }
+  assert("through a doorway the way keeps away from the leaf and from the walls", !tight.length, tight.join(", "));
   assert("a bot that got stuck in an open door is pushed away from the leaf, not into it", !into.length, into.join(", "));
 }
 

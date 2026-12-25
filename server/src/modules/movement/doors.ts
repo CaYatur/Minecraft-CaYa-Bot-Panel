@@ -161,9 +161,10 @@ function centerDoorPathNodes(bot: Bot, path: Array<{ x: number; y: number; z: nu
     const door = isDoorOrGateBlock(here) ? here : isDoorOrGateBlock(below) ? below : null;
     if (!door) continue;
     const feet = resolveDoorActivateTarget(bot, door);
-    node.x = feet.position.x + 0.5;
+    const off = awayFromHinge(feet);
+    node.x = feet.position.x + 0.5 + off.x;
     node.y = feet.position.y;
-    node.z = feet.position.z + 0.5;
+    node.z = feet.position.z + 0.5 + off.z;
   }
 }
 
@@ -232,6 +233,16 @@ function passOffset(slab: DoorFace | null): { x: number; z: number } {
   if (slab === "west") return { x: -o, z: 0 };
   if (slab === "east") return { x: o, z: 0 };
   return { x: 0, z: 0 };
+}
+
+/**
+ * In the exact middle of a doorway only a hundredth of a block is left beside the leaf, and old servers put a bot back
+ * that got into it. Shut or open, the leaf lies at the corner with the hinge: the way leads past a little away from there.
+ */
+function awayFromHinge(door: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): { x: number; z: number } {
+  if (!String(door.name ?? "").endsWith("_door")) return { x: 0, z: 0 };
+  const [shut, open] = [false, true].map((to) => passOffset(doorCollisionFace({ name: door.name, _properties: { ...propsOf(door), open: to } })));
+  return { x: shut!.x + open!.x, z: shut!.z + open!.z };
 }
 
 /** From the door cell sideways and on from there (`turned`: straight out first). A second door shut the same way is a wall. */
