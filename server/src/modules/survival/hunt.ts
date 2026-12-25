@@ -43,13 +43,21 @@ export async function runHunt(instance: BotInstance, radius: number, token: Task
   };
   bot.on("entityDead", onDead);
   let kills = 0;
+  let again = false;
   const say = (label: string) => report({ done: kills, total: WANTED, label });
 
   try {
     while (kills < WANTED && Date.now() - started < LIMIT_MS) {
       stopIfCancelled(token);
       const animal = nearestPrey(bot, radius, skip);
-      if (!animal) break;
+      if (!animal) {
+        // just after joining the ground on the way is not there yet: one more try before giving up
+        if (kills || again || !skip.size) break;
+        again = true;
+        skip.clear();
+        await sleep(2500);
+        continue;
+      }
       say(`hunting: ${animal.name}`);
       let nearest = Infinity;
       let nearerAt = Date.now();
