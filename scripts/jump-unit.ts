@@ -1,0 +1,699 @@
+/**
+ * Planned jumps: neos, posts, low ceilings, routes of several jumps. No Minecraft server:
+ * blocks and physics are the ones the bot uses, the world is a handful of blocks.
+ */
+import { createRequire } from "node:module";
+import { EventEmitter } from "node:events";
+import { Vec3 } from "vec3";
+import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
+import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
+import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
+import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
+import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
+import { installGamePhysics } from "../server/src/core/gamePhysics";
+import { compatInfoFor } from "../server/src/core/protocolCompat";
+
+const require = createRequire(import.meta.url);
+const fromMineflayer = createRequire(require.resolve("mineflayer"));
+/** The game's own rules changed over the versions, below 1.13 the physics library's are used: the planner has to follow each. */
+let VERSION = "";
+let library = false;
+/** what the server says a jump is worth, 0 for the usual */
+let strength = 0;
+/** too hungry to sprint */
+let hungry = false;
+/** busy with a meal */
+let eating = false;
+/** a computer that takes so many ms for each step of the physics, by its own clock */
+let stepMs = 0;
+let clock = 0;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let registry: any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let Block: any;
+const { Physics, PlayerState } = fromMineflayer("prismarine-physics");
+
+let failures = 0;
+const assert = (name: string, cond: boolean, detail?: string) => {
+  if (!cond) failures++;
+  console.log(`  ${cond ? "ok" : "FAIL"} ${name}${!cond && detail ? " — " + detail : ""}`);
+};
+
+type Cell = [x: number, y: number, z: number, spec?: string];
+/** Blocks as "name[key=value,...]"; feet of the bot are at y = 64. */
+class Blocks {
+  private readonly spec = new Map<string, string>();
+  private readonly made = new Map<string, unknown>();
+  constructor(cells: Cell[]) {
+    for (const [x, y, z, s] of cells) this.spec.set(`${x},${y + 64},${z}`, s ?? "stone");
+  }
+  at(p: { x: number; y: number; z: number }) {
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    const key = `${x},${y},${z}`;
+    let b = this.made.get(key);
+    if (!b) {
+      const [, name, props] = /^([a-z_]+)(?:\[(.*)\])?$/.exec(this.spec.get(key) ?? "air")!;
+      const type = registry.blocksByName[name!];
+      b = Block.fromStateId(type.defaultState, 0);
+      if (props) {
+        const set = Object.fromEntries(props.split(",").map((kv) => kv.split("=")).map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : v]));
+        b = Block.fromProperties(type.id, { ...(b as { getProperties(): object }).getProperties(), ...set }, 0);
+      }
+      (b as { position: Vec3 }).position = new Vec3(x, y, z);
+      this.made.set(key, b);
+    }
+    return b;
+  }
+}
+
+function botIn(cells: Cell[], at: [number, number, number]) {
+  const world = new Blocks(cells);
+  const physics = Physics(registry, { getBlock: (p: Vec3) => world.at(p) });
+  physics.playerHalfWidth = Math.fround(0.6) / 2;
+  const { rules } = compatInfoFor(VERSION);
+  const lastStep = { sneak: false };
+  if (rules && !library) installGamePhysics(physics, fromMineflayer("prismarine-physics/lib/attribute"), rules, () => eating, () => lastStep.sneak, () => hungry);
+  if (stepMs) {
+    const simulate = physics.simulatePlayer;
+    physics.simulatePlayer = (...a: unknown[]) => {
+      clock += stepMs;
+      return simulate.apply(physics, a);
+    };
+  }
+  const bot = new EventEmitter() as never as Record<string, unknown> & { entity: { position: Vec3; yaw: number } };
+  Object.assign(bot, {
+    version: VERSION,
+    registry,
+    supportFeature: (f: string) => registry.supportFeature(f),
+    entity: {
+      position: new Vec3(at[0], at[1] + 64, at[2]), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false,
+      isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, effects: {}, attributes: strength ? { "minecraft:jump_strength": { value: strength, modifiers: [] } } : {}, height: 1.8
+    },
+    jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, health: 20, food: 20, entities: {}, game: { minY: -64, gameMode: "survival" },
+    inventory: { slots: [], items: () => [] },
+    world: { getBlock: (p: Vec3) => world.at(p) },
+    blockAt: (p: Vec3) => world.at(p),
+    physics,
+    lastStep,
+    clearControlStates() {}, setControlState() {}
+  });
+  return bot;
+}
+
+const row = (x0: number, x1: number, y = -1, z = 0, spec?: string): Cell[] => Array.from({ length: x1 - x0 + 1 }, (_, i) => [x0 + i, y, z, spec]);
+const wall = (x: number, high = 2, z0 = 0, z1 = 0): Cell[] => {
+  const out: Cell[] = [];
+  for (let y = -1; y <= high; y++) for (let z = z0; z <= z1; z++) out.push([x, y, z]);
+  return out;
+};
+
+function solve(cells: Cell[], from: [number, number, number], to: [number, number, number], options: SolveOptions = {}) {
+  const bot = botIn(cells, [from[0] + 0.5, from[1], from[2] + 0.5]);
+  const p = (c: [number, number, number]) => ({ x: c[0], y: c[1] + 64, z: c[2] });
+  const solver = new JumpSolver(bot as never, p(from));
+  const work = solver.solve(p(from), p(to), options);
+  for (;;) {
+    const r = work.next();
+    if (r.done) return { bot, plan: r.value };
+  }
+}
+
+/** Play the keys through the engine from scratch, with nothing of the planner in between. */
+function replay(bot: ReturnType<typeof botIn>, plan: JumpPlan, hanging = false, moving?: Moving) {
+  const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
+  s.pos = new Vec3(plan.start.x, plan.start.y, plan.start.z);
+  s.vel = moving ? new Vec3(moving.vel.x, moving.vel.y, moving.vel.z) : new Vec3(0, -0.08 * Math.fround(0.98), 0);
+  s.onGround = moving ? moving.onGround : !hanging;
+  s.sneakedBefore = hanging; // it held on to the ladder that way
+  // a tick or two of standing there: on slime the feet leave the ground every other one
+  if (!hanging && !moving) for (let t = 0; t < 2 || !s.onGround; t++) (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+  let bumps = 0;
+  let fair = true;
+  let off = 0;
+  plan.inputs.forEach((k, t) => {
+    Object.assign(s.control, { forward: k.forward, back: k.back, jump: k.jump, sprint: k.sprint, sneak: k.sneak });
+    if ((k.sprint && !k.forward) || (k.forward && k.back) || (k.sprint && k.sneak)) fair = false;
+    s.yaw = k.yaw;
+    const vy = s.vel.y;
+    (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+    if (!rulesOfEngine(bot as never).slowsOnSoftGround) slowOnSoftGround((q) => (bot as never as { blockAt(p: unknown): { name: string } }).blockAt(q), { pos: s.pos, vel: s.vel, onGround: s.onGround, sneak: k.sneak }, vy);
+    if (s.isCollidedHorizontally && t >= plan.jumpTick && t < plan.landTick) bumps++;
+    const want = plan.path[t]!;
+    off = Math.max(off, Math.hypot(want.x - s.pos.x, want.y - s.pos.y, want.z - s.pos.z));
+  });
+  return { x: s.pos.x, y: s.pos.y - 64, z: s.pos.z, ground: s.onGround as boolean, bumps, fair, off };
+}
+
+function lands(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], over: { x: [number, number]; y: number; z?: [number, number] }, options?: SolveOptions, touches = 0) {
+  const { bot, plan } = solve(cells, from, to, options);
+  if (!plan) return assert(name, false, "no plan");
+  const r = replay(bot, plan, options?.hanging);
+  const z = over.z ?? [0, 1];
+  const there = r.ground && r.x > over.x[0] - 0.3 && r.x < over.x[1] + 0.3 && r.z > z[0] - 0.3 && r.z < z[1] + 0.3 && Math.abs(r.y - over.y) < 0.01;
+  assert(name, there && r.fair && r.bumps <= touches && r.off < 1e-9, JSON.stringify(r));
+}
+const refuses = (name: string, cells: Cell[], from: [number, number, number], to: [number, number, number]) => {
+  const { plan } = solve(cells, from, to, { effort: 4 });
+  assert(name, plan === null, plan ? `start ${JSON.stringify(plan.start)} end ${JSON.stringify(plan.end)}` : "");
+};
+
+/** A plan that ends hanging on the ladder it was meant for, and stays there. */
+function climbs(name: string, cells: Cell[], from: [number, number, number], to: [number, number, number], options: SolveOptions) {
+  const { bot, plan } = solve(cells, from, to, options);
+  if (!plan) return assert(name, false, "no plan");
+  const r = replay(bot, plan, options.hanging);
+  assert(name, Math.floor(r.x) === to[0] && Math.floor(r.z) === to[2] && r.y > -1 && !r.ground && r.fair && r.off < 1e-9, JSON.stringify(r));
+}
+
+function route(cells: Cell[], at: [number, number, number], goal: [number, number, number], maxGap = 3, health = 20, maxDrop = 10, budgetMs = 8000) {
+  const bot = botIn(cells, at) as ReturnType<typeof botIn> & { pathfinder: { setMovements(m: unknown): void } };
+  pathfinder(bot as never);
+  const walk = new Movements(bot as never);
+  walk.canDig = false;
+  walk.allow1by1towers = false;
+  walk.scafoldingBlocks = [];
+  walk.allowParkour = false;
+  walk.climbables.add(registry.blocksByName.vine.id);
+  patchMovementsForTurningLadders(walk);
+  bot.pathfinder.setMovements(walk);
+  const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(goal[0], goal[1] + 64, goal[2], 1), budgetMs, maxGap, maxDrop, maxFall: safeFall(health), cancelled: () => false });
+  const work = router.search();
+  for (;;) {
+    const r = work.next();
+    if (r.done) return r.value?.legs.map((l) => (l.kind === "walk" ? "walk" : `${l.from.cx},${l.from.cz}>${l.to.cx},${l.to.cz}`)) ?? null;
+  }
+}
+
+function plans(version: string, want: EngineRules, byLibrary = false) {
+  VERSION = version;
+  library = byLibrary;
+  registry = require("prismarine-registry")(VERSION);
+  Block = require("prismarine-block")(registry);
+  const edge = want.gripsAtEdge;
+  console.log(`— jumps on ${VERSION}${library ? ", library rules" : ""} —`);
+  const rules = rulesOfEngine(botIn([], [0.5, 0, 0.5]) as never);
+  assert("the planner knows the rules of the physics", (Object.keys(want) as Array<keyof EngineRules>).every((k) => rules[k] === want[k]), JSON.stringify(rules));
+  // the planner's own quick step against the engine, over random spots between random blocks
+  {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    let worst = 0;
+    let bumped = 0;
+    let checked = 0;
+    for (let round = 0; round < 40; round++) {
+      const cells: Cell[] = [];
+      for (let i = 0; i < 40; i++) cells.push([Math.floor(rnd() * 7) - 3, Math.floor(rnd() * 6) - 2, Math.floor(rnd() * 7) - 3, ["stone", "oak_slab[type=bottom]", "oak_fence", "glass_pane", "oak_stairs"][Math.floor(rnd() * 5)]]);
+      const bot = botIn(cells, [0.5, 0, 0.5]);
+      const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }) as never as {
+        terrain: { bodyFree(x: number, y: number, z: number): boolean };
+        node(): number;
+        nodes: Float64Array;
+        count: number;
+        fly(i: number, o: number, ax: number, az: number, keep: number): number;
+      };
+      for (let k = 0; k < 60; k++) {
+        const x = rnd() * 5 - 2;
+        const y = 64 + rnd() * 4 - 1;
+        const z = rnd() * 5 - 2;
+        if (!solver.terrain.bodyFree(x, y, z)) continue;
+        const v = [rnd() * 0.7 - 0.35, rnd() * 1.1 - 0.7, rnd() * 0.7 - 0.35];
+        const yaw = rnd() * 6.28;
+        solver.count = 0;
+        const i = solver.node();
+        const o = solver.node();
+        solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!], i);
+        const r = solver.fly(i, o, -Math.sin(yaw) * 0.026 * 0.98, -Math.cos(yaw) * 0.026 * 0.98, 0.91);
+        const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+        s.pos = new Vec3(x, y, z);
+        s.vel = new Vec3(v[0], v[1], v[2]);
+        s.onGround = false;
+        s.yaw = yaw;
+        (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+        const n = solver.nodes;
+        if (r === 0 || r === 1) {
+          checked++;
+          worst = Math.max(worst, Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+          if ((r === 1) !== s.onGround) worst = 9;
+        } else bumped++;
+      }
+    }
+    assert("the quick air step is the engine's step", checked > 800 && worst < 1e-6, `checked ${checked}, bumped ${bumped}, worst ${worst}`);
+  }
+
+  // the same for a step on the ground and for the tick that leaves it, also with the middle of the body past an edge
+  for (const [floor, top] of [["stone", 0], ["packed_ice", 0], ["blue_ice", 0], ["soul_sand", -0.125]] as const) {
+    if (!edge && floor !== "stone") continue; // the library's own rules are left to the check of the whole plan
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const bot = botIn([...row(-1, 1, -1, -1, floor), ...row(-1, 1, -1, 0, floor), ...row(-1, 1, -1, 1, floor)], [0.5, 0, 0.5]);
+    const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }) as never as {
+      terrain: { carries(x: number, y: number, z: number, inset?: number): boolean };
+      node(): number;
+      nodes: Float64Array;
+      count: number;
+      pushOff(i: number, dir: number, jump: boolean): number;
+    };
+    let worst = 0;
+    let checked = 0;
+    for (let k = 0; k < 400; k++) {
+      const [x, y, z] = [rnd() * 3.6 - 1.3, 64 + top, rnd() * 3.6 - 1.3];
+      if (!solver.terrain.carries(x, y, z, 1e-6)) continue;
+      const v = [rnd() * 0.5 - 0.25, -0.08 * Math.fround(0.98), rnd() * 0.5 - 0.25];
+      const dir = rnd() * 6.28;
+      const jump = rnd() < 0.5;
+      solver.count = 0;
+      const i = solver.node();
+      solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!], i);
+      const o = solver.pushOff(i, dir, jump);
+      const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: true, sneak: false });
+      s.pos = new Vec3(x, y, z);
+      s.vel = new Vec3(v[0], v[1], v[2]);
+      s.onGround = true;
+      s.yaw = Math.atan2(-Math.sin(dir), -Math.cos(dir));
+      (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+      if (o < 0) {
+        if (s.onGround !== jump) worst = 9; // it only turns down a step that leaves the ground
+        continue;
+      }
+      checked++;
+      const n = solver.nodes;
+      worst = Math.max(worst, Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+    }
+    assert(`the quick step on ${floor} is the engine's step`, checked > 150 && worst < 1e-6, `checked ${checked}, worst ${worst}`);
+  }
+
+  const run = row(-4, 0);
+  const far = (x: number, y = -1) => row(x, x + 5, y);
+  // round a wall that stands between take-off and landing
+  lands("neo round 1 block", [...run, ...wall(1), ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("neo round 1 block from a single block", [...row(0, 0), ...wall(1), ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("neo round 1 block onto a single block", [...run, ...wall(1), [2, -1, 0]], [0, 0, 0], [2, 0, 0], { x: [2, 3], y: 0 });
+  lands("neo round 1 block and up", [...run, ...wall(1, 3), ...far(2, 0)], [0, 0, 0], [2, 1, 0], { x: [2, 8], y: 1 });
+  lands("neo round 2 blocks", [...run, ...wall(1), ...wall(2), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("neo round 3 blocks with a run-up", [...run, ...wall(1), ...wall(2), ...wall(3), ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  // straight and diagonal
+  lands("gap of 3 from a single block", [[0, -1, 0], ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  lands("gap of 4", [...run, ...far(5)], [0, 0, 0], [5, 0, 0], { x: [5, 11], y: 0 });
+  lands("gap of 3 and up 1", [...run, ...far(4, 0)], [0, 0, 0], [4, 1, 0], { x: [4, 10], y: 1 });
+  lands("gap of 5 and down 1", [...run, ...far(6, -2)], [0, 0, 0], [6, -1, 0], { x: [6, 12], y: -1 });
+  lands("diagonal over 3,3", [...run, [4, -1, 4], [5, -1, 4], [4, -1, 5]], [0, 0, 0], [4, 0, 4], { x: [4, 6], y: 0, z: [4, 6] });
+  // little room above and below
+  lands("under a ceiling two high", [...run, ...far(2), ...row(-4, 8, 2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+  lands("a gap of 2 under a ceiling two high", [...run, ...far(3), ...row(-4, 8, 2)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("a gap of 3 past the side of a ceiling one wide", [...row(-9, 0), ...far(4), ...row(-9, 10, 2)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 }, { effort: 4 });
+  // so tight that it may brush along the wall
+  lands("neo round 3 blocks with 3 blocks to run", [...row(-2, 0), ...wall(1), ...wall(2), ...wall(3), ...far(4)], [0, 0, 0], [4, 0, 0], { x: [4, 10], y: 0 }, { effort: 4 }, 2);
+  lands("onto a fence post", [...run, [3, -1, 0, "oak_fence"]], [0, 0, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
+  lands("from a fence post to the next", [[0, -1, 0, "oak_fence"], [3, -1, 0, "oak_fence"]], [0, 0.5, 0], [3, 0.5, 0], { x: [3.375, 3.625], y: 0.5, z: [0.375, 0.625] });
+  lands("onto a single pane", [...run, [3, -1, 0, "glass_pane"]], [0, 0, 0], [3, 0, 0], { x: [3.4375, 3.5625], y: 0, z: [0.4375, 0.5625] });
+  lands("onto a wall post", [...run, [3, -1, 0, "cobblestone_wall"]], [0, 0, 0], [3, 0.5, 0], { x: [3.25, 3.75], y: 0.5, z: [0.25, 0.75] });
+  lands("from slabs up to a block", [...row(-4, 0, -1, 0, "oak_slab[type=bottom]"), ...far(4)], [0, -0.5, 0], [4, 0, 0], { x: [4, 10], y: 0 });
+  lands("from soul sand", [...row(-4, 0, -1, 0, "soul_sand"), ...far(3)], [0, -0.125, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("from slime", [...row(-4, 0, -1, 0, "slime_block"), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
+
+  // ladders and vines
+  const ladder = (x: number, z: number, y0: number, y1: number, facing: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, facing === "vine" ? "vine[east=true]" : `ladder[facing=${facing}]`]);
+  climbs("onto a ladder over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "west")], [0, 0, 0], [3, 1, 0], { grab: true });
+  climbs("onto vines over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "vine")], [0, 0, 0], [3, 1, 0], { grab: true });
+  climbs("from one ladder to the next on the same wall", [...wall(1, 9, 0, 2), ...ladder(0, 0, -1, 4, "west"), ...ladder(0, 2, 0, 8, "west")], [0, 4, 0], [0, 3, 2], { hanging: true, grab: true });
+  climbs("from a ladder to the one facing it", [...wall(1, 9), ...wall(-3, 9), ...ladder(0, 0, -1, 4, "west"), ...ladder(-2, 0, 0, 8, "east")], [0, 4, 0], [-2, 3, 0], { hanging: true, grab: true });
+  lands("off a ladder onto a block beside it", [...wall(1, 9), ...ladder(0, 0, -1, 6, "west"), [-2, 3, 0], [-3, 3, 0]], [0, 5, 0], [-2, 4, 0], { x: [-3, -1], y: 4 }, { hanging: true });
+
+  // a run that would carry the bot past the next step of a stair, caught at the lip and in the air
+  {
+    const steps: Cell[] = [...row(-2, 0), [2, 0, 0, "birch_stairs[facing=east]"], [4, 1, 0, "birch_stairs[facing=east]"], ...far(8, 2)];
+    const at = (y: number) => ({ x: 4.625, y: 64 + y, z: 0.5 });
+    const lip: Moving = { pos: { x: 2.973, y: 65, z: 0.5 }, vel: { x: 0.259, y: -0.0784, z: 0 }, yaw: -Math.PI / 2, onGround: true };
+    const over: Moving = { pos: { x: 4.3, y: 66.9, z: 0.5 }, vel: { x: 0.27, y: 0, z: 0 }, yaw: -Math.PI / 2, onGround: false };
+    for (const [name, from, jump] of [["at the lip", lip, true], ["in the air", over, false]] as const) {
+      const bot = botIn(steps, [2.5, 1, 0.5]);
+      const solver = new JumpSolver(bot as never, from.pos);
+      assert(`a running jump that misses is noticed ${name}`, [true, false].every((letGo) => solver.comesDown(from, at(2), { jump, sprint: true }, letGo) === null));
+      const plan = solver.solveMoving(from, at(2));
+      const r = plan && replay(bot, plan, false, from);
+      assert(`and has a better one ${name}`, r !== null && r.ground && Math.abs(r.y - 2) < 0.01 && r.x > 3.7 && r.x < 5.3 && r.fair && r.off < 1e-9, JSON.stringify(r));
+    }
+    const calm: Moving = { ...lip, pos: { x: 2.3, y: 65, z: 0.5 }, vel: { x: 0.05, y: -0.0784, z: 0 } };
+    const solver = new JumpSolver(botIn(steps, [2.5, 1, 0.5]) as never, calm.pos);
+    const down = solver.comesDown(calm, at(2), { jump: true, sprint: true }, true);
+    assert("one that lands is left alone", down !== null && Math.abs(down.y - 66) < 0.01, JSON.stringify(down));
+  }
+
+  // what no player can jump is not offered
+  refuses("no gap of 5 on the level", [...row(-9, 0), ...far(6)], [0, 0, 0], [6, 0, 0]);
+  refuses("no gap of 4 and up 1", [...row(-9, 0), ...far(5, 0)], [0, 0, 0], [5, 1, 0]);
+  {
+    const beyond = (cells: Cell[], from: [number, number, number], to: [number, number, number]) => new JumpSolver(botIn(cells, from) as never, { x: 0, y: 64, z: 0 }).outOfReach({ x: from[0], y: from[1] + 64.001, z: from[2] }, { x: to[0], y: to[1] + 64, z: to[2] });
+    assert("a gap of 5, and one of 4 up 1, is out of any player's reach", beyond([...row(-9, 0), ...far(6)], [0.5, 0, 0.5], [6, 0, 0]) && beyond([...row(-9, 0), ...far(5, 0)], [0.5, 0, 0.5], [5, 1, 0]));
+    assert("a gap of 4, of 5 down 1, and of 5 on ice are not", !beyond([...row(-9, 0), ...far(5)], [0.5, 0, 0.5], [5, 0, 0]) && !beyond([...row(-9, 0), ...far(6, -2)], [0.5, 0, 0.5], [6, -1, 0]) && !beyond([...row(-9, 0, -1, 0, "packed_ice"), ...far(6)], [0.5, 0, 0.5], [6, 0, 0]));
+  }
+  refuses("no neo round 4 blocks", [...row(-9, 0), ...wall(1), ...wall(2), ...wall(3), ...wall(4), ...far(5)], [0, 0, 0], [5, 0, 0]);
+  refuses("nothing 2 up", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0]);
+  if (want.jointStop) {
+    strength = 0.56;
+    lands("2 up when the server lets it jump higher", [...run, ...far(2, 1)], [0, 0, 0], [2, 2, 0], { x: [2, 8], y: 2 });
+    strength = 0;
+  }
+  if (rules.slowsOnSoftGround) {
+    // the bot can go down to that at any time: what it is offered then has to work at a walk
+    hungry = true;
+    assert("a bot too hungry to sprint knows it", !canSprint(botIn(run, [0.5, 0, 0.5]) as never));
+    lands("a gap of 1 for a bot too hungry to sprint", [...run, ...far(2)], [0, 0, 0], [2, 0, 0], { x: [2, 8], y: 0 });
+    refuses("no gap of 4 for it", [...run, ...far(5)], [0, 0, 0], [5, 0, 0]);
+    hungry = false;
+  }
+  assert("a fed one can", canSprint(botIn(run, [0.5, 0, 0.5]) as never));
+  refuses("not through a closed wall", [...run, ...wall(1, 6, -6, 6), ...far(2)], [0, 0, 0], [2, 0, 0]);
+  refuses("a wide ceiling two high stops a gap of 3", [...row(-9, 0), ...far(4), ...[-2, -1, 0, 1, 2].flatMap((z) => row(-9, 10, 2, z))], [0, 0, 0], [4, 0, 0]);
+
+}
+
+/** Gives the bot keys, and a step of the game with them. */
+function alive(bot: ReturnType<typeof botIn>) {
+  const keys: Record<string, boolean> = {};
+  const live = bot as unknown as EventEmitter & {
+    entity: { position: Vec3; yaw: number; onGround: boolean; velocity: Vec3 };
+    jumpQueued: boolean;
+    physics: { simulatePlayer(s: unknown, w: unknown): void };
+    setControlState(k: string, v: boolean): void;
+    getControlState(k: string): boolean;
+    clearControlStates(): void;
+  };
+  Object.assign(bot, {
+    getControlState: (k: string) => keys[k] ?? false,
+    setControlState: (k: string, v: boolean) => {
+      if (k === "jump" && v && !keys[k]) live.jumpQueued = true;
+      keys[k] = v;
+    },
+    clearControlStates: () => Object.keys(keys).forEach((k) => (keys[k] = false)),
+    look: async (yaw: number) => void (live.entity.yaw = yaw),
+    lookAt: async (p: Vec3) => void (live.entity.yaw = Math.atan2(live.entity.position.x - p.x, live.entity.position.z - p.z)),
+    waitForTicks: (n: number) =>
+      new Promise<void>((go) => {
+        const each = () => {
+          if (--n > 0) return;
+          live.removeListener("physicsTick", each);
+          go();
+        };
+        live.on("physicsTick", each);
+      })
+  });
+  const tick = () => {
+    const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, ...keys });
+    live.physics.simulatePlayer(s, bot.world);
+    s.apply(bot);
+    (bot.lastStep as { sneak: boolean }).sneak = s.control.sneak;
+  };
+  return { live, tick };
+}
+
+/**
+ * Take a jump with the runner, tick by tick as the game does it. `hit` may move the bot after a tick.
+ * `burst`: ticks that come at once now and then, as on a busy computer; `idle`: ticks of standing there first.
+ */
+async function take(cells: Cell[], from: [number, number, number], to: [number, number, number], hit: (bot: ReturnType<typeof botIn>, tick: number, plan: JumpPlan) => void = () => {}, burst = 1, idle = 2) {
+  const { bot, plan } = solve(cells, from, to);
+  const { live, tick } = alive(bot);
+  Object.assign(bot.entity.position, plan!.start);
+  for (let i = 0; i < idle; i++) tick();
+  let result: { landed: boolean } | null = null;
+  const run = playPlan(bot as never, plan!, new JumpSolver(bot as never, plan!.start), { cancelled: () => false }).then((r) => (result = r));
+  for (let t = 0; t < 200 && !result; t++) {
+    tick();
+    hit(bot, t, plan!);
+    live.emit("physicsTick");
+    if (t % burst === burst - 1) await new Promise((next) => setImmediate(next));
+  }
+  await run;
+  return result!;
+}
+
+async function main() {
+  plans("1.15.2", { slowsOnSoftGround: false, slowsPerBlock: false, jointStop: false, gripsAtEdge: false }, true);
+  plans("1.14.4", { slowsOnSoftGround: true, slowsPerBlock: true, jointStop: false, gripsAtEdge: true });
+  plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true });
+  plans("1.21.11", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: true, gripsAtEdge: true });
+
+  // whole ways
+  const run = row(-4, 0);
+  const far = (x: number, y = -1) => row(x, x + 5, y);
+  {
+    // two of the walls may be passed in one jump, the last block has no run-up for that
+    const chain = route([...run, ...wall(1), [2, -1, 0], ...wall(3), [4, -1, 0], ...wall(5), ...far(6)], [-2.5, 0, 0.5], [8, 0, 0])?.filter((l) => l !== "walk");
+    assert("a route round three walls in a row", chain !== undefined && chain.length >= 2 && chain.at(-1)!.endsWith(">6,0"), String(chain));
+    const pads = route([...run, [3, -1, 1], [6, 0, 0], ...far(9)], [-2.5, 0, 0.5], [11, 0, 0]);
+    assert("a route over single blocks", pads?.filter((l) => l !== "walk").length === 3, String(pads));
+    const climb = route([...run, ...wall(4, 4), ...Array.from({ length: 5 }, (_, i): Cell => [3, i, 0, "vine[east=true]"]), ...row(5, 8, 4)], [-2.5, 0, 0.5], [6, 5, 0]);
+    assert("a route up vines behind a gap", climb?.filter((l) => l !== "walk").length === 1 && climb.at(-1) === "walk", String(climb));
+    assert("walking alone needs no jump", route(row(-4, 8), [-2.5, 0, 0.5], [6, 0, 0])?.every((l) => l === "walk") === true);
+    assert("a goal nothing leads to has no route", route([...run, ...far(12)], [-2.5, 0, 0.5], [14, 0, 0]) === null);
+    // a jump of 1.25 up and 8 down falls 9.25: that costs 7 points
+    const down = (falls: number, health: number, maxDrop?: number) => {
+      const steps = Array.from({ length: falls }, (_, i) => row(3 + 5 * i, i === falls - 1 ? 9 + 5 * i : 5 + 5 * i, -9 - 8 * i)).flat();
+      return route([...run, ...steps], [-2.5, 0, 0.5], [2 + 5 * falls, -8 * falls, 0], 3, health, maxDrop)?.filter((l) => l !== "walk").length ?? 0;
+    };
+    assert("a jump 8 down with health for it", down(1, 20) === 1 && down(1, 13) === 1);
+    assert("no jump 8 down that leaves less than 6 points", down(1, 12.9) === 0 && down(1, 5) === 0 && down(1, 1) === 0);
+    assert("the falls of a route add up", down(2, 20) === 2 && down(2, 19) === 0 && down(3, 20) === 0);
+    assert("no jump deeper than the walking moves may step down", down(1, 20, 7) === 0);
+    const steps = [...run, [2, -2, 1] as Cell, ...far(4, -3)];
+    const jumpsDown = (health: number) => route(steps, [-2.5, 0, 0.5], [6, -2, 0], 3, health)?.filter((l) => l !== "walk");
+    assert("a hurt bot goes down in small jumps instead", jumpsDown(20)?.length === 1 && jumpsDown(5)?.length === 2, `${jumpsDown(20)} / ${jumpsDown(5)}`);
+    assert("the longest gap is the bot's own setting", route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 3) === null && route([...run, ...far(5)], [-2.5, 0, 0.5], [7, 0, 0], 4) !== null);
+  }
+
+  {
+    const at = (cells: Record<string, number[][]>) => ({ getBlock: (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) => ({ shapes: cells[`${n.x + dx},${n.y + dy},${n.z + dz}`] ?? [] }) });
+    const full = [[0, 0, 0, 1, 1, 1]];
+    const pane = [[0.4375, 0, 0.4375, 0.5625, 1, 0.5625]];
+    const node = { x: 0, y: 5, z: 0 };
+    const hops = () => [{ x: 3, y: 5, z: 0, parkour: true, cost: 1 }, { x: 1, y: 5, z: 0, cost: 1 }];
+    const onto = hops();
+    pruneJumpsOnThinTops(at({ "0,4,0": full, "3,4,0": pane }), node as never, onto);
+    assert("pathfinder does not sprint-jump at a single pane", onto.length === 1 && !("parkour" in onto[0]!));
+    const plain = hops();
+    pruneJumpsOnThinTops(at({ "0,4,0": full, "3,4,0": full }), node as never, plain);
+    assert("jumps between whole blocks stay", plain.length === 2);
+  }
+
+  {
+    const lower = [...run, ...row(3, 9, -9)];
+    const stop = (bot: ReturnType<typeof botIn>) => (bot as unknown as { entity: { velocity: Vec3 } }).entity.velocity.set(0, -0.0784, 0);
+    assert("a planned jump lands", (await take(lower, [0, 0, 0], [3, -8, 0])).landed);
+    assert("and also when the fall hurts and the server stops the bot", (await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.landTick + 1 && stop(bot))).landed);
+    const slime = [...row(-4, 0, -1, 0, "slime_block"), ...far(4)];
+    const offSlime = await Promise.all([1, 2, 3].flatMap((burst) => [2, 3].map((idle) => take(slime, [0, 0, 0], [4, 0, 0], undefined, burst, idle))));
+    assert("off slime, whichever tick it begins in and however the ticks come", offSlime.every((r) => r.landed), offSlime.map((r) => r.landed).join());
+    assert("but not when it is stopped in the air", !(await take(lower, [0, 0, 0], [3, -8, 0], (bot, t, plan) => t === plan.jumpTick + 4 && stop(bot))).landed);
+  }
+
+  {
+    /** a bot that comes down running on a single block and loses its path there */
+    const afterLanding = (stop: (bot: ReturnType<typeof botIn>) => void) => {
+      const bot = botIn([[0, -1, 0]], [0.8, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      live.entity.velocity.set(0.28, -0.0784, 0);
+      stop(bot);
+      for (let t = 0; t < 30; t++) {
+        tick();
+        live.emit("physicsTick");
+      }
+      return { y: live.entity.position.y - 64, crouched: live.getControlState("sneak"), listeners: live.listenerCount("physicsTick") };
+    };
+    const slid = afterLanding((bot) => (bot as never as { clearControlStates(): void }).clearControlStates());
+    const held = afterLanding((bot) => dropPath(bot as never, { path: [1] }));
+    assert("a dropped path does not let the bot slide off a single block", slid.y < -1 && held.y === 0 && !held.crouched && held.listeners === 0, JSON.stringify([slid, held]));
+  }
+
+  {
+    const bot = botIn(row(-2, 2), [0.5, 0, 0.5]);
+    const { live, tick } = alive(bot);
+    installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+    for (let i = 0; i < 3; i++) tick();
+    live.setControlState("jump", true);
+    live.clearControlStates();
+    tick();
+    const stopped = live.entity.position.y;
+    live.setControlState("jump", true);
+    live.setControlState("jump", false);
+    tick();
+    assert("a stop also forgets a jump that was only just pressed, a tap still jumps", stopped === 64 && live.entity.position.y > 64.3, `${stopped} ${live.entity.position.y}`);
+  }
+
+  {
+    // where the server checks every step nothing takes the speed of the jump away when the walk is over
+    const letGo = (cells: Cell[]) => {
+      const bot = botIn(cells, [0.15, 0.9, 0.5]);
+      const { live, tick } = alive(bot);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      Object.assign(live.entity, { onGround: false, velocity: new Vec3(0.26, -0.15, 0) });
+      live.clearControlStates();
+      let crouched = 0;
+      for (let t = 0; t < 40; t++) {
+        tick();
+        live.emit("physicsTick");
+        if (live.getControlState("sneak")) crouched++;
+      }
+      return { y: live.entity.position.y - 64, crouched, still: live.getControlState("sneak") };
+    };
+    const small = letGo([[0, -1, 0]]);
+    const wide = letGo(row(-3, 6));
+    assert("a bot whose walk ends in the air stays on the single block it lands on", small.y === 0 && small.crouched > 0 && !small.still, JSON.stringify(small));
+    assert("and does not crouch where it has room", wide.y === 0 && wide.crouched === 0, JSON.stringify(wide));
+  }
+
+  {
+    /** runs a movement of the runner to its end, with what the keys were in each step */
+    const run = async (cells: Cell[], at: [number, number, number], vx: number, move: (bot: ReturnType<typeof botIn>) => Promise<unknown>) => {
+      const bot = botIn(cells, at);
+      const { live, tick } = alive(bot);
+      live.entity.velocity.x = vx;
+      Object.assign(bot, { pathfinder: { setGoal: () => live.clearControlStates() } });
+      const keys: string[] = [];
+      let done = false;
+      const moving = move(bot).then(() => (done = true));
+      for (let t = 0; t < 300 && !done; t++) {
+        tick();
+        keys.push((live.getControlState("forward") ? "f" : "") + (live.getControlState("sneak") ? "c" : ""));
+        live.emit("physicsTick");
+        await new Promise((next) => (done || t % 60 !== 59 ? setImmediate(next) : setTimeout(next, 150)));
+      }
+      await moving;
+      return { x: live.entity.position.x, y: live.entity.position.y - 64, keys };
+    };
+    const ice = await run(row(-9, 0, -1, 0, "packed_ice"), [0.3, 0, 0.5], 0.237, (bot) => halt(bot as never, { cancelled: () => false }));
+    assert("a bot that comes running on ice stops before the edge", ice.y === 0 && ice.x > 1 && ice.x < 1.3 && ice.keys.at(-1) === "", `${ice.x} ${ice.y}`);
+    const walk = await run(row(-9, 0), [-3.5, 0, 0.5], 0, (bot) => standAt(bot as never, new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }), { x: 0.71, y: 64, z: 0.43 }, { cancelled: () => false }));
+    const changes = walk.keys.filter((k, i) => i > 0 && k.includes("c") !== walk.keys[i - 1]!.includes("c"));
+    assert("a walk to an exact spot ends there", Math.abs(walk.x - 0.71) < 0.004, String(walk.x));
+    assert("the crouch key changes only in a step without walking", changes.length >= 2 && walk.keys.includes("f") && walk.keys.includes("fc") && changes.every((k) => !k.includes("f")), walk.keys.join());
+    // the older long jump moves its start back by a few hundredths of a block
+    const east = { ux: 1, uz: 0 };
+    let shifts: number[] = [];
+    const back = await run(row(-9, 0), [0.5, 0, 0.5], 0, async (bot) => {
+      bot.entity.yaw = -Math.PI / 2;
+      await sneakBack(bot as never, east, 0.08, { cancelled: false } as never);
+      const crouching = planBackShift(bot as never, east);
+      (bot.lastStep as { sneak: boolean }).sneak = false;
+      shifts = [crouching, planBackShift(bot as never, east)];
+    });
+    assert("a small step back is a small one", back.x < 0.44 && back.x > 0.34, String(back.x));
+    assert("and the run is planned as it will be, standing up", shifts[0] === shifts[1], shifts.join());
+    // no room behind the bot: half a second and no more
+    const walled = [...row(0, 6), [-1, 0, 0], [-1, 1, 0], [6, 0, 0], [6, 1, 0]] as Cell[];
+    let room: boolean | undefined;
+    const against = await run(walled, [0.3, 0, 0.5], 0, async (bot) => {
+      bot.entity.yaw = -Math.PI / 2;
+      room = await sneakBack(bot as never, east, 0.3, { cancelled: false } as never);
+    });
+    assert("a step back against a wall is given up at once", room === false && against.keys.length <= 10, `${room} ${against.keys.length}`);
+    let off = 0;
+    const barred = await run(walled, [4.2, 0, 0.5], 0, async (bot) => {
+      off = await standAt(bot as never, new JumpSolver(bot as never, { x: 4, y: 64, z: 0 }), { x: 6.5, y: 64, z: 0.5 }, { cancelled: () => false });
+    });
+    assert("and so is a walk to a spot that something stands in front of", off > 0.7 && barred.x > 5.6 && barred.keys.length < 60 && barred.keys.at(-1) === "", `${off} ${barred.x} ${barred.keys.length}`);
+  }
+
+  {
+    // the whole jump with the bot's own settings, from a platform round a pillar onto the next one
+    const neo = [...run, ...wall(1), ...far(2)];
+    const jump = async (movement: Record<string, unknown>, way: "jump" | "route" | "straight", cells = neo, meal = 0) => {
+      const bot = botIn(cells, [-1.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      const quiet = () => {};
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      const walk = new Movements(bot as never);
+      walk.canDig = false;
+      walk.allowParkour = false;
+      walk.scafoldingBlocks = [];
+      walk.allow1by1towers = false;
+      (bot as unknown as { pathfinder: { setMovements(m: unknown): void } }).pathfinder.setMovements(walk);
+      const token = { cancelled: false } as never;
+      let result: boolean | "none" | null | undefined;
+      let keys = 0;
+      bot.usingHeldItem = eating = meal > 0;
+      const work = (way === "straight" ? executeGapJump(instance, { x: 4, y: 64, z: 0 }, 3, token) : way === "jump" ? takePlannedJump(instance, { x: 2, y: 64, z: 0 }, token) : travelByJumps(instance, new goals.GoalNear(4, 64, 0, 3), token, { walkingMoves: () => walk, walkTo: async () => {} })).then((r) => (result = r));
+      for (let t = 0; t < 1500 && result === undefined; t++) {
+        if (t === meal) bot.usingHeldItem = eating = false;
+        tick();
+        if (["forward", "back", "jump"].some((k) => live.getControlState(k))) keys++;
+        live.emit("physicsTick");
+        // the straight sprint jump goes by the clock
+        await new Promise((next) => (way === "straight" ? setTimeout(next, 45) : t % 40 !== 39 ? setImmediate(next) : setTimeout(next, 60)));
+      }
+      await work;
+      return { result, keys, x: live.entity.position.x, y: live.entity.position.y - 64 };
+    };
+    for (const way of ["jump", "route"] as const) {
+      const on = await jump({}, way);
+      assert(`a neo from the first look to the landing, as a ${way}`, on.result === true && on.x > 1.7 && on.y === 0, JSON.stringify(on));
+      if (way === "route") {
+        const after = await jump({}, way, neo, 30);
+        assert("also asked for during a meal, once that is over", after.result === true && after.x > 1.7 && after.y === 0, JSON.stringify(after));
+      }
+      const off = await Promise.all([{ allowParkour: false }, { parkourSprint: false }, { allowSprint: false }].map((m) => jump(m, way)));
+      hungry = true;
+      off.push(await jump({}, way));
+      hungry = false;
+      const none = await jump({}, way, [...run, ...wall(1, 5, -5, 5), ...far(2)]);
+      assert("no key pressed where there is no way", (way === "jump" ? none.result === "none" : none.result === false) && none.keys === 0 && none.x === -1.5, JSON.stringify(none));
+      assert("and nothing at all with parkour, long jumps or sprinting switched off, or too hungry to sprint", off.every((r) => !r.result && r.keys === 0 && r.x === -1.5), JSON.stringify(off));
+    }
+    // the straight sprint jump over a gap of 3, which a bot at a walk misses by a little
+    const gap = [...run, ...far(4)];
+    const fed = await jump({}, "straight", gap);
+    assert("a gap of 3 straight ahead", fed.result === true && fed.x > 3.7 && fed.y === 0, JSON.stringify(fed));
+    const after = await jump({}, "straight", gap, 30);
+    assert("also asked for during a meal, once that is over", after.result === true && after.x > 3.7 && after.y === 0, JSON.stringify(after));
+    hungry = true;
+    const weak = await jump({}, "straight", gap);
+    hungry = false;
+    assert("not tried by a bot too hungry to sprint", weak.result === false && weak.y === 0 && weak.x < 1.3, JSON.stringify(weak));
+    const shut = await jump({}, "straight", [...gap, ...wall(2, 5, -5, 5)]);
+    assert("nor through a wall", shut.result === false && shut.y === 0 && shut.x < 1.3, JSON.stringify(shut));
+  }
+
+  {
+    const real = performance.now;
+    performance.now = () => clock;
+    stepMs = 1;
+    const slow = route([...run, ...wall(1), ...wall(2), ...far(3)], [-2.5, 0, 0.5], [5, 0, 0], 3, 20, 10, 2000);
+    performance.now = real;
+    stepMs = 0;
+    assert("a slow computer takes longer to find a jump, but finds it", clock > 2000 && slow?.filter((l) => l !== "walk").length === 1, `${slow} after ${clock} ms`);
+  }
+
+  {
+    let round = 0;
+    let open = 4;
+    const count = () => {
+      round++;
+      if (open) setImmediate(count);
+    };
+    setImmediate(count);
+    const slices: number[] = [];
+    const work = function* (): Generator<void, true, void> {
+      for (let i = 0; i < 5; i++) {
+        slices.push(round);
+        for (const t = performance.now(); performance.now() - t < 9; );
+        yield;
+      }
+      return true;
+    };
+    const ends = await Promise.all([1, 2, 3, 4].map(() => think(work(), () => false).finally(() => open--)));
+    const later = slices.slice(4); // each begins at once
+    assert("bots that think at the same time take turns", ends.every(Boolean) && later.length === 16 && new Set(later).size === 16, slices.join());
+  }
+
+  const step = (0.15 * Math.PI) / 180;
+  assert("headings turn in mouse steps", Math.abs((snapYaw(1, 2) - 1) / step - Math.round((snapYaw(1, 2) - 1) / step)) < 1e-9 && Math.abs(snapYaw(3.1, -3.1) - 3.183) < 0.01);
+
+  console.log(failures ? `\nFAILED ${failures}` : "\njump unit passed");
+  process.exit(failures ? 1 : 0);
+}
+
+void main();

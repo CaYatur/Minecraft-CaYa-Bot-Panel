@@ -24,11 +24,21 @@ import {
   patchMovementsForTurningLadders,
   pruneObservedJumps,
   pushObservedJump,
+  brake,
+  dropPath,
+  isAirborne,
+  runParkourGoto as parkourGoto,
   tryGapJumpTowardPoint,
   tryJumpAcrossToPlayer,
   tryReplayObservedJump,
-  type ObservedJump
+  whenGrounded,
+  type ObservedJump,
+  type ParkourGotoOpts
 } from "./parkour";
+import { inLegs, LegGoal, towardsUnseen } from "./far";
+import { lookedFor } from "./locator";
+import { travelByJumps, type TravelHooks } from "./jumpRunner";
+import { installStepGuard, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { cutPathAtDrop, PlayerTrail, type Vec as TrailVec } from "./trail";
 
@@ -45,6 +55,8 @@ export { tryOpenNearbyDoor, tryPassNearbyDoor } from "./doors";
  */
 
 const GOTO_TIMEOUT_MS = 180_000;
+/** For a longer way than that allows: a swimmer covers two blocks in a second. */
+const MS_PER_BLOCK = 1_500;
 const STUCK_WINDOW_MS = 10_000; // if no position change: repath once then give up
 const FOLLOW_TICK_MS = 150;
 const FOLLOW_REPORT_MS = 1500; // panel report at most this often (no 10Hz spam)
@@ -77,27 +89,6 @@ export function setSearchBudget(bot: Bot, level: number): void {
   }
 }
 const LADDER_HOP_COOLDOWN_MS = 5_000;
-
-/**
- * Run `fn` once the bot stands on something. pathfinder.setGoal releases every key at
- * once; done in mid-air it cut a jump short and the bot fell into the gap (a follow
- * re-plan while the followed player moved on).
- */
-function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
-  if (!bot.entity || bot.entity.onGround) {
-    fn();
-    return;
-  }
-  let n = 0;
-  const onTick = () => {
-    n++;
-    if (!bot.entity || bot.entity.onGround || n >= maxTicks) {
-      bot.removeListener("physicsTick", onTick);
-      fn();
-    }
-  };
-  bot.on("physicsTick", onTick);
-}
 
 /** Emitted on the bot after a server teleport moved it this far (blocks). */
 export const TELEPORT_EVENT = "caya_teleported";
@@ -234,6 +225,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   installTeleportReset(bot);
   installSetbackCalm(bot);
   installSpiralLadderAssist(bot);
+  installStepGuard(instance);
   installParkourKick(instance);
   // caya-water-movement-stability-v1: akıntı, yüzey ve kıyıya çıkış stabilizasyonu.
   installWaterMovementAssist(bot);
@@ -261,7 +253,16 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   movements.maxDropDown = smartMaxDropDown(bot, cfg);
   // Pathfinder only climbs ladders; vines climb the same way in the game (and in the physics)
   const vine = registry.blocksByName.vine;
-  if (vine) movements.climbables.add(vine.id);
+  if (vine) {
+    movements.climbables.add(vine.id);
+    const getBlock = movements.getBlock.bind(movements);
+    const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+    movements.getBlock = (pos, dx, dy, dz) => {
+      const b = getBlock(pos, dx, dy, dz) as ReturnType<typeof getBlock> & { climbable?: boolean };
+      if (b.climbable && b.type === vine.id && !vinesOnWall(at, b.position.x, b.position.y, b.position.z)) b.climbable = false;
+      return b;
+    };
+  }
   // Magma burns a walking player: go round it when a few blocks of detour do (the fire guard
   // otherwise pulled the bot off its route).
   // (state id lookup: called for every cell the search looks at, a Block object each time was slow)
@@ -558,7 +559,8 @@ function pathfinderGoal(
   opts?: { timeoutMs?: number; onStuckRetry?: () => void; maxBudget?: number }
 ): Promise<void> {
   const bot = requireBot(instance);
-  const timeoutMs = opts?.timeoutMs ?? GOTO_TIMEOUT_MS;
+  const way = goal instanceof LegGoal ? goal : null;
+  const timeoutMs = opts?.timeoutMs ?? Math.max(GOTO_TIMEOUT_MS, way && bot.entity ? way.target.heuristic(bot.entity.position.floored() as never) * MS_PER_BLOCK : 0);
   const lastBudget = Math.min(SEARCH_BUDGETS.length - 1, opts?.maxBudget ?? SEARCH_BUDGETS.length - 1);
   const epoch = instance.controlEpoch;
 
@@ -603,13 +605,29 @@ function pathfinderGoal(
         }, 300);
         return;
       }
+      if (way && !way.last && bot.entity && !way.target.isEnd(bot.entity.position.floored() as never)) {
+        // only a leg of the way: on to the next one
+        whenGrounded(bot, () => {
+          if (!settled && !bot.pathfinder.goal) bot.pathfinder.setGoal(goal);
+        });
+        return;
+      }
       finish(resolve);
     };
-    let budget = 0;
+    // a step through water counts twice: the narrowest search never gets a leg across a lake
+    const narrowest = () => (way && !way.last ? 1 : 0);
+    let budget = narrowest();
     setSearchBudget(bot, budget);
+    if (way) {
+      way.onLeg = () => {
+        budget = narrowest();
+        setSearchBudget(bot, budget);
+        stuckRetried = false;
+      };
+    }
     const onTeleport = () => {
-      budget = 0;
-      setSearchBudget(bot, 0);
+      budget = narrowest();
+      setSearchBudget(bot, budget);
       lastPos = bot.entity?.position?.clone?.() ?? null;
       lastMoveAt = Date.now();
     };
@@ -627,7 +645,7 @@ function pathfinderGoal(
       }
       if ((result.status === "noPath" || result.status === "timeout") && budget < lastBudget) {
         // nothing fits this detour budget: widen and plan again (stand still meanwhile)
-        if (result.path) result.path.length = 0;
+        dropPath(bot, result);
         budget++;
         setSearchBudget(bot, budget);
         setImmediate(() =>
@@ -642,17 +660,20 @@ function pathfinderGoal(
         );
         return;
       }
-      if (result.status === "noPath") {
+      if (result.status !== "noPath" && result.status !== "timeout") return;
+      // Something else is tried next, or the path was cut down to nothing. After the search of
+      // everything pathfinder still goes as near as its best guess gets.
+      const ends = lastBudget < SEARCH_BUDGETS.length - 1 || !result.path?.length;
+      const over = () =>
         finish(() => {
           stopGoal();
-          reject(new Error("No safe path to target (noPath)."));
+          if (ends) brake(bot);
+          reject(new Error(result.status === "noPath" ? "No safe path to target (noPath)." : "Pathfinding timed out — target may be too far or blocked."));
         });
-      } else if (result.status === "timeout") {
-        finish(() => {
-          stopGoal();
-          reject(new Error("Pathfinding timed out — target may be too far or blocked."));
-        });
-      }
+      if (ends) dropPath(bot, result);
+      // in the middle of a jump: letting go of the keys now made it fall short
+      if (ends && isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     };
 
     const watch = setInterval(() => {
@@ -728,6 +749,18 @@ export interface GotoOptions {
   breakOnly?: (name: string) => boolean;
   /** Only a direct way counts. Without one it gives up at once instead of searching the whole area: there are other targets. */
   nearOnly?: boolean;
+  /** Whole routes with planned jumps in them. Callers with their own rules skip what they cannot walk to. */
+  jumpRoutes?: boolean;
+}
+
+/** How a planned jump route walks from one jump to the next. */
+function routeHooks(instance: BotInstance, token: TaskToken, report: (label: string) => void, stillWanted?: () => boolean): TravelHooks {
+  return {
+    walkingMoves: () => ensureMovement(instance, { mode: "goto", canDig: false, allowPlace: false, parkour: false }).pathfinder.movements,
+    walkTo: (c) => pathfinderGoal(instance, new goals.GoalBlock(c.x, c.y, c.z), token, { timeoutMs: 15_000 }),
+    report,
+    stillWanted
+  };
 }
 
 export async function runGoto(
@@ -744,6 +777,30 @@ export async function runGoto(
   const dist = Math.round(bot.entity.position.distanceTo({ x, y, z } as never));
   report({ done: 0, total: dist, label: `targete gidiliyor (${dist} blocks)` });
 
+  const near = new goals.GoalNear(x, y, z, Math.max(1, range));
+  const goal = options?.nearOnly ? near : inLegs(bot, near, () => canReplan(bot));
+  await travel(instance, goal, () => ({ x: x + 0.5, y, z: z + 0.5 }), dist, token, report, options);
+
+  // varışta targete bak (bot artık DURUYOR — bakış serbest)
+  try {
+    await easeLookAt(bot, { x, y: y + 1.2, z }, turnSpeed(instance), 8);
+  } catch {
+    /* */
+  }
+  report({ done: dist, total: dist, label: "reached destination" });
+}
+
+/** To a goal by every means the options allow. `aim`: where a jump on a guess goes to. */
+async function travel(
+  instance: BotInstance,
+  goal: goals.Goal,
+  aim: () => { x: number; y: number; z: number },
+  dist: number,
+  token: TaskToken,
+  report: ProgressFn,
+  options?: GotoOptions
+): Promise<void> {
+  const bot = requireBot(instance);
   ensureMovement(instance, {
     mode: "goto",
     canDig: options?.canDig,
@@ -760,9 +817,20 @@ export async function runGoto(
   // comes before an unbounded search (that timed out in a big build and the jump
   // was never tried). Only then search everything.
   let bounded = true;
+  let routes = 0;
+  let legs = 0;
   for (let jumps = 0; ; jumps++) {
+    // a stop during a jump ends here: planning on walked the bot off again for a second
+    if (isTokenAborted(token)) throw new Error(token.reason ?? "Task cancelled.");
+    if (goal instanceof LegGoal && goal.legs > legs) {
+      // each leg of a long way has the same chances as a way of its own
+      legs = goal.legs;
+      jumps = 0;
+      routes = 0;
+      bounded = true;
+    }
     try {
-      await pathfinderGoal(instance, new goals.GoalNear(x, y, z, Math.max(1, range)), token, {
+      await pathfinderGoal(instance, goal, token, {
         timeoutMs: options?.timeoutMs,
         maxBudget: options?.nearOnly ? 0 : bounded ? SEARCH_BUDGETS.length - 2 : undefined,
         onStuckRetry: () => report({ done: 0, total: dist, label: "stuck — recalculating path" })
@@ -779,9 +847,18 @@ export async function runGoto(
         continue;
       }
       report({ done: 0, total: dist, label: "no walking path — trying a parkour jump" });
+      if ((!options || options.jumpRoutes) && routes++ < 2) {
+        // A whole route of walks and jumps that are known to land, before one jump on a guess.
+        // Not for callers with their own rules (gathering skips what it cannot walk to).
+        guardGoalAgainstLadderEnd(bot, goal);
+        const there = await travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: dist, label })));
+        ensureMovement(instance, { mode: "goto", canDig: options?.canDig, allowPlace: options?.allowPlace });
+        if (there) continue;
+        if (isTokenAborted(token)) throw err;
+      }
       const jumped = await tryGapJumpTowardPoint(
         instance,
-        { x: x + 0.5, y, z: z + 0.5 },
+        aim(),
         token,
         (lx, ly, lz) => pathfinderGoal(instance, new goals.GoalBlock(lx, ly, lz), token, { timeoutMs: 20_000 }),
         report
@@ -800,16 +877,20 @@ export async function runGoto(
       });
     }
   }
-
-  // varışta targete bak (bot artık DURUYOR — bakış serbest)
-  try {
-    await easeLookAt(bot, { x, y: y + 1.2, z }, turnSpeed(instance), 8);
-  } catch {
-    /* */
-  }
-  report({ done: dist, total: dist, label: "reached destination" });
 }
 
+/** The task goes on only until this player comes into sight, but not to an end in the middle of a jump. */
+function untilSeen(bot: Bot, player: string, token: TaskToken): TaskToken {
+  return {
+    get cancelled() {
+      return token.cancelled || (Boolean(bot.players[player]?.entity) && canReplan(bot));
+    },
+    get reason() {
+      return token.cancelled ? token.reason : `${player} in sight`;
+    },
+    abort: token.abort
+  } as TaskToken;
+}
 
 /**
  * Yüzey keşfi for X/Z targetine gider; target Y seviyesini zorlamaz. Böylece ağaç
@@ -838,7 +919,7 @@ export async function runGotoXZ(
   if (moveCfg(instance).humanize !== false) await sleep(40 + Math.floor(Math.random() * 90));
   if (token.cancelled) throw new Error(token.reason ?? "Task cancelled.");
 
-  await pathfinderGoal(instance, new goals.GoalXZ(x, z), token, {
+  await pathfinderGoal(instance, inLegs(bot, new goals.GoalXZ(x, z), () => canReplan(bot)), token, {
     timeoutMs: options?.timeoutMs,
     onStuckRetry: () => report({ done: 0, total: dist, label: "recalculating surface path" })
   });
@@ -854,25 +935,61 @@ export async function runGotoPlayer(
   movementPolicy?: { canDig?: boolean; allowPlace?: boolean }
 ): Promise<void> {
   const bot = requireBot(instance);
-  const entity = bot.players[playerName]?.entity;
-  if (!entity) {
+  const ready = () => canReplan(bot);
+  if (!bot.players[playerName]?.entity) {
     const inTab = Boolean(bot.players[playerName]);
-    throw new Error(
-      inTab
-        ? `${playerName} on server but out of sight range — position unknown. Place a nearby waypoint and retry.`
-        : `${playerName} not visible on server.`
-    );
+    const unseen = towardsUnseen(bot, playerName);
+    if (unseen) {
+      const dist = Math.round(unseen.heuristic(bot.entity.position));
+      report({ done: 0, total: dist, label: `${playerName} is ${dist} blocks away, going there` });
+      try {
+        await travel(instance, inLegs(bot, unseen, ready), () => ({ x: unseen.x, y: bot.entity.position.y, z: unseen.z }), dist, untilSeen(bot, playerName, token), report);
+      } catch (err) {
+        if (token.cancelled || !bot.players[playerName]?.entity) throw err;
+      } finally {
+        lookedFor(bot, playerName);
+      }
+    }
+    if (!bot.players[playerName]?.entity) {
+      throw new Error(
+        inTab
+          ? `${playerName} on server but out of sight range — position unknown. Place a nearby waypoint and retry.`
+          : `${playerName} not visible on server.`
+      );
+    }
   }
   report({ done: 0, total: 1, label: `${playerName} oyuncusuna gidiliyor` });
+  // A long way takes a while and the player may have walked on: as near as it was when it began is not there yet.
+  for (let round = 0; round < 10; round++) {
+    const far = bot.players[playerName]?.entity?.position.clone();
+    const goal = far && inLegs(bot, new goals.GoalNear(far.x, far.y, far.z, Math.max(1, range)), ready);
+    if (!far || !(goal instanceof LegGoal)) break;
+    await travel(instance, goal, () => far, Math.round(bot.entity.position.distanceTo(far)), token, report);
+  }
+  const entity = bot.players[playerName]?.entity;
+  if (!entity) throw new Error(`${playerName} went out of sight again.`);
 
   ensureMovement(instance, { mode: "goto" });
   if (moveCfg(instance).humanize !== false) await sleep(60 + Math.floor(Math.random() * 120));
   if (token.cancelled) throw new Error(token.reason ?? "Task cancelled.");
 
-  const p = entity.position;
-  await pathfinderGoal(instance, new goals.GoalNear(p.x, p.y, p.z, Math.max(1, range)), token, {
-    onStuckRetry: () => report({ done: 0, total: 1, label: "stuck — recalculating path" })
-  });
+  const p = entity.position.clone();
+  const goal = new goals.GoalNear(p.x, p.y, p.z, Math.max(1, range));
+  const walk = () =>
+    pathfinderGoal(instance, goal, token, {
+      onStuckRetry: () => report({ done: 0, total: 1, label: "stuck — recalculating path" })
+    });
+  try {
+    await walk();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (isTokenAborted(token) || moveCfg(instance).allowParkour === false || !/noPath|No progress|timed out/.test(msg)) throw err;
+    guardGoalAgainstLadderEnd(bot, goal);
+    const there = await travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: 1, label })), 4000);
+    ensureMovement(instance, { mode: "goto" });
+    if (!there) throw err;
+    await walk();
+  }
 
   const e2 = bot.players[playerName]?.entity;
   if (e2) {
@@ -983,6 +1100,33 @@ export async function runFollow(
   let lastGoalRefreshAt = 0;
   let lastPathStatus = "";
 
+  let lostAt = 0;
+  /** Out of sight: go where somebody says they are, else where they were last. False: nothing to do but wait. */
+  const goAfter = async (bot: Bot): Promise<boolean> => {
+    if (Date.now() - lostAt < 5000) return false;
+    const unseen = towardsUnseen(bot, playerName);
+    if (!unseen || unseen.isEnd(bot.entity.position.floored())) return false;
+    const dist = Math.round(unseen.heuristic(bot.entity.position));
+    throttledReport(`follow: ${playerName} · out of sight, ${dist} blocks`);
+    try {
+      await travel(
+        instance,
+        inLegs(bot, unseen, () => canReplan(bot)),
+        () => ({ x: unseen.x, y: bot.entity.position.y, z: unseen.z }),
+        dist,
+        untilSeen(bot, playerName, token),
+        (p) => p.label && throttledReport(`follow: ${playerName} · out of sight · ${p.label}`),
+        { canDig: movementPolicy?.canDig ?? false, allowPlace: movementPolicy?.allowPlace ?? false, jumpRoutes: true }
+      );
+    } catch {
+      if (!bot.players[playerName]?.entity) lostAt = Date.now();
+    }
+    lookedFor(bot, playerName);
+    // the moves of the follow again
+    followMovesOn = false;
+    return true;
+  };
+
   // Set when the bot is teleported: a trail walk planned from the old spot stops.
   let trailAbort = false;
   const trailToken = {
@@ -1063,6 +1207,59 @@ export async function runFollow(
       trailActive = false;
     }
   };
+  /**
+   * No walking route to the player: look for one with jumps in it. The search is not
+   * repeated from the same spot to the same spot for a while, it would end the same way.
+   */
+  let routeMiss: { bot: Vec3; player: Vec3; at: number } | null = null;
+  let wantRoute: "no" | "first" | "last" = "no";
+  const mayJumpRoute = (ent: Entity): boolean => {
+    const here = instance.bot?.entity;
+    if (moveCfg(instance).allowParkour === false || !here || isParkourLocked(instance.bot)) return false;
+    if (!here.onGround && !onLadderNow(instance.bot!)) return false;
+    return !(routeMiss && Date.now() - routeMiss.at < 20_000 && routeMiss.bot.distanceTo(here.position) < 1.5 && routeMiss.player.distanceTo(ent.position) < 1.5);
+  };
+  const tryJumpRoute = async (ent: Entity): Promise<boolean> => {
+    if (!mayJumpRoute(ent)) return false;
+    const bot = requireBot(instance);
+    const aim = ent.position.clone();
+    const from = bot.entity.position.clone();
+    trailActive = true; // the follow goal keeps quiet meanwhile, a teleport ends it
+    trailAbort = false;
+    // without its keys a jump that is under way falls short
+    if (isAirborne(bot)) await new Promise<void>((done) => whenGrounded(bot, done));
+    clearGoal(bot);
+    if (bot.entity) brake(bot);
+    const goal = inLegs(bot, new GoalFollowAtHeight(ent, holdDist));
+    guardGoalAgainstLadderEnd(bot, goal);
+    let there = false;
+    const near = () => (bot.players[playerName]?.entity?.position.distanceTo(aim) ?? 99) < 5;
+    try {
+      there = await travelByJumps(
+        instance,
+        goal,
+        trailToken,
+        routeHooks(
+          instance,
+          trailToken,
+          (label) => throttledReport(`follow: ${playerName} · ${label}`),
+          near
+        )
+      );
+    } finally {
+      trailActive = false;
+    }
+    // called off because the player went on: that says nothing about the way
+    routeMiss = there || !near() ? null : { bot: from, player: aim, at: Date.now() };
+    // walking between the jumps changed the moves: back to the follow ones
+    ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
+    scaffoldOn = false;
+    if (there) {
+      budget = 0;
+      setSearchBudget(bot, 0);
+    }
+    return there;
+  };
   let jumpTakeoff: { x: number; y: number; z: number } | null = null;
   let prevPlayerGround = true;
   let teleportedAt = 0;
@@ -1071,6 +1268,8 @@ export async function runFollow(
     teleportedAt = Date.now();
     if (trailActive) trailAbort = true;
     wantTrail = false;
+    wantRoute = "no";
+    routeMiss = null;
     lastTrailAt = 0;
     budget = 0;
     if (instance.bot) setSearchBudget(instance.bot, 0);
@@ -1085,6 +1284,7 @@ export async function runFollow(
 
       let tracked = bot.players[playerName]?.entity ?? null;
       if (!tracked) {
+        if (await goAfter(bot)) continue;
         throttledReport(`${playerName} not visible — bekleniyor`);
         await sleep(1200);
         if (instance.status !== "online") throw new Error("Connection lost — follow ended.");
@@ -1114,6 +1314,17 @@ export async function runFollow(
         }
         applyFollowGoalNow(ent, forceApproach);
       };
+      const setFollowGoal = (ent: Entity) => {
+        const goal = followGoal(ent, holdDist, bot);
+        // the narrowest search never gets a leg across a lake, see pathfinderGoal
+        const start = () => {
+          budget = goal.last ? 0 : 1;
+          setSearchBudget(bot, budget);
+        };
+        goal.onLeg = start;
+        if (!goal.last) start();
+        bot.pathfinder.setGoal(goal, true);
+      };
       const applyFollowGoalNow = (ent: Entity, forceApproach = false) => {
         const botPos = bot.entity?.position;
         const botY = botPos?.y ?? 0;
@@ -1133,7 +1344,7 @@ export async function runFollow(
             const yAp = Math.abs((bot.entity?.position.y ?? 0) - approach.y);
             if (dAp < 1.7 && yAp < 1.6) {
               approach = null;
-              bot.pathfinder.setGoal(followGoal(ent, holdDist, bot), true);
+              setFollowGoal(ent);
               return;
             }
             bot.pathfinder.setGoal(new goals.GoalNear(approach.x, approach.y, approach.z, 1), false);
@@ -1142,9 +1353,8 @@ export async function runFollow(
         } else {
           approach = null;
         }
-        const curGoal = bot.pathfinder.goal as GoalFollowAtHeight | { entity?: Entity } | undefined;
-        if (!forceApproach && curGoal instanceof GoalFollowAtHeight && curGoal.entity === ent) return;
-        bot.pathfinder.setGoal(followGoal(ent, holdDist, bot), true);
+        if (!forceApproach && follows(bot.pathfinder.goal, ent)) return;
+        setFollowGoal(ent);
       };
 
       try {
@@ -1178,15 +1388,22 @@ export async function runFollow(
         if (budget < SEARCH_BUDGETS.length - 1) {
           // nothing within this detour budget: widen and plan the same goal again;
           // do not walk the best-effort path meanwhile (it stepped off a beam)
-          if (result.path) result.path.length = 0;
+          dropPath(bot, result);
           budget++;
           setSearchBudget(bot, budget);
+          // As in goto: a way with jumps close by comes before the search of everything there is,
+          // which stands still for seconds in a big build.
+          const live = bot.players[playerName]?.entity;
+          if (budget === SEARCH_BUDGETS.length - 1 && live && mayJumpRoute(live)) {
+            wantRoute = "first";
+            return;
+          }
           setImmediate(() =>
             whenGrounded(bot, () => {
               const g = bot.pathfinder.goal;
               if (!g || isParkourLocked(bot)) return;
               try {
-                bot.pathfinder.setGoal(g, g instanceof GoalFollowAtHeight);
+                bot.pathfinder.setGoal(g, follows(g));
               } catch {
                 /* */
               }
@@ -1203,7 +1420,15 @@ export async function runFollow(
         lastNoPathAt = Date.now();
         const live = bot.players[playerName]?.entity;
         if (!live || !bot.entity) return;
-        void (async () => {
+        if (mayJumpRoute(live)) {
+          wantRoute = "last"; // the loop below looks for a way with jumps first
+          return;
+        }
+        void noWay(live);
+      };
+      /** Neither walking nor planned jumps lead there: a door, a copied jump, one straight jump, a bridge. */
+      const noWay = (live: Entity): Promise<void> =>
+        (async () => {
           if (isParkourLocked(bot)) return;
           if (await tryPassNearbyDoor(instance)) {
             throttledReport(`follow: ${playerName} · door passed`);
@@ -1251,7 +1476,6 @@ export async function runFollow(
           }
           applyFollowGoal(live, true);
         })();
-      };
       bot.on("path_update", onPath);
 
       try {
@@ -1314,6 +1538,26 @@ export async function runFollow(
             setSearchBudget(bot, 0);
             ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
             applyFollowGoal(cur, true);
+            lastMoveAt = Date.now();
+            lastPos = bot.entity.position.clone();
+            await sleep(FOLLOW_TICK_MS);
+            continue;
+          }
+
+          if (wantRoute !== "no") {
+            const last = wantRoute === "last";
+            wantRoute = "no";
+            const there = await tryJumpRoute(cur);
+            if (isTokenAborted(token) || !bot.entity) continue;
+            if (there) {
+              throttledReport(`follow: ${playerName} · parkour done`);
+              consecutiveStucks = 0;
+              applyFollowGoal(cur, true);
+            } else if (last && !trailAbort) {
+              await noWay(cur);
+            } else {
+              applyFollowGoal(cur, true); // on with the wider search
+            }
             lastMoveAt = Date.now();
             lastPos = bot.entity.position.clone();
             await sleep(FOLLOW_TICK_MS);
@@ -1434,6 +1678,9 @@ export async function runFollow(
                   throttledReport(`follow: ${playerName} · copied jump`);
                   restoreFollowMovement();
                   consecutiveStucks = 0;
+                } else if (await tryJumpRoute(cur)) {
+                  throttledReport(`follow: ${playerName} · parkour done`);
+                  consecutiveStucks = 0;
                 } else if (await tryJumpAcrossToPlayer(instance, cur, token, (p) => throttledReport(p.label ?? "parkour"), { force: true })) {
                   throttledReport(`follow: ${playerName} · jump to player`);
                   restoreFollowMovement();
@@ -1472,6 +1719,12 @@ export async function runFollow(
   }
 }
 
+/** There is no gravity while the bot flies in creative mode. */
+function flies(bot: Bot): boolean {
+  const g = (bot as unknown as { physics?: { gravity?: number | null } }).physics?.gravity;
+  return !(typeof g === "number" && g >= 0.01);
+}
+
 export function stopCreativeFlight(bot: Bot) {
   const phys = (bot as unknown as { physics?: { gravity?: number | null } }).physics;
   const g = phys?.gravity;
@@ -1503,7 +1756,8 @@ export function stopCreativeFlight(bot: Bot) {
 export function restoreDefaultMovement(instance: BotInstance) {
   const bot = instance.bot;
   if (!bot) return;
-  stopCreativeFlight(bot);
+  // takes all speed away: without gravity's part a standing bot left the ground for a step
+  if (flies(bot)) stopCreativeFlight(bot);
   try {
     const pf = bot.pathfinder as unknown as { setGoal?(g: null): void; stop?(): void };
     pf.stop?.();
@@ -1527,7 +1781,8 @@ export function stopMovement(instance: BotInstance) {
   instance.tasks.cancelAll("stopped by user");
   const bot = instance.bot;
   if (!bot) return;
-  stopCreativeFlight(bot);
+  // takes all speed away: without gravity's part a standing bot left the ground for a step
+  if (flies(bot)) stopCreativeFlight(bot);
   try {
     const pf = bot.pathfinder as unknown as { setGoal?(g: null): void; stop?(): void };
     pf.stop?.();
@@ -1546,13 +1801,47 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function followGoal(entity: Entity, range: number, bot?: Bot) {
-  if (!bot) return new GoalFollowAtHeight(entity, range);
-  return new GoalFollowAtHeight(entity, range, () => {
-    const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
-    return !e || e.onGround || Boolean(e.isInWater) || onLadderNow(bot);
-  });
+/** Not in the middle of a jump: the new way would start from the block behind the bot. */
+function canReplan(bot: Bot): boolean {
+  const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
+  return !e || e.onGround || Boolean(e.isInWater) || onLadderNow(bot);
 }
 
-export { runParkourGoto, executeGapJump, climbLadderParkour, findGapLanding } from "./parkour";
+function followGoal(entity: Entity, range: number, bot: Bot): LegGoal {
+  const ready = () => canReplan(bot);
+  return new LegGoal(new GoalFollowAtHeight(entity, range, ready), bot, ready);
+}
+
+/** Is this the goal that follows this player (or any player)? */
+function follows(goal: unknown, entity?: Entity): boolean {
+  if (!(goal instanceof LegGoal) || !(goal.target instanceof GoalFollowAtHeight)) return false;
+  return !entity || goal.target.entity === entity;
+}
+
+export { executeGapJump, climbLadderParkour, findGapLanding } from "./parkour";
+
+/** The parkour action, with planned jump routes where walking and straight jumps end. */
+export function runParkourGoto(
+  instance: BotInstance,
+  x: number,
+  y: number,
+  z: number,
+  range: number,
+  token: TaskToken,
+  report: ProgressFn,
+  opts?: ParkourGotoOpts
+): Promise<void> {
+  // the same help on ladders, in water and at jumps as after any other walk
+  const bot = ensureMovement(instance, { mode: "parkour" });
+  const route = async (goal: goals.Goal) => {
+    guardGoalAgainstLadderEnd(requireBot(instance), goal);
+    const there = await travelByJumps(instance, goal, token, routeHooks(instance, token, (label) => report({ done: 0, total: 1, label })));
+    if (!there) resetSearchBudget(bot);
+    return there;
+  };
+  // As in goto: a way with jumps close by comes before the search of everything there is. Over
+  // water that one took up to 15 s in front of each jump the route finder cannot make.
+  setSearchBudget(bot, 1);
+  return parkourGoto(instance, x, y, z, range, token, report, { route, ...opts }).finally(() => resetSearchBudget(bot));
+}
 export { stepLookAtEntity, easeLookAt, stepLookAt, entityLookPoint } from "./look";
