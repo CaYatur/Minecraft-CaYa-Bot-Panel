@@ -8,8 +8,12 @@ import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/mod
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
-import { SurvivalService } from "../server/src/modules/survival";
+import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
+import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
 import { aimInVines, installStepGuard, leaveOutFailed, putBackStep, vinesOnWall } from "../server/src/modules/movement/steps";
+import { SurvivalService } from "../server/src/modules/survival";
+import { EventEmitter } from "node:events";
+import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import {
   dropPath,
@@ -185,6 +189,112 @@ function main() {
     grounded = true;
     assert("follow goal re-plans once the bot stands", g.hasChanged());
     assert("and only once for the same move", !g.hasChanged());
+  }
+  {
+    // a long way in legs
+    let known = 200;
+    const bot = { entity: { position: new Vec3(0.5, 64, 0.5) }, blockAt: (p: Vec3) => (Math.hypot(p.x - bot.entity.position.x, p.z) < known ? {} : null) };
+    const at = (x: number, y = 64) => new Vec3(x, y, 0) as never;
+    const close = new goals.GoalNear(50, 64, 0, 2);
+    assert("a goal 50 blocks away is searched for as a whole", inLegs(bot as never, close) === close);
+    let stands = true;
+    let begun = 0;
+    const way = inLegs(bot as never, new goals.GoalNear(300, 64, 0, 2), () => stands) as LegGoal;
+    way.onLeg = () => begun++;
+    assert("one 300 blocks away in legs of 48", way instanceof LegGoal && !way.last && way.isEnd(at(48)) && !way.isEnd(at(47)) && way.heuristic(at(0)) === 48);
+    assert("nothing changes on the first blocks of a leg", (bot.entity.position.x = 30.5) > 0 && !way.hasChanged());
+    bot.entity.position.x = 40.5;
+    stands = false;
+    assert("nor in the middle of a jump", !way.hasChanged());
+    stands = true;
+    assert("the next leg begins before the end of this one", way.hasChanged() && begun === 1 && !way.isEnd(at(48)) && way.isEnd(at(88)));
+    known = 30;
+    bot.entity.position.x = 80.5;
+    assert("a leg ends where the known world does", way.hasChanged() && !way.isEnd(at(99)) && way.isEnd(at(100)));
+    known = 200;
+    bot.entity.position.x = 240.5;
+    assert("the last one at the goal", way.hasChanged() && way.last && !way.isEnd(at(290)) && way.isEnd(at(299)) && !way.hasChanged());
+
+    // a player who is followed from far away, and walks
+    const leader = { position: new Vec3(200.5, 64, 0.5) };
+    bot.entity.position.x = 0.5;
+    const after = new LegGoal(new GoalFollowAtHeight(leader as never, 2), bot as never);
+    leader.position.x = 210.5;
+    assert("a few steps of a far player change nothing", !after.hasChanged());
+    leader.position.x = 240.5;
+    assert("many do", after.hasChanged() && after.isEnd(at(48)) && after.entity === leader);
+  }
+  {
+    // where players out of sight are
+    const join = (username: string, server: string, world = "minecraft:overworld") => {
+      const bot = Object.assign(new EventEmitter(), {
+        _client: new EventEmitter(),
+        username,
+        entity: { position: new Vec3(0, 64, 0) },
+        players: { Ann: { uuid: "a" }, Bob: { uuid: "b" }, Scout: { uuid: "s" } } as Record<string, { uuid: string; entity?: unknown }>
+      });
+      installLocator(bot as never, () => server);
+      bot._client.emit("login", { worldState: { name: world, hashedSeed: 7n } });
+      return bot;
+    };
+    const bot = join("Me", "home");
+    const find = (player: string) => whereabouts(bot as never, player);
+    const tell = (operation: string, uuid: string, type: string, data?: unknown) => bot._client.emit("tracked_waypoint", { operation, waypoint: { uuid, type, data } });
+    assert("nobody is reported at first", find("Ann") === null && towardsUnseen(bot as never, "Ann") === null);
+    tell("track", "a", "chunk", { chunkX: -13, chunkZ: 2 });
+    assert("a player 200 blocks away is reported by chunk", find("Ann")?.x === -200 && find("Ann")?.z === 40);
+    const goal = towardsUnseen(bot as never, "Ann")!;
+    assert("the bot goes there", goal.x === -200 && goal.z === 40 && goal.isEnd(new Vec3(-195, 80, 44)) && !goal.isEnd(new Vec3(-180, 64, 40)));
+    tell("update", "a", "chunk", { chunkX: -15, chunkZ: 2 });
+    assert("and after them when they walk on", goal.hasChanged() && goal.x === -232 && !goal.hasChanged());
+    tell("track", "b", "azimuth", Math.PI / 2);
+    const west = towardsUnseen(bot as never, "Bob")!;
+    assert("farther away only the direction is known", Math.abs(west.x + 200) < 0.01 && Math.abs(west.z) < 0.01);
+    bot.entity.position = new Vec3(-20, 64, 0);
+    assert("the bot keeps going that way", !west.hasChanged());
+    bot.entity.position = new Vec3(-120, 64, 0);
+    assert("and looks farther ahead in time", west.hasChanged() && Math.abs(west.x + 320) < 0.01);
+
+    const scout = join("Scout", "home");
+    const nether = join("Miner", "home", "minecraft:the_nether");
+    const away = join("Tourist", "elsewhere");
+    for (const other of [nether, away]) other.players.Ann!.entity = { position: new Vec3(1, 64, 1) };
+    assert("a bot in another world or on another server knows nothing", find("Ann")?.x === -232);
+    scout.players.Ann!.entity = { position: new Vec3(150, 70, 20) };
+    assert("another bot of the panel that sees the player knows better", find("Ann")?.x === 150 && find("Ann")?.z === 20);
+    scout.entity.position = new Vec3(-90, 64, 300);
+    assert("and a bot of the panel knows where it is itself", find("Scout")?.z === 300);
+    scout.emit("end");
+    assert("one that left says nothing any more", find("Ann")?.x === -232 && find("Scout") === null);
+
+    tell("untrack", "a", "empty");
+    const gone = (player: string, x: number) => bot.emit("entityGone", { type: "player", username: player, position: new Vec3(x, 64, 9) });
+    gone("Ann", 9);
+    assert("a player who hides is looked for where the bot saw them last", find("Ann")?.x === 9);
+    lookedFor(bot as never, "Ann");
+    assert("but there only once", find("Ann") === null);
+    const now = Date.now;
+    Date.now = () => now() + 1000;
+    gone("Ann", 40);
+    assert("until they were seen again", find("Ann")?.x === 40);
+    Date.now = () => now() + 6 * 60_000;
+    assert("and not after some minutes", find("Ann") === null);
+    let clock = now();
+    Date.now = () => clock;
+    const runner = { type: "player", id: 5, username: "Ann", position: new Vec3(0, 64, 9) };
+    for (let i = 0; i < 100; i++) {
+      runner.position = runner.position.offset(0.28, 0, 0);
+      clock += 50;
+      bot.emit("entityMoved", runner);
+    }
+    bot.emit("entityGone", runner);
+    assert("somebody who ran out of sight is looked for further on", Math.abs(find("Ann")!.x - 28) < 0.1 && (clock += 10_000) > 0 && Math.abs(find("Ann")!.x - 84) < 1);
+    clock += 60_000;
+    assert("but not without end", Math.abs(find("Ann")!.x - 140) < 1.5);
+    Date.now = now;
+    gone("Ann", 50);
+    delete bot.players.Ann;
+    assert("nor when they left the server", find("Ann") === null);
   }
   {
     // the steps the walker could not make
