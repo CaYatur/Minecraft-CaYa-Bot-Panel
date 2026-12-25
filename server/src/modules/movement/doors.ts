@@ -185,7 +185,10 @@ function cellIsPassage(bot: Bot, x: number, y: number, z: number): boolean {
   return isAirishBlock(feet) && isAirishBlock(head);
 }
 
-/** Which face holds the 0.1875 collision leaf (vanilla DoorBlock / FenceGateBlock). */
+/**
+ * Which of the four leaf boxes the block has (vanilla DoorBlock / FenceGateBlock). The game names them after the
+ * way the door faces, and the leaf lies on the other side: the "north" one at the south end of the cell.
+ */
 function doorCollisionFace(block: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): DoorFace | null {
   const name = String(block.name ?? "").toLowerCase();
   const props = propsOf(block);
@@ -221,12 +224,13 @@ function slabBlocksAxis(slab: DoorFace | null, axis: "x" | "z"): boolean {
   return slab === "north" || slab === "south";
 }
 
+/** From the middle of the cell to the middle of the room the leaf leaves. */
 function passOffset(slab: DoorFace | null): { x: number; z: number } {
-  const o = 0.22;
-  if (slab === "north") return { x: 0, z: o };
-  if (slab === "south") return { x: 0, z: -o };
-  if (slab === "west") return { x: o, z: 0 };
-  if (slab === "east") return { x: -o, z: 0 };
+  const o = 0.09;
+  if (slab === "north") return { x: 0, z: -o };
+  if (slab === "south") return { x: 0, z: o };
+  if (slab === "west") return { x: -o, z: 0 };
+  if (slab === "east") return { x: o, z: 0 };
   return { x: 0, z: 0 };
 }
 
