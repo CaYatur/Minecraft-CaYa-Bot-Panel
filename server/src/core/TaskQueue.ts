@@ -114,9 +114,6 @@ export class TaskQueue extends EventEmitter {
       this.preempt(cur, `higher-priority task arrived: ${def.label}`);
     }
 
-    // İ6: savunma/hayatta-kalma görevleri kullanıcı duraklatmasını deler (bot ölmesin)
-    if (this.held && def.priority >= PRIORITY.DEFENSE) this.held = false;
-
     this.emitUpdate();
     void this.pump();
     return this.summarize(task);
@@ -135,6 +132,7 @@ export class TaskQueue extends EventEmitter {
       const [t] = this.queue.splice(idx, 1);
       t!.state = "cancelled";
       this.pushHistory(t!);
+      this.endEmptyHold();
       this.emitUpdate();
       return true;
     }
@@ -182,7 +180,8 @@ export class TaskQueue extends EventEmitter {
    * Faz 10: duraklat. Çalışan görev cancelled edilip paramlarıyla kuyruğun önüne
    * yeniden eklenir; kuyruk `held` ile TUTULUR — resume()'a dek hiçbir görev
    * başlamaz (önceki sürümde pompa hemen devam ettiği for pause fiilen
-   * "yeniden başlat" davranıyordu). Savunma/hayatta-kalma önceliği held'i deler (İ6).
+   * "yeniden başlat" davranıyordu). Savunma/hayatta-kalma görevleri yine de çalışır (İ6);
+   * onlardan sonra kuyruk tutulmaya devam eder.
    */
   pause(reason = "paused"): boolean {
     const cur = this.current;
@@ -205,13 +204,24 @@ export class TaskQueue extends EventEmitter {
         this.sortQueue();
       }
     }
+    this.emit("held", true);
     this.emitUpdate();
     return true;
   }
 
+  /** A paused queue with nothing left in it is not paused any more, else the next job would never start. */
+  private endEmptyHold() {
+    if (!this.held || this.current || this.queue.length) return;
+    this.held = false;
+    this.emit("held", false);
+  }
+
   /** duraklatmayı kaldır — kuyruk kaldığı yerden akar */
   resume(): boolean {
-    this.held = false;
+    if (this.held) {
+      this.held = false;
+      this.emit("held", false);
+    }
     void this.pump();
     this.emitUpdate();
     return this.queue.length > 0 || this.current != null;
@@ -260,8 +270,10 @@ export class TaskQueue extends EventEmitter {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      while (this.queue.length > 0 && !this.held) {
+      while (this.queue.length > 0) {
         this.sortQueue();
+        // İ6: a paused bot still defends itself and eats, and stays paused after that
+        if (this.held && this.queue[0]!.def.priority < PRIORITY.DEFENSE) break;
         const task = this.queue.shift()!;
         this.current = task;
         task.state = "running";
@@ -309,6 +321,7 @@ export class TaskQueue extends EventEmitter {
         }
         this.pushHistory(task);
         if (this.current === task) this.current = null;
+        this.endEmptyHold();
         this.emitUpdate();
       }
     } finally {

@@ -27,16 +27,17 @@ function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
 
+/** Before 1.13 the oak one is called just "fence_gate". */
 export function isWoodenOpenableBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name || name.includes("iron_")) return false;
-  return name.endsWith("_door") || name.endsWith("_fence_gate") || name.endsWith("_trapdoor");
+  return name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("_trapdoor");
 }
 
 function isDoorOrGateBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name) return false;
-  if (name.endsWith("_fence_gate") && !name.includes("iron_")) return true;
+  if (name.endsWith("fence_gate") && !name.includes("iron_")) return true;
   return name.endsWith("_door");
 }
 
@@ -229,6 +230,14 @@ function passOffset(slab: DoorFace | null): { x: number; z: number } {
   return { x: 0, z: 0 };
 }
 
+/** From the door cell sideways and on from there (`turned`: straight out first). A second door shut the same way is a wall. */
+function leadsRound(bot: Bot, door: { x: number; y: number; z: number }, nx: number, nz: number, turned = false): boolean {
+  const [x, z] = turned ? [door.x, door.z + nz] : [door.x + nx, door.z];
+  if (!cellIsPassage(bot, x, door.y, z)) return false;
+  const beside = bot.blockAt(new Vec3(x, door.y, z));
+  return !isDoorOrGateBlock(beside) || !slabBlocksAxis(doorCollisionFace(beside!), turned ? "x" : "z");
+}
+
 function travelThroughDoor(
   bot: Bot,
   door: { position: { x: number; y: number; z: number } },
@@ -238,6 +247,11 @@ function travelThroughDoor(
     for (const n of lastPath) {
       const nx = Math.floor(n.x) - door.position.x;
       const nz = Math.floor(n.z) - door.position.z;
+      if (nx !== 0 && nz !== 0) {
+        // the route turns right behind the door: with a wall beside it the bot still goes straight out
+        if (!leadsRound(bot, door.position, nx, nz)) return { dx: 0, dz: nz };
+        if (!leadsRound(bot, door.position, nx, nz, true)) return { dx: nx, dz: 0 };
+      }
       if (nx !== 0 || nz !== 0) return { dx: nx, dz: nz };
     }
   }
@@ -546,6 +560,8 @@ export function installDoorMovementAssist(bot: Bot): void {
       }
     }
 
+    // it stands still on purpose while it digs; pushed on, it left the dig and walked along the wall and over the edge
+    if (bot.targetDigBlock) lastProgressAt = now;
     const stalled = now - lastProgressAt >= STALL_MS;
     if (!stalled) return;
     if (now - lastProgressAt >= 2800) {
@@ -751,7 +767,7 @@ export function patchMovementsForDoors(bot: Bot, movements: object): void {
     if (!b?.name) return b;
     const name = b.name.toLowerCase();
     if (name.includes("iron_") && name.endsWith("_trapdoor")) return b;
-    const doorOrGate = name.endsWith("_door") || (name.endsWith("_fence_gate") && !name.includes("iron_"));
+    const doorOrGate = name.endsWith("_door") || (name.endsWith("fence_gate") && !name.includes("iron_"));
     const trap = name.endsWith("_trapdoor");
     if (!doorOrGate && !trap) return b;
     const open = propsOf(b as { getProperties?: () => unknown }).open === true;

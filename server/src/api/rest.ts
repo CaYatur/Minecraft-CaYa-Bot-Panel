@@ -740,8 +740,7 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h(async (req, res) => {
       const meta = getSchematicMeta(req.params.id!);
       if (!meta) throw new PanelError("Schematic not found", 404);
-      const version = String(req.query.version ?? "1.20.4");
-      const parsed = await loadParsedSchematic(meta.id, version);
+      const parsed = await loadParsedSchematic(meta.id, req.query.version ? String(req.query.version) : undefined);
       res.json({
         meta: parsed.meta,
         blockCount: parsed.blocks.length,

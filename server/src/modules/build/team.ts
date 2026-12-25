@@ -32,6 +32,8 @@ interface Member {
   name: string;
   share: Share | null;
   active: boolean;
+  /** it only eats or fights: its build goes on right after */
+  backSoon: boolean;
   idleSince: number;
   /** blocks this bot has no material for */
   cannot: Set<string>;
@@ -40,7 +42,7 @@ interface Member {
 }
 export type TeamStep =
   | { kind: "share"; cells: number[]; /** last resort: try even what hangs in the air */ forced: boolean }
-  | { kind: "wait" }
+  | { kind: "wait"; /** bots that are busy with something else and hold it up */ for: string[] }
   | { kind: "verify" }
   | { kind: "finished" };
 export interface TeamInfo {
@@ -59,6 +61,7 @@ export interface TempBlock {
 const MAX_ROUNDS = 2;
 const VERIFY_ROUNDS = 2;
 const IDLE_MS = 30_000;
+const SOON_MS = 180_000;
 const MIN_WIDTH = 3;
 const MIN_CELLS = 24;
 const MAX_LAYERS = 4;
@@ -165,6 +168,8 @@ export class BuildTeam {
   /** one bot searched the world for these and found none: the others need not search again */
   readonly notFound = new Set<string>();
   finished = false;
+  /** blocks nobody here had material for, and the bots that were busy elsewhere and may have some */
+  left: { cells: number[]; bots: string[] } | null = null;
   emptySince = 0;
   private at = new Map<string, number>();
   private pool: Share[] = [];
@@ -200,7 +205,7 @@ export class BuildTeam {
   join(id: string, name: string) {
     const old = this.members.get(id);
     if (old) return;
-    this.members.set(id, { id, name, share: null, active: false, idleSince: this.now(), cannot: new Set(), placed: 0, cleaned: false });
+    this.members.set(id, { id, name, share: null, active: false, backSoon: false, idleSince: this.now(), cannot: new Set(), placed: 0, cleaned: false });
   }
 
   has(id: string): boolean {
@@ -223,13 +228,25 @@ export class BuildTeam {
     if (!this.members.size) this.emptySince = this.now();
   }
 
-  setActive(id: string, active: boolean) {
+  setActive(id: string, active: boolean, backSoon = false) {
     const m = this.members.get(id);
     if (!m) return;
     m.active = active;
+    m.backSoon = backSoon;
     m.idleSince = this.now();
     if (!active && this.verifier === id) this.verifier = null;
     if (!active && this.checker === id) this.checker = null;
+  }
+
+  /** Busy with something else for so long that the others no longer wait for it. It may still come back. */
+  isAway(id: string): boolean {
+    const m = this.members.get(id);
+    return Boolean(m && !m.active && this.now() - m.idleSince > (m.backSoon ? SOON_MS : IDLE_MS));
+  }
+
+  /** Nothing left to do here, also for a bot that comes back only now. */
+  get over(): boolean {
+    return this.finished && !this.left;
   }
 
   /** One bot looks whether there is enough material, the others wait for it. */
@@ -244,13 +261,15 @@ export class BuildTeam {
     return c?.state === "open" ? c : null;
   }
 
-  mark(id: string, cell: number, done: boolean, placed: boolean) {
+  /** False when it was marked like that before. */
+  mark(id: string, cell: number, done: boolean, placed: boolean): boolean {
     const c = this.cells[cell]!;
-    if ((c.state === "done") === done) return;
+    if ((c.state === "done") === done) return false;
     c.state = done ? "done" : "open";
     this.doneCount += done ? 1 : -1;
     const m = this.members.get(id);
     if (m && placed) m.placed += done ? 1 : -1;
+    return true;
   }
 
   /** `at` = where the bot stands, to give it something near. */
@@ -258,7 +277,7 @@ export class BuildTeam {
     const m = this.members.get(id);
     if (!m) throw new Error("The bot is no longer in this team.");
     if (this.error) throw new Error(this.error);
-    if (this.finished) return { kind: "finished" };
+    if (this.finished && !this.reopen(m)) return { kind: "finished" };
     // strips of bots that have been busy with something else for long
     for (const o of this.members.values()) {
       if (o !== m && o.share && !o.active && this.now() - o.idleSince > IDLE_MS) {
@@ -290,17 +309,33 @@ export class BuildTeam {
       m.share = pick;
       return { kind: "share", cells: this.open(pick), forced };
     }
-    if (busy.length) return { kind: "wait" };
+    const wait = (others: Member[]): TeamStep => ({ kind: "wait", for: others.some((o) => o.active) ? [] : others.map((o) => o.id) });
+    if (busy.length) return wait(busy);
     if (this.pool.length) {
       // nothing this bot has material for
-      const others = [...this.members.values()].filter((o) => o !== m);
-      if (others.some((o) => this.pool.some((s) => this.open(s).some((c) => !o.cannot.has(this.cells[c]!.name))))) return { kind: "wait" };
-      for (const s of this.pool) for (const c of this.open(s)) this.cells[c]!.state = "failed";
+      const cells = this.pool.flatMap((s) => this.open(s));
+      const able = [...this.members.values()].filter((o) => o !== m && cells.some((c) => !o.cannot.has(this.cells[c]!.name)));
+      const here = able.filter((o) => !this.isAway(o.id));
+      if (here.length) return wait(here);
+      for (const c of cells) this.cells[c]!.state = "failed";
+      this.left = { cells, bots: able.map((o) => o.name) };
       this.pool = [];
     }
-    if (this.verifier && this.verifier !== id) return { kind: "wait" };
+    if (this.verifier && this.verifier !== id) return { kind: "wait", for: [] };
     this.verifier = id;
     return { kind: "verify" };
+  }
+
+  /** What was left for want of material is open again for a bot that was away at that time. */
+  private reopen(m: Member): boolean {
+    const cells = this.left?.cells.filter((c) => this.cells[c]!.state === "failed" && !m.cannot.has(this.cells[c]!.name)) ?? [];
+    if (!cells.length) return false;
+    for (const c of cells) this.cells[c]!.state = "open";
+    this.pool = cutShares(this.cells, 1, new Set(cells)).shares;
+    this.left = null;
+    this.rounds = 0;
+    this.finished = false;
+    return true;
   }
 
   /** The bot is through with its strip; what is still open goes to the others or is tried again later. */
@@ -350,11 +385,11 @@ export class BuildTeam {
     return out;
   }
 
-  /** True for the last one to finish cleaning up. */
+  /** True for the last one to finish cleaning up. One that is busy elsewhere does it again when it comes back. */
   cleaned(id: string): boolean {
     const m = this.members.get(id);
     if (m) m.cleaned = true;
-    return [...this.members.values()].every((o) => o.cleaned);
+    return [...this.members.values()].every((o) => o.cleaned || !o.active);
   }
 
   get failed(): number {

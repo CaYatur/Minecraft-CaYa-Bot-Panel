@@ -78,7 +78,8 @@ export async function creativeEnsureItem(bot: Bot, itemName: string, min = 1): P
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const makeItem = require("prismarine-item") as (registry: unknown) => new (
       id: number,
-      count: number
+      count: number,
+      metadata?: number
     ) => unknown;
     const Item = makeItem(bot.registry);
     const stack = Math.max(1, Math.min(def.stackSize ?? 64, 64));
@@ -87,7 +88,8 @@ export async function creativeEnsureItem(bot: Bot, itemName: string, min = 1): P
     }).creative;
     if (!creative) return false;
     const had = countItem(bot, name) > 0;
-    await creative.setInventorySlot(slot, new Item(def.id, stack));
+    // before 1.13 the number alone is not enough: 5 with the data value 2 are birch planks
+    await creative.setInventorySlot(slot, new Item(def.id, stack, (def as { metadata?: number }).metadata));
     if (!had) mine.set(name, Date.now());
     // server ack is async — give it a moment
     const deadline = Date.now() + 1_200;

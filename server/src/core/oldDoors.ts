@@ -1,0 +1,85 @@
+import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
+
+/**
+ * Before 1.13 each half of a door stored only half of its state: the lower one where it faces and whether
+ * it is open, the upper one where it hangs. The library reads a half by itself and guesses the rest, so a
+ * bot saw a leaf in its way where none was, or none where one was, and stayed in front of every second door.
+ * The game puts the two together, and so does this: both halves get the whole state and its shape. Fence
+ * gates know everything themselves, but to the library most of them are shut and stand the same way round.
+ */
+
+const SIDES = ["east", "south", "west", "north"];
+/** the leaf in its cell when the door is shut and faces one of these sides */
+const LEAF = [
+  [0, 0, 0, 0.1875, 1, 1],
+  [0, 0, 0, 1, 1, 0.1875],
+  [0.8125, 0, 0, 1, 1, 1],
+  [0, 0, 0.8125, 1, 1, 1]
+];
+const GONE = -1;
+
+/** Made once: a door is read some hundred times a second. The other half can be missing for a moment. */
+const DOORS = ["lower", "upper"].map((half) =>
+  [GONE, 0, 1, 2, 3].map((top) =>
+    [GONE, 0, 1, 2, 3, 4, 5, 6, 7].map((low) => {
+      const open = low > 3;
+      const right = top === 1 || top === 3;
+      const leaf = low === GONE ? 0 : (low + (open ? (right ? 3 : 1) : 0)) & 3;
+      const lower = low === GONE ? {} : { facing: SIDES[low & 3]!, open };
+      const upper = top === GONE ? {} : { hinge: right ? "right" : "left", powered: top > 1 };
+      return { shapes: [LEAF[leaf]!], properties: { half, ...lower, ...upper } };
+    })
+  )
+);
+
+const GATES = Array.from({ length: 16 }, (_, data) => ({
+  shapes: data & 4 ? [] : [data & 1 ? [0.375, 0, 0, 0.625, 1.5, 1] : [0, 0, 0.375, 1, 1.5, 0.625]],
+  properties: { facing: SIDES[(data + 1) & 3]!, open: (data & 4) > 0, powered: data > 7, in_wall: false }
+}));
+
+/** oak and iron, then the five other woods */
+const isDoor = (type: number) => type === 64 || type === 71 || (type >= 193 && type <= 197);
+const isGate = (type: number) => type === 107 || (type >= 183 && type <= 187);
+
+type Pos = { x: number; y: number; z: number };
+interface World {
+  getBlockType(pos: Pos): number;
+  getBlockData(pos: Pos): number;
+}
+
+/** Call it after the library fixes: they keep blocks, and a kept half must not keep the state of the other one. */
+export function installOldDoors(bot: Bot): void {
+  const install = () => {
+    const { version } = bot.registry as unknown as { version: { "<"(v: string): boolean } };
+    if (!version["<"]("1.13")) return;
+    const blockAt = bot.blockAt;
+    const cell = { x: 0, y: 0, z: 0 };
+
+    const doorAt = (block: Block) => {
+      const world = bot.world as unknown as World;
+      const upper = block.metadata > 7;
+      cell.x = block.position.x;
+      cell.y = block.position.y + (upper ? -1 : 1);
+      cell.z = block.position.z;
+      const beside = world.getBlockType(cell) === block.type ? world.getBlockData(cell) : GONE;
+      const other = beside > 7 === upper ? GONE : beside;
+      const low = upper ? other : block.metadata;
+      const top = upper ? block.metadata : other;
+      return DOORS[upper ? 1 : 0]![top === GONE ? 0 : (top & 3) + 1]![low + 1]!;
+    };
+
+    bot.blockAt = (point, extraInfos) => {
+      const block = blockAt(point, extraInfos);
+      if (!block) return block;
+      const right = isDoor(block.type) ? doorAt(block) : isGate(block.type) ? GATES[block.metadata]! : null;
+      if (right) {
+        block.shapes = right.shapes as Block["shapes"];
+        (block as unknown as { _properties: object })._properties = right.properties;
+      }
+      return block;
+    };
+  };
+  if (typeof bot.blockAt === "function") install();
+  else (bot as unknown as { once(event: string, run: () => void): void }).once("inject_allowed", install);
+}

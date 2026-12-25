@@ -5,6 +5,7 @@ import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
 import { installLibraryFixes } from "./libraryFixes";
+import { installOldDoors } from "./oldDoors";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
 import { TickPacer } from "./tickPacer";
@@ -1237,6 +1238,7 @@ export class BotInstance extends EventEmitter {
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
     installLibraryFixes(bot!);
+    installOldDoors(bot!);
     installLocator(bot!, () => this.config.serverId);
     rememberDamageTypes(bot!);
     this.hookCommandTree(bot!);

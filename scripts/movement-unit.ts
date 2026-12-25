@@ -2,9 +2,10 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
+import { EventEmitter } from "node:events";
 import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat, swimAtSurface } from "../server/src/modules/movement/water";
 import { underRoof, wayToAir } from "../server/src/modules/survival/air";
-import { isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
+import { installDoorMovementAssist, isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
@@ -43,6 +44,76 @@ const fail = (name: string, detail?: string) => {
   console.log(`  FAIL ${name}${detail ? " — " + detail : ""}`);
 };
 const assert = (name: string, cond: boolean, detail?: string) => (cond ? ok(name) : fail(name, detail));
+
+/**
+ * A bot in front of a door, or in it, with its route. Returns how often the door assist clicks a door in one step.
+ * The door is in 0,0 and faces south: shut it blocks north-south. Walls west and east of it unless `open` ground.
+ * With `digs` set the bot still stands there a second later, digging or not: is it pushed on?
+ */
+function doorClicks(at: [number, number], route: Array<[number, number]>, o: { doors?: Record<string, boolean>; ground?: boolean; gate?: boolean; digs?: boolean } = {}): { clicks: number; isOpen: boolean; pushed: boolean } {
+  const doors = new Map(Object.entries(o.doors ?? { "0,0": false }));
+  let clicks = 0;
+  let pushed = false;
+  const blockAt = (p: Vec3) => {
+    const { x, y, z } = p.floored();
+    const key = `${x},${z}`;
+    const position = new Vec3(x, y, z);
+    const name = y < 64 ? "stone" : y > 65 ? "air" : doors.has(key) && (!o.gate || y === 64) ? (o.gate ? "oak_fence_gate" : "oak_door") : z === 0 && !o.ground && !doors.has(key) ? "stone" : "air";
+    const props = { facing: "south", hinge: x ? "right" : "left", half: y === 64 ? "lower" : "upper", open: doors.get(key) };
+    return { name, position, boundingBox: name === "air" ? "empty" : "block", getProperties: () => props };
+  };
+  const goal = route[route.length - 1]!;
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { position: new Vec3(at[0] + 0.5, 64, at[1] + 0.5), yaw: 0, onGround: true },
+    pathfinder: { goal: { x: goal[0] + 0.5, y: 64, z: goal[1] + 0.5 } },
+    blockAt,
+    targetDigBlock: o.digs ? {} : null,
+    setControlState: (key: string, on: boolean) => {
+      if (key === "forward" && on) pushed = true;
+    },
+    lookAt: () => {},
+    activateBlock: async (b: { position: Vec3 }) => {
+      clicks++;
+      const key = `${b.position.x},${b.position.z}`;
+      doors.set(key, !doors.get(key));
+    }
+  });
+  installDoorMovementAssist(bot as never);
+  bot.emit("path_update", { path: route.map(([x, z]) => ({ x: x + 0.5, y: 64, z: z + 0.5 })) });
+  bot.emit("physicsTick");
+  if (o.digs !== undefined) {
+    const { now } = Date;
+    Date.now = () => now() + 1000;
+    bot.emit("physicsTick");
+    Date.now = now;
+  }
+  return { clicks, isOpen: doors.get("0,0")!, pushed };
+}
+
+function doors() {
+  const once = (at: [number, number], route: Array<[number, number]>, o?: Parameters<typeof doorClicks>[2]) => {
+    const r = doorClicks(at, route, o);
+    return r.clicks === 1 && r.isOpen;
+  };
+  const never = (at: [number, number], route: Array<[number, number]>, o?: Parameters<typeof doorClicks>[2]) => doorClicks(at, route, o).clicks === 0;
+  const open = { doors: { "0,0": true } };
+
+  assert("a shut door on a straight way is opened, from inside and outside", once([0, 1], [[0, 0], [0, -1], [0, -2]]) && once([0, -1], [[0, 0], [0, 1], [0, 2]]));
+  assert("an open one is left alone", never([0, 1], [[0, 0], [0, -1], [0, -2]], open) && never([0, -1], [[0, 0], [0, 1], [0, 2]], open));
+  for (const [side, x] of [["left", -1], ["right", 1]] as const) {
+    assert(`the way turns ${side} right behind the door: it is opened, from inside and outside`, once([0, 1], [[0, 0], [x, -1], [x, -2]]) && once([0, -1], [[0, 0], [x, 1], [x, 2]]));
+    assert(`and from within the door`, once([0, 0], [[x, -1], [x, -2]]) && once([0, 0], [[x, 1], [x, 2]]));
+    assert(`an open one stays open there`, never([0, 1], [[0, 0], [x, -1], [x, -2]], open) && never([0, 0], [[x, -1], [x, -2]], open));
+  }
+  assert("a door without walls is walked around", never([0, 0], [[1, -1], [1, -2]], { ground: true }) && never([0, 0], [[-1, -1], [-1, -2]], { ground: true }));
+  const pair = (left: boolean, right: boolean) => ({ doors: { "0,0": left, "1,0": right } });
+  assert("of a shut double door one half is opened when the way crosses to the other", once([0, 1], [[0, 0], [1, -1], [1, -2]], pair(false, false)) && once([0, 0], [[1, -1], [1, -2]], pair(false, false)));
+  assert("not when the other half stands open", never([0, 0], [[1, -1], [1, -2]], pair(false, true)));
+  assert("a gate is opened on a straight way and on one that turns", once([0, 1], [[0, 0], [0, -1]], { gate: true }) && once([0, 1], [[0, 0], [1, -1]], { gate: true }));
+  assert("an open gate is left alone", never([0, 1], [[0, 0], [1, -1]], { gate: true, ...open }));
+  const pushed = (digs: boolean) => doorClicks([0, 1], [[0, 0], [0, -1]], { digs, ...open }).pushed;
+  assert("a bot that got stuck in front of a door is pushed on, one that stands there and digs is not", pushed(false) && !pushed(true));
+}
 
 const move = (patch: Partial<MovementConfig> = {}): MovementConfig =>
   ({
@@ -160,8 +231,10 @@ async function main() {
   pruneObservedJumps(jumps, 45_000);
   assert("only jumps older than 45 seconds are forgotten", jumps.length === kept);
 
+  doors();
   assert("wooden doors can be opened", isWoodenOpenableBlock({ name: "oak_door" }));
   assert("fence gates can be opened", isWoodenOpenableBlock({ name: "oak_fence_gate" }));
+  assert("also the oak one of servers before 1.13", isWoodenOpenableBlock({ name: "fence_gate" }) && !isWoodenOpenableBlock({ name: "fence" }));
   assert("wooden trapdoors can be opened", isWoodenOpenableBlock({ name: "oak_trapdoor" }));
   assert("iron doors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_door" }));
   {
@@ -176,6 +249,8 @@ async function main() {
     assert("an open iron door is walkable", (mv.getBlock() as { safe: boolean }).safe);
     next = cell("oak_door", false);
     assert("a closed wooden door is walkable (opened on the way)", (mv.getBlock() as { safe: boolean }).safe);
+    next = cell("fence_gate", false);
+    assert("and so is an old oak gate, it is not dug out", (mv.getBlock() as { safe: boolean }).safe);
     // with a button beside it the door assist presses it on the way: walkable again
     const withButton = { blockAt: (v: Vec3) => (v.x === 11 && v.y === 65 && v.z === 4 ? { name: "stone_button" } : { name: "stone" }) };
     const mv2 = { getBlock: () => ({ ...cell("iron_door", false), position: new Vec3(10, 64, 5) }) };

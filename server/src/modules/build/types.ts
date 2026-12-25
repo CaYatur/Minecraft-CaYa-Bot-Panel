@@ -33,6 +33,8 @@ export interface SchematicBlock {
 export interface ParsedSchematic {
   meta: SchematicMeta;
   blocks: SchematicBlock[];
+  /** blocks the server's version does not know, left out of `blocks` */
+  unknown?: Record<string, number>;
   width: number;
   height: number;
   length: number;

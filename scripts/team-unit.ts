@@ -60,7 +60,7 @@ const full = (p: Plan): TeamCell[] => p.map((c) => ({ ...c, state: "open", fails
 }
 
 /** Plays a build. A cell can be placed when it lies on the ground or touches a finished one. */
-function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) => void, impossible: (c: TeamCell, bot: string) => boolean = () => false) {
+function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) => void, impossible: (c: TeamCell, bot: string) => boolean = () => false, away: (bot: string, turn: number) => boolean = () => false) {
   let time = 0;
   const team = new BuildTeam("t", bots.length, () => time);
   const alive = new Set(bots);
@@ -77,6 +77,11 @@ function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) =>
       if (!team.has(b)) {
         alive.delete(b);
         work.delete(b);
+        continue;
+      }
+      if (away(b, turn)) {
+        if (!away(b, turn - 1)) team.setActive(b, false);
+        work.delete(b); // its task was taken off the bot
         continue;
       }
       team.setActive(b, true);
@@ -183,6 +188,76 @@ function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) =>
   assert("nobody has material: it ends and says so", team.next("a", { x: 0, z: 0 }).kind === "verify" && team.failed === plan.length);
 }
 {
+  // a has everything but the roof, b has it and is busy with something else
+  const plan = house(20, 9);
+  const roof = plan.filter((c) => c.name === "oak_planks").length;
+  const start = (b: "never" | "fight") => {
+    let time = 0;
+    const team = new BuildTeam("t", 2, () => time);
+    team.join("a", "Anna");
+    team.join("b", "Ben");
+    team.setPlan(plan);
+    team.setActive("a", true);
+    if (b === "fight") {
+      team.setActive("b", true);
+      team.setActive("b", false, true);
+    }
+    const work = (id: string, cannot: string[]) => {
+      for (;;) {
+        const s = team.next(id, { x: 0, z: 0 });
+        if (s.kind === "verify") {
+          team.verified(id, []);
+          continue;
+        }
+        if (s.kind !== "share") return s;
+        const can = s.cells.filter((c) => !cannot.includes(team.cells[c]!.name));
+        for (const c of can) team.mark(id, c, true, true);
+        team.handBack(id, { failed: [], progress: can.length > 0, noMaterial: cannot });
+      }
+    };
+    return { team, work, at: (t: number) => (time = t) };
+  };
+  {
+    const { team, work, at } = start("never");
+    const soon = work("a", ["oak_planks"]);
+    assert("a team waits a while for the bot with the material, and knows which one", soon.kind === "wait" && soon.for.join() === "b", JSON.stringify(soon));
+    at(31_000);
+    const end = work("a", ["oak_planks"]);
+    assert("but not for ever: what is left is reported", end.kind === "finished" && team.failed === roof && team.left?.cells.length === roof && team.left.bots.join() === "Ben", JSON.stringify([end, team.failed, team.left?.bots]));
+    assert("the bot that is there cleans up as the last one", team.isAway("b") && team.cleaned("a"));
+    team.leave("a");
+    assert("the one that comes back later has work", !team.over);
+    team.setActive("b", true);
+    assert("and does the rest", work("b", []).kind === "finished" && team.failed === 0 && team.over && team.done === plan.length, `${team.failed} ${team.done}`);
+  }
+  {
+    const { team, work, at } = start("never");
+    at(31_000);
+    work("a", ["oak_planks"]);
+    team.setActive("b", true);
+    assert("without the material it is over then", work("b", ["oak_planks"]).kind === "finished" && work("b", ["oak_planks"]).kind === "finished" && team.failed === roof && work("a", ["oak_planks"]).kind === "finished");
+  }
+  {
+    const { team, work, at } = start("fight");
+    work("a", ["oak_planks"]);
+    at(90_000);
+    assert("a bot in a fight is waited for longer", work("a", ["oak_planks"]).kind === "wait");
+    team.setActive("b", true);
+    work("b", []);
+    const end = work("a", ["oak_planks"]).kind;
+    assert("it comes back and all is built", end === "finished" && team.failed === 0 && team.left === null);
+  }
+}
+{
+  // b goes away for a minute in the middle of it, the others take its strip, then it is back
+  const plan = house(24, 9);
+  let before = "";
+  const r = play(plan, ["a", "b", "c"], (t, turn) => {
+    if (turn === 39) before = JSON.stringify(t.info().members);
+  }, undefined, (b, turn) => b === "b" && turn >= 40 && turn < 440);
+  assert("a bot that is back after a minute takes nothing the others have", r.team.finished && r.team.failed === 0 && r.team.done === plan.length && !r.doubles.length, before + r.doubles.join());
+}
+{
   const team = new BuildTeam("t", 1);
   team.join("a", "a");
   team.setPlan(house(9, 5));
@@ -218,6 +293,7 @@ function play(plan: Plan, bots: string[], hook?: (t: BuildTeam, turn: number) =>
   team.setActive("b", false); // called away while checking
   assert("another one takes over the check", w.kind === "verify" && team.next("a", { x: 0, z: 0 }).kind === "verify");
   team.verified("a", []);
+  team.setActive("b", true);
   assert("then it is finished", team.finished && !team.cleaned("a") && team.cleaned("b"));
   assert("a temporary block is written down once", team.claimTemp("a", 1, 2, 3) && !team.claimTemp("b", 1, 2, 3) && team.claimTemp("a", 1, 2, 3));
 }

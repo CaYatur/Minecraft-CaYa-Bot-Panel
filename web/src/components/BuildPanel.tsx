@@ -85,6 +85,7 @@ export function BuildPanel({ botId }: { botId: string }) {
     materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
     blockCount: number;
     size: { w: number; h: number; l: number };
+    unknown?: Array<{ name: string; count: number }>;
   } | null>(null);
 
   /** other bots that can build along: connected to the same server */
@@ -146,6 +147,7 @@ export function BuildPanel({ botId }: { botId: string }) {
         materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
         blockCount: number;
         size: { w: number; h: number; l: number };
+        unknown?: Array<{ name: string; count: number }>;
       }>(`/api/bots/${botId}/build/preview?${q}`);
       setPreview(r);
     } catch (e) {
@@ -153,9 +155,10 @@ export function BuildPanel({ botId }: { botId: string }) {
     }
   }, [schematicId, online, botId, bot?.config.serverId, servers, toast, rotateY, mirrorX, mirrorZ]);
 
+  // the bot has other things in its bag after a build
   useEffect(() => {
-    void loadPreview();
-  }, [loadPreview]);
+    if (!busy) void loadPreview();
+  }, [loadPreview, busy]);
 
   const start = async () => {
     if (!schematicId) {
@@ -225,7 +228,8 @@ export function BuildPanel({ botId }: { botId: string }) {
 
   if (!bot) return null;
 
-  const materials = busy || build.materials.length ? build.materials : preview?.materials ?? [];
+  // what a stopped build still lacks, but not once another schematic is chosen
+  const materials = busy || (build.materials.length && build.schematicId === schematicId) ? build.materials : preview?.materials ?? [];
   const missingCount = materials.filter((m) => m.missing > 0).length;
   const selectedMeta = schematics.find((s) => s.id === schematicId);
 
@@ -322,6 +326,14 @@ export function BuildPanel({ botId }: { botId: string }) {
           </span>
         )}
       </div>
+
+      {(preview?.unknown?.length ?? 0) > 0 && (
+        <p className="text-xs text-amber-500">
+          {t("build.unknownBlocks", {
+            list: preview!.unknown!.slice(0, 8).map((u) => `${u.name} ×${u.count}`).join(", ") + (preview!.unknown!.length > 8 ? " …" : "")
+          })}
+        </p>
+      )}
 
       {originMode === "coords" && (
         <div className="flex flex-wrap gap-2">
@@ -473,6 +485,16 @@ export function BuildPanel({ botId }: { botId: string }) {
         >
           {t("build.start")}
         </button>
+        {build.phase === "paused" && !build.resumePending && (
+          <button
+            type="button"
+            disabled={!online}
+            onClick={() => void api.post(`/api/bots/${botId}/tasks/resume`).catch(() => {})}
+            className="rounded-lg bg-emerald-900/50 px-4 py-1.5 text-sm font-medium text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-40"
+          >
+            {t("tasks.resumeButton")}
+          </button>
+        )}
         <button
           type="button"
           disabled={!online || busy || !schematicId || missingCount === 0}

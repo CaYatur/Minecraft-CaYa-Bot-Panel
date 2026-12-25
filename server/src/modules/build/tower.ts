@@ -3,7 +3,7 @@ import type { TaskToken } from "../../core/TaskQueue";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { isLiquid, isReplaceableBlock } from "./maneuver";
 import type { ScaffoldTracker } from "./scaffold";
-import { pickScaffoldItem } from "./tools";
+import { allowedBag, countScaffoldItems } from "./tools";
 import { v3 } from "./vec3util";
 
 /**
@@ -28,16 +28,22 @@ export interface TowerWorld {
   free(x: number, y: number, z: number): boolean;
   /** the bot's body passes: air, flowers, grass, torches */
   passable(x: number, y: number, z: number): boolean;
-  /** a way only the pathfinder knows: ladder, vine, water, door */
+  /** a way only the pathfinder knows: ladder, vine, water, trapdoor */
   special(x: number, y: number, z: number): boolean;
+  /** a door or gate the pathfinder opens on the way, shallow water; `passable` too, but no place to stand */
+  door?(x: number, y: number, z: number): boolean;
   /** the finished build has a block here */
   planned(x: number, y: number, z: number): boolean;
   /** ground a tower harms: a path or farmland turns to dirt, a slab has to be taken out for it */
   delicate?(x: number, y: number, z: number): boolean;
+  /** how far the bot may fall on its way, 3 when not given */
+  maxDrop?: number;
 }
 
 const EYE = 1.62;
 const REACH = 4.2;
+/** to the middle of a target of which the bot may see a nearer corner */
+const SIGHT = 5.1;
 const SIDE = 4;
 const MAX_TOWER = 24;
 
@@ -45,7 +51,7 @@ const MAX_TOWER = 24;
 const eyeDistance = (target: Cell, x: number, footY: number, z: number) =>
   Math.hypot(target.x - x, target.y + 0.5 - footY - EYE, target.z - z);
 
-/** Cells a plain walk reaches from `c`; null for a way it does not know (a ladder, water, a door). */
+/** Cells a plain walk reaches from `c`; null for a way it does not know (a ladder, water). */
 function* walkSteps(world: TowerWorld, c: Cell): Generator<Cell | null> {
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
     const x = c.x + dx;
@@ -54,7 +60,7 @@ function* walkSteps(world: TowerWorld, c: Cell): Generator<Cell | null> {
       yield null;
     } else if (world.passable(x, c.y, z)) {
       if (!world.passable(x, c.y + 1, z)) continue;
-      for (let drop = 0; drop <= 3; drop++) {
+      for (let drop = 0; drop <= (world.maxDrop ?? 3); drop++) {
         if (world.solid(x, c.y - drop - 1, z)) {
           yield { x, y: c.y - drop, z };
           break;
@@ -67,40 +73,104 @@ function* walkSteps(world: TowerWorld, c: Cell): Generator<Cell | null> {
   }
 }
 
-/** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
-export function isShutIn(world: TowerWorld, from: Cell, range = 12): boolean {
-  const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
-  const queue: Cell[] = [from];
-  const seen = new Set([key(from)]);
-  for (let i = 0; i < queue.length && i < 3000; i++) {
-    for (const next of walkSteps(world, queue[i]!)) {
-      if (!next || Math.abs(next.x - from.x) >= range || Math.abs(next.z - from.z) >= range) return false;
-      if (seen.has(key(next))) continue;
-      seen.add(key(next));
-      queue.push(next);
-    }
-  }
-  return queue.length < 3000;
+/** Places one step up from the top of a tower. */
+export function stepsOnto(world: TowerWorld, top: Cell): Cell[] {
+  if (!world.passable(top.x, top.y + 2, top.z)) return [];
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dz]) => ({ x: top.x + dx!, y: top.y + 1, z: top.z + dz! }))
+    .filter((c) => world.solid(c.x, top.y, c.z) && world.passable(c.x, c.y, c.z) && world.passable(c.x, c.y + 1, c.z));
 }
 
 export const cellKey = (c: Cell) => `${c.x},${c.y},${c.z}`;
 
+/** The cells a shut in bot can walk to, the nearest first; null when a walk gets `range` blocks away. */
+function room(world: TowerWorld, from: Cell, range = 12): Cell[] | null {
+  const queue: Cell[] = [from];
+  const seen = new Set([cellKey(from)]);
+  for (let i = 0; i < queue.length && i < 3000; i++) {
+    for (const next of walkSteps(world, queue[i]!)) {
+      if (!next || Math.abs(next.x - from.x) >= range || Math.abs(next.z - from.z) >= range) return null;
+      if (seen.has(cellKey(next))) continue;
+      seen.add(cellKey(next));
+      queue.push(next);
+    }
+  }
+  return queue.length < 3000 ? queue : null;
+}
+
+/** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
+export const isShutIn = (world: TowerWorld, from: Cell, range?: number): boolean => room(world, from, range) !== null;
+
+/** Those of the blocks that stand around a bot that is shut in, the nearest first. */
+export function shutInBy<T extends Cell>(world: TowerWorld, from: Cell, blocks: readonly T[]): T[] {
+  const at = new Map(blocks.map((b) => [cellKey(b), b]));
+  const found = new Set<T>();
+  for (const c of room(world, from) ?? []) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      for (const dy of [1, 0]) {
+        const b = at.get(cellKey({ x: c.x + dx, y: c.y + dy, z: c.z + dz }));
+        if (b) found.add(b);
+      }
+    }
+  }
+  return [...found];
+}
+
+/** Farthest a plain walk looks, from where it starts. */
+const RANGE = 16;
+
+/** All cells a plain walk reaches from `from`; null when it is not the whole truth (a ladder, water, too far). */
+function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<string> | null {
+  if (Math.abs(target.x - from.x) > RANGE - SIDE || Math.abs(target.z - from.z) > RANGE - SIDE) return null;
+  const queue: Cell[] = [from];
+  const seen = new Set([cellKey(from)]);
+  for (let i = 0; i < queue.length; i++) {
+    const c = queue[i]!;
+    for (const next of walkSteps(world, c)) {
+      if (!next) {
+        if (Math.hypot(c.x - target.x, c.z - target.z) <= SIDE + 3) return null;
+        continue;
+      }
+      if (Math.abs(next.x - from.x) > RANGE || Math.abs(next.z - from.z) > RANGE || seen.has(cellKey(next))) continue;
+      seen.add(cellKey(next));
+      queue.push(next);
+    }
+  }
+  return seen;
+}
+
+/** Whether the target can be clicked from a cell: null = no, else the extra effort in steps (0 = it just can). */
+export type Sees = (feet: Cell) => number | null;
+/** Extra effort of a cell that sees the target from its very middle only: the bot rarely stands that exactly. */
+export const SHAKY = 10;
+
 /**
- * Where to walk so the target comes within reach: the nearest cell on foot, "none" when no place
- * around can be walked to, "unknown" when the target is far off or there may be a way up this simple
- * walk does not know (a ladder, water, a door).
+ * Where to walk so the target comes within reach (or can be clicked, with `sees`): the nearest cell on foot,
+ * "none" when no place around can be walked to, "unknown" when the target is far off or there may be a way up
+ * this simple walk does not know (a ladder, water).
  */
-export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: ReadonlySet<string>): Cell | "none" | "unknown" {
-  const RANGE = 16;
+export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: ReadonlySet<string>, sees?: Sees): Cell | "none" | "unknown" {
   if (Math.abs(target.x - from.x) > RANGE - SIDE || Math.abs(target.z - from.z) > RANGE - SIDE) return "unknown";
   const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
   const queue: Cell[] = [from];
   const seen = new Set([key(from)]);
+  const steps = [0];
   let open = false;
-  for (let i = 0; i < queue.length; i++) {
+  let best: Cell | null = null;
+  let bestCost = Infinity;
+  for (let i = 0; i < queue.length && steps[i]! < bestCost; i++) {
     const c = queue[i]!;
-    const inside = c.x === target.x && c.z === target.z && (c.y === target.y || c.y === target.y - 1);
-    if (!inside && eyeDistance(target, c.x, c.y, c.z) <= REACH && !avoid?.has(cellKey(c))) return c;
+    const far = eyeDistance(target, c.x, c.y, c.z);
+    const inside = !sees && c.x === target.x && c.z === target.z && (c.y === target.y || c.y === target.y - 1);
+    if (!inside && far <= (sees ? SIGHT : REACH) && !avoid?.has(cellKey(c)) && !world.door?.(c.x, c.y, c.z)) {
+      const effort = sees ? sees(c) : 0;
+      // from the edge of its reach the bot gets few of the blocks around
+      const cost = effort === null ? Infinity : steps[i]! + effort + (sees ? Math.max(0, far - 3) * 2 : 0);
+      if (cost < bestCost) {
+        best = c;
+        bestCost = cost;
+      }
+    }
     for (const next of walkSteps(world, c)) {
       if (!next) {
         // the pathfinder knows better; one far from the target does not lead up to it
@@ -111,21 +181,45 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: R
       if (seen.has(key(next))) continue;
       seen.add(key(next));
       queue.push(next);
+      steps.push(steps[i]! + 1);
     }
   }
-  return open ? "unknown" : "none";
+  return best ?? (open ? "unknown" : "none");
+}
+
+/** Places around the target that can be stood on, whether or not the bot gets there; the nearest first. */
+export function standsAround(world: TowerWorld, target: Cell, from: Cell, avoid: ReadonlySet<string>, sees: Sees): Cell[] {
+  const found: Array<Cell & { far: number }> = [];
+  for (let x = target.x - SIDE; x <= target.x + SIDE; x++) {
+    for (let z = target.z - SIDE; z <= target.z + SIDE; z++) {
+      for (let y = target.y + 2; y >= target.y - 5; y--) {
+        const c = { x, y, z };
+        if (eyeDistance(target, x, y, z) > SIGHT || avoid.has(cellKey(c)) || world.door?.(x, y, z)) continue;
+        if (world.solid(x, y - 1, z) && world.passable(x, y, z) && world.passable(x, y + 1, z)) found.push({ ...c, far: Math.hypot(x - from.x, (y - from.y) * 2, z - from.z) });
+      }
+    }
+  }
+  found.sort((a, b) => a.far - b.far);
+  const sure: Cell[] = [];
+  const shaky: Cell[] = [];
+  for (const { far: _far, ...c } of found) {
+    const effort = sees(c);
+    if (effort !== null) (effort < SHAKY ? sure : shaky).push(c);
+  }
+  return [...sure, ...shaky];
 }
 
 /** Columns a tower can go up in, best first: low, close to the bot and out of the build's way. */
-export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 3): TowerSpot[] {
+export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 3, sees?: Sees): TowerSpot[] {
   const found: Array<TowerSpot & { score: number }> = [];
+  const reach = reachable(world, from, target);
   for (let dx = -SIDE; dx <= SIDE; dx++) {
     for (let dz = -SIDE; dz <= SIDE; dz++) {
       if (dx === 0 && dz === 0) continue;
       const x = target.x + dx;
       const z = target.z + dz;
       for (let footY = target.y; footY >= target.y - 5; footY--) {
-        if (eyeDistance(target, x, footY, z) > REACH) continue;
+        if (eyeDistance(target, x, footY, z) > (sees ? SIGHT : REACH)) continue;
         if (!world.free(x, footY, z) || !world.free(x, footY + 1, z)) continue;
         let groundY = footY;
         let clear = true;
@@ -136,14 +230,14 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
             break;
           }
         }
-        if (!clear) continue;
+        if (!clear || (reach && !reach.has(cellKey({ x, y: groundY, z })))) continue;
         const height = footY - groundY;
         const score =
           height +
           Math.hypot(x - from.x, z - from.z) * 0.5 +
           Math.abs(groundY - from.y) * 3 +
           // from the target's own height the bot can step onto what it builds
-          (target.y - footY) * 1.5 +
+          (target.y - footY) * (sees ? 0.8 : 1.5) +
           (world.planned(x, footY, z) || world.planned(x, footY + 1, z) ? 15 : 0) +
           (height > 0 && world.delicate?.(x, groundY - 1, z) ? 8 : 0);
         found.push({ x, z, groundY, footY, score });
@@ -152,11 +246,16 @@ export function towerSpots(world: TowerWorld, target: Cell, from: Cell, limit = 
   }
   found.sort((a, b) => a.score - b.score);
   const spots: TowerSpot[] = [];
+  const shaky: TowerSpot[] = [];
+  const inColumn = (list: readonly TowerSpot[], spot: TowerSpot) => list.some((s) => s.x === spot.x && s.z === spot.z);
   for (const { score: _score, ...spot } of found) {
     if (spots.length >= limit) break;
-    if (!spots.some((s) => s.x === spot.x && s.z === spot.z)) spots.push(spot);
+    if (inColumn(spots, spot)) continue;
+    const effort = sees ? sees({ x: spot.x, y: spot.footY, z: spot.z }) : 0;
+    if (effort !== null && effort < SHAKY) spots.push(spot);
+    else if (effort !== null && !inColumn(shaky, spot)) shaky.push(spot);
   }
-  return spots;
+  return [...spots, ...shaky.filter((s) => !inColumn(spots, s))].slice(0, limit);
 }
 
 /** How high the block fills its cell. */
@@ -164,11 +263,24 @@ export function topOf(b: { shapes?: number[][] }): number {
   return Math.max(0, ...(b.shapes ?? []).map((s) => s[4] ?? 0));
 }
 
-const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_door|.*_trapdoor|.*_fence_gate)$/;
+const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_trapdoor)$/;
+const DOOR = /^(?!iron_door$).*_(door|fence_gate)$/;
 
+/** The world as it is now: every cell is looked up once, so take a new one after a wait. */
 export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): TowerWorld {
   const bot = instance.bot!;
-  const at = (x: number, y: number, z: number) => bot.blockAt(v3(x, y, z), false);
+  const known = new Map<string, ReturnType<typeof bot.blockAt>>();
+  const at = (x: number, y: number, z: number) => {
+    const key = `${x},${y},${z}`;
+    let block = known.get(key);
+    if (block === undefined) known.set(key, (block = bot.blockAt(v3(x, y, z), false)));
+    return block;
+  };
+  // knee-deep: the bot wades through, but the current moves it while it clicks
+  const shallow = (x: number, y: number, z: number) => {
+    const above = at(x, y + 1, z);
+    return at(x, y, z)?.name === "water" && at(x, y - 1, z)?.boundingBox === "block" && above?.boundingBox === "empty" && !isLiquid(above.name);
+  };
   return {
     solid: (x, y, z) => at(x, y, z)?.boundingBox === "block",
     free: (x, y, z) => {
@@ -177,10 +289,12 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
     },
     passable: (x, y, z) => {
       const b = at(x, y, z);
-      return Boolean(b) && b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name);
+      return Boolean(b) && ((b!.boundingBox === "empty" && !isLiquid(b!.name) && !SPECIAL.test(b!.name)) || DOOR.test(b!.name) || shallow(x, y, z));
     },
-    special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? ""),
+    special: (x, y, z) => SPECIAL.test(at(x, y, z)?.name ?? "") && !shallow(x, y, z),
+    door: (x, y, z) => DOOR.test(at(x, y, z)?.name ?? "") || at(x, y, z)?.name === "water",
     planned: (x, y, z) => scaffolds.isPlanned(x, y, z),
+    maxDrop: isCreativeMode(bot) ? 10 : 3,
     delicate: (x, y, z) => {
       const b = at(x, y, z);
       return Boolean(b) && (/^(dirt_path|grass_path|farmland)$/.test(b!.name) || topOf(b!) < 0.8);
@@ -195,24 +309,29 @@ export async function towerToward(
   token: TaskToken,
   scaffolds: ScaffoldTracker,
   walkTo: (x: number, y: number, z: number) => Promise<void>,
-  climb: (footY: number) => Promise<void>
+  climb: (footY: number) => Promise<void>,
+  sees?: Sees,
+  /** items for the target itself */
+  keep?: readonly string[]
 ): Promise<boolean> {
   const bot = instance.bot;
   const cfg = instance.config.movement;
   if (!bot?.entity || cfg.allowPlace === false) return false;
-  const world = towerWorld(instance, scaffolds);
-  for (const spot of towerSpots(world, target, bot.entity.position.floored())) {
+  let short = false;
+  for (const spot of towerSpots(towerWorld(instance, scaffolds), target, bot.entity.position.floored(), 3, sees)) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const need = spot.footY - spot.groundY;
     if (isCreativeMode(bot)) await creativeEnsureItem(bot, cfg.scaffoldBlocks[0] ?? "dirt", 1);
-    const name = pickScaffoldItem(bot, cfg.scaffoldBlocks);
-    const have = bot.inventory.items().reduce((sum, i) => (i.name === name ? sum + i.count : sum), 0);
-    if (need > 0 && !isCreativeMode(bot) && have < need) continue;
+    if (need > 0 && !isCreativeMode(bot) && countScaffoldItems(allowedBag(bot, instance.config.inventory?.bannedItems), cfg.scaffoldBlocks, keep) < need) {
+      short = true;
+      continue;
+    }
     await walkTo(spot.x + 0.5, spot.groundY, spot.z + 0.5);
     const p = bot.entity.position;
     if (Math.floor(p.x) !== spot.x || Math.floor(p.z) !== spot.z || Math.abs(p.y - spot.groundY) > 0.6) continue;
     await climb(spot.footY);
     if (bot.entity.position.y >= spot.footY - 0.5) return true;
   }
+  if (short) scaffolds.lacked++;
   return false;
 }

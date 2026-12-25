@@ -1,5 +1,7 @@
 import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import type { Vec3 } from "vec3";
+import { isSource } from "../survival/fluids";
 import { v3 } from "./vec3util";
 
 /**
@@ -20,10 +22,21 @@ export function dist3(bot: Bot, x: number, y: number, z: number): number {
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+/** With and without "_block" these are two different blocks. */
+const TWO_BLOCKS = /^(snow|grass|bamboo|nether_wart|(brown|red)_mushroom|(dead_)?(tube|brain|bubble|fire|horn)_coral)$/;
+
 export function namesMatch(a: string, b: string): boolean {
   const x = a.replace(/^minecraft:/, "");
   const y = b.replace(/^minecraft:/, "");
-  return x === y || x.replace(/_block$/, "") === y.replace(/_block$/, "");
+  if (x === y) return true;
+  const base = x.replace(/_block$/, "");
+  return base === y.replace(/_block$/, "") && !TWO_BLOCKS.test(base);
+}
+
+/** The planned block stands there. Water that only runs through the cell is not the source the plan wants. */
+export function holds(now: Block, name: string): boolean {
+  const fluid = /^(?:flowing_)?(water|lava)$/.exec(name)?.[1] as "water" | "lava" | undefined;
+  return fluid ? isSource(now, fluid) : namesMatch(now.name, name);
 }
 
 /** Blocks a placement may overwrite without digging. */
@@ -48,8 +61,14 @@ export function isReplaceableBlock(name: string): boolean {
     n === "tall_seagrass" ||
     n === "snow" ||
     n === "vine" ||
-    n.includes("fire")
+    n === "fire" ||
+    n === "soul_fire"
   );
+}
+
+/** Snow of more than one layer has to go first: a block placed there would end up beside it. */
+export function isDeepSnow(block: { name: string; getProperties?(): object }): boolean {
+  return block.name === "snow" && Number((block.getProperties?.() as { layers?: number | string } | undefined)?.layers ?? 1) > 1;
 }
 
 export function isAirLike(name: string): boolean {
@@ -76,6 +95,17 @@ export function isUnbreakable(name: string): boolean {
     n === "end_portal_frame" ||
     n === "nether_portal"
   );
+}
+
+/** A whole cube: only such blocks count as wall for the hinge of a door. */
+export function isFullCube(bot: Bot | null | undefined, name: string, props?: Record<string, string | number | boolean>): boolean {
+  const n = name.replace(/^minecraft:/, "");
+  if (n.endsWith("_slab")) return props?.type === "double";
+  const data = (bot?.registry as unknown as { blockCollisionShapes?: { blocks: Record<string, number | number[]>; shapes: Record<string, number[][]> } } | undefined)
+    ?.blockCollisionShapes;
+  const ids = data?.blocks[n];
+  if (!data || ids === undefined) return false;
+  return [ids].flat().every((id) => data.shapes[id]?.length === 1 && data.shapes[id]![0]!.join() === "0,0,0,1,1,1");
 }
 
 /** Blocks that fall without support below (need a solid block or scaffold under them). */
