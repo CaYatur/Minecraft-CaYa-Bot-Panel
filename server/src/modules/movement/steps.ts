@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { handUser } from "../../core/hand";
 import { isAirborne, isParkourLocked } from "./parkour";
 
 /**
@@ -190,6 +191,11 @@ export function installStepGuard(instance: BotInstance): void {
     if (!samePlace(last, place)) {
       place = last;
       ticks = 0;
+    }
+    // it stands there to place a block of its build, the way is all right
+    if (handUser(bot) === "build") {
+      still = ticks = idle = 0;
+      return;
     }
     const busy = pf.isMining() || pf.isBuilding();
     if (!pf.goal || step?.toBreak.length || step?.toPlace.length || busy || isParkourLocked(bot)) {

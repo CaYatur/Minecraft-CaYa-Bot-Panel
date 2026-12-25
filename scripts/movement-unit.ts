@@ -32,6 +32,7 @@ import {
   pushObservedJump,
   type ObservedJump
 } from "../server/src/modules/movement/parkour";
+import { takeHand } from "../server/src/core/hand";
 import { fallDamageHp } from "../server/src/modules/survival/fallGuard";
 import { foodScore, isFood, isRawMeat } from "../server/src/modules/survival/foods";
 import type { MovementConfig } from "../server/src/types";
@@ -547,6 +548,14 @@ async function main() {
       ticks(1);
     }
     assert("a bot that gets on is left alone", planned === 3);
+    plan(way);
+    const placed = await takeHand(bot as never, "build");
+    ticks(100);
+    assert("neither is one that stands still to place a block of its build", planned === 3);
+    placed?.();
+    ticks(15);
+    assert("only when it does not get on after that", planned === 4);
+    planned = 3;
     const hop = (n: number, step: ReturnType<typeof way.at>) => {
       for (let i = 0; i < n; i++) {
         if (i % 8 === 0) plan([step!, way[1]!]);
