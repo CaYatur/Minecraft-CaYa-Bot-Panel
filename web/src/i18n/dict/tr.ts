@@ -98,7 +98,8 @@ export const tr: MessageTree = {
     "breed": "Hayvan üretiyor",
     "look-trades": "Tekliflere bakıyor",
     "trade": "Takas ediyor",
-    "enchant": "Büyülüyor"
+    "enchant": "Büyülüyor",
+    "dig-area": "Alan kazıyor:"
   },
   errorBoundary: {
     title: "Panelde bir hata oluştu",
@@ -582,6 +583,7 @@ export const tr: MessageTree = {
       breed: "Hayvan üret",
       trade: "Köylüyle takas et",
       enchant: "Eşya büyüle",
+      "dig-area": "Alan kaz",
       start_bot: "Botu bağla",
       stop_bot: "Botun bağlantısını kes",
       use_held_item: "Eldeki eşyayı kullan (sağ tık)",
@@ -1332,6 +1334,25 @@ export const tr: MessageTree = {
     createdOne: "{name} oluşturuldu",
     createdMany: "{n} bot oluşturuldu",
     close: "Kapat"
+  },
+  area: {
+    title: "Alan kaz",
+    from: "1. köşe",
+    to: "2. köşe",
+    here: "Bot burada",
+    start: "Kaz",
+    toast: "Kazma sıraya alındı",
+    length: "Uzunluk",
+    width: "Genişlik",
+    height: "Yükseklik",
+    direction: "Yön",
+    ahead: "Botun baktığı yön",
+    north: "Kuzey",
+    east: "Doğu",
+    south: "Güney",
+    west: "Batı",
+    tunnel: "Tünel aç",
+    hint: "İki köşe arasındaki her şeyi yukarıdan aşağı kazar ya da botun önünden başlayan bir tünel açar. Sandıklara ve lavın yanındaki bloklara dokunmaz. Envanter dolunca önce eşyaları sandığa koyar."
   },
   village: {
     breed: "Hayvan üretme",

@@ -178,7 +178,7 @@ The project is designed around three principles:
 | **Recursive crafting** | Recipe dependency planning, raw-material acquisition, crafting-table use, furnace chains and storage withdrawal |
 | **Storage** | Chests, trapped chests, barrels, placed shulker boxes and temporary use/recovery of portable shulker boxes — deposits are verified (chest-full is reported honestly) and a specific chest can be targeted by coordinates |
 | **Schematic building** | `.schem`, `.schematic`, `.litematic` and `.caya.json`, rotation, mirroring, material planning, partial building and scaffold cleanup |
-| **AI agent (MCP + Ollama)** | Drive bots with an LLM: a local Ollama model plays in-game (chat replies, tasks, creative building) or any MCP client (Claude Code, Cursor, VS Code…) uses the bots as tools — 99 tools, trust system, persistent memory, autopilot |
+| **AI agent (MCP + Ollama)** | Drive bots with an LLM: a local Ollama model plays in-game (chat replies, tasks, creative building) or any MCP client (Claude Code, Cursor, VS Code…) uses the bots as tools — 100 tools, trust system, persistent memory, autopilot |
 | **Advanced automations** | Nested IF/ELSE, AND/OR/NOT groups, variables, task-result capture, loops, waits, retries, timeouts and error branches |
 | **Localization** | English, Turkish and automatic locale detection |
 | **Microsoft accounts** | Device-code sign-in for online-mode servers, a local token cache, and per-bot offline or Microsoft login |
@@ -200,13 +200,13 @@ The project is designed around three principles:
 
 ## MCP / AI agent system
 
-The **MCP / AI** tab connects the bots to a language model in two independent ways. Both paths share the same tool registry (99 tools), and every tool executes through the normal task queue and realism layers — the model can only do what a player could do through the panel.
+The **MCP / AI** tab connects the bots to a language model in two independent ways. Both paths share the same tool registry (100 tools), and every tool executes through the normal task queue and realism layers — the model can only do what a player could do through the panel.
 
 ```text
 ┌─────────────────────┐      tools       ┌──────────────────┐
 │ Ollama (local LLM)  │ ───────────────► │                  │
 │ in-game agent       │                  │  Agent tool      │      TaskQueue /
-└─────────────────────┘                  │  registry (99)  │ ───► RealismLayer ───► Minecraft
+└─────────────────────┘                  │  registry (100)  │ ───► RealismLayer ───► Minecraft
 ┌─────────────────────┐   /mcp endpoint  │                  │
 │ Claude Code, Cursor │ ───────────────► │                  │
 │ VS Code, any client │  (JSON-RPC/HTTP) └──────────────────┘
@@ -293,7 +293,7 @@ Every category can be toggled in **Tool Permissions**; info/perception tools are
 | Info / perception (always on) | `list_bots`, `get_status`, `get_inventory`, `get_open_window`, `server_commands` (read-only command tree, optional `filter`), `bulk_action` (each action also needs its own category), `look_around`, `find_blocks`, `get_recent_chat`, `get_tasks`, `get_build_status`, `list_waypoints`, `list_schematics`, `list_trusted_players`, `stop_all`, `account_list`, `account_login_start`, `account_login_status`, `account_remove`, `bot_set_account`, `bot_auth_status` |
 | Chat | `send_chat`, `send_whisper` |
 | Movement | `goto`, `goto_player`, `follow_player`, `goto_waypoint`, `interact_block` |
-| Gathering | `collect_wood`, `mine_ore`, `collect_blocks`, `collect_drops`, `hunt_animals`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item` |
+| Gathering | `collect_wood`, `mine_ore`, `dig_area`, `collect_blocks`, `collect_drops`, `hunt_animals`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item` |
 | Farming | `till_soil`, `plant_crops`, `harvest_crops`, `farm_cycle` (continuous farm loop with chest deposit) |
 | Crafting & survival | `craft_item`, `preview_craft_plan`, `cook_food`, `eat_now`, `sleep_in_bed`, `wake_up` |
 | Inventory / storage | `deposit_items`, `withdraw_items`, `give_item_to_player`, `drop_items`, `equip_item` |
@@ -521,6 +521,8 @@ Terrain tunneling is disabled for normal wood collection, preventing the bot fro
 Ore collection uses a separate strategy that can allow controlled digging and underground pathfinding. Unreachable or invalid targets are not chased indefinitely.
 
 ### Amount modes
+
+**Dig out an area** (*Work* tab, rule action `dig-area`, agent tool `dig_area`) clears everything between two corners from the top down, or digs a tunnel of any width and height in front of the bot. Chests, beds and blocks next to lava stay and are reported at the end. An interrupted job goes on where it stopped.
 
 Gather and mining actions expose two different amount semantics:
 

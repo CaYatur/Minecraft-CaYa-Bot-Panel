@@ -98,7 +98,8 @@ export const en: MessageTree = {
     "breed": "Breeding",
     "look-trades": "Looking at offers",
     "trade": "Trading",
-    "enchant": "Enchanting"
+    "enchant": "Enchanting",
+    "dig-area": "Digging out"
   },
   errorBoundary: {
     title: "An error occurred in the panel",
@@ -582,6 +583,7 @@ export const en: MessageTree = {
       breed: "Breed animals",
       trade: "Trade with villagers",
       enchant: "Enchant an item",
+      "dig-area": "Dig out an area",
       start_bot: "Connect the bot",
       stop_bot: "Disconnect the bot",
       use_held_item: "Use held item (right-click)",
@@ -1332,6 +1334,25 @@ export const en: MessageTree = {
     createdOne: "{name} created",
     createdMany: "{n} bots created",
     close: "Close"
+  },
+  area: {
+    title: "Dig out an area",
+    from: "Corner 1",
+    to: "Corner 2",
+    here: "Bot is here",
+    start: "Dig out",
+    toast: "Digging queued",
+    length: "Length",
+    width: "Width",
+    height: "Height",
+    direction: "Direction",
+    ahead: "Where the bot looks",
+    north: "North",
+    east: "East",
+    south: "South",
+    west: "West",
+    tunnel: "Dig a tunnel",
+    hint: "Digs everything between the two corners, from the top down, or a tunnel that starts in front of the bot. Chests and what lies next to lava stay. With a full inventory it first puts things in a chest."
   },
   village: {
     breed: "Breed animals",

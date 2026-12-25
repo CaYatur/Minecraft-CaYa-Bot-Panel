@@ -26,6 +26,7 @@ import { ANTI_AFK_LOCK, antiAfkAllowed, antiAfkAllowsAction, antiAfkMode, clampA
 
 import { enqueueBreed } from "../modules/village/breed";
 import { enqueueEnchant } from "../modules/village/enchant";
+import { enqueueDigArea } from "../modules/gather/area";
 import { enqueueTrade } from "../modules/village/trade";
 import { enqueueFishing } from "../modules/fishing";
 import { classifyDisconnect } from "../modules/alwaysOn/classify";
@@ -914,6 +915,8 @@ export class BotInstance extends EventEmitter {
         return enqueueEnchant(this, action);
       case "fishing":
         return enqueueFishing(this, action);
+      case "dig-area":
+        return enqueueDigArea(this, action);
       case "farm-cycle":
       case "farm_cycle":
       case "farm":

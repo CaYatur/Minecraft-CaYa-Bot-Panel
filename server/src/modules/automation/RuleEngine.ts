@@ -1395,7 +1395,7 @@ export class RuleEngine {
       inst.enqueueAction({ type, count, deposit: action.deposit });
       return;
     }
-    if (type === "breed" || type === "trade" || type === "enchant") {
+    if (type === "breed" || type === "trade" || type === "enchant" || type === "dig-area") {
       const filled: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(action)) filled[k] = typeof v === "string" ? interpolate(v, ctx) : v;
       inst.enqueueAction({ ...filled, type });
@@ -2255,6 +2255,13 @@ export const ACTION_META: Array<{ type: string; label: string; fields: string[];
     label: "Enchant an item",
     fields: ["item", "minLevel"],
     hint: "Needs an enchanting table within 32 blocks, lapis lazuli and experience. minLevel 30 = only the best offers",
+    category: "Work"
+  },
+  {
+    type: "dig-area",
+    label: "Dig out an area",
+    fields: ["x1", "y1", "z1", "x2", "y2", "z2"],
+    hint: "Digs everything between the two corners; or length, width, height and direction for a tunnel. Leaves containers and what lies next to lava",
     category: "Work"
   },
   { type: "start_bot", label: "Connect the bot", fields: [], category: "Work" },
