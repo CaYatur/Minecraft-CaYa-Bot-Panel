@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { BotInstance } from "../../core/BotInstance";
+import { isAirborne, isParkourLocked, whenGrounded } from "../movement/parkour";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { BucketScoopService } from "./bucketScoop";
 import { FallGuardService, type FallGuardState } from "./fallGuard";
@@ -16,6 +17,7 @@ import { WaterGuardService, type WaterGuardState } from "./waterGuard";
 export class SurvivalService {
   private bot: Bot | null = null;
   private eating = false;
+  private eatOnLanding = false;
   private lastEatAt = 0;
   private healthHook: (() => void) | null = null;
   private lastSwing = { t: 0 };
@@ -34,6 +36,7 @@ export class SurvivalService {
   attach(bot: Bot) {
     this.detach();
     this.bot = bot;
+    this.eatOnLanding = false;
     this.healthHook = () => void this.maybeAutoEat();
     bot.on("health", this.healthHook);
     this.fallGuard.attach(bot);
@@ -94,6 +97,16 @@ export class SurvivalService {
     const wounded = health <= 13 && food < 18;
     if (food > threshold && !wounded && !(combatBusy && health <= 8)) return false;
     if (Date.now() - this.lastEatAt < 2500) return false;
+    // eating slows a player down in the air as well: a jump under way falls short
+    if (isParkourLocked(bot) || isAirborne(bot)) {
+      if (this.eatOnLanding) return false;
+      this.eatOnLanding = true;
+      whenGrounded(bot, () => {
+        this.eatOnLanding = false;
+        void this.maybeAutoEat();
+      });
+      return false;
+    }
 
     return this.eatBest();
   }

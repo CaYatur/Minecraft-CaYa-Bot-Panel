@@ -58,6 +58,7 @@ import { depositToChest, withdrawFromChest } from "../modules/inventory/chestOps
 import { runFetch } from "../modules/inventory/fetch";
 import { snapshotWindow, type WindowSnapshot } from "../modules/window";
 import { restoreDefaultMovement, runFollow, runGoto, runGotoPlayer, runParkourGoto, stopMovement } from "../modules/movement";
+import { installLocator } from "../modules/movement/locator";
 import { SurvivalService } from "../modules/survival";
 import type {
   BotConfig,
@@ -1235,6 +1236,7 @@ export class BotInstance extends EventEmitter {
     // 1.21.2+ movement packets that anti-cheats expect (tick_end, full player_input, synced yaw)
     this.protocolCompat = installProtocolCompat(bot!);
     installLibraryFixes(bot!);
+    installLocator(bot!, () => this.config.serverId);
     rememberDamageTypes(bot!);
     this.hookCommandTree(bot!);
     this.hookBotEvents(bot!);
