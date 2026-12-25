@@ -16,6 +16,7 @@ import { EventEmitter } from "node:events";
 import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import {
+  addSwimUp,
   dropPath,
   lockParkour,
   unlockParkour,
@@ -514,6 +515,18 @@ function main() {
   liftToSurface(steps, noIce);
   assert("a way along the bottom of a river moves up to the surface", steps[0]!.y === 63 && steps[1]!.y === 63 && steps[2]!.y === 65);
   assert("the planner's own nodes stay as they were", bottom!.y === 60);
+  {
+    const cell = (n: { x: number; y: number; z: number }, dx: number, dy: number, dz: number) => {
+      const b = noIce(n.x + dx, n.y + dy, n.z + dz);
+      return { ...b, liquid: b.name === "water" };
+    };
+    const up = (y: number) => {
+      const ways: Array<{ y: number }> = [];
+      addSwimUp({ getBlock: cell }, { x: 0, y, z: 0 }, ways);
+      return ways.map((w) => w.y).join();
+    };
+    assert("a way out of deep water leads up to the surface", up(60) === "61" && up(62) === "63" && up(63) === "" && up(65) === "");
+  }
   const iced = [{ x: 0.5, y: 60, z: 0.5 }];
   liftToSurface(iced, river);
   assert("no step moves up under ice", iced[0]!.y === 60);

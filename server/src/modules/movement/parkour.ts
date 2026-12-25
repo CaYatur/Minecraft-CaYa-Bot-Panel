@@ -400,6 +400,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
   m.getNeighbors = (node: PathNode) => {
     const neighbors = orig(node);
     addTurningLadderMoves(m, node, neighbors);
+    addSwimUp(m as unknown as Parameters<typeof addSwimUp>[0], node, neighbors);
     addWaterExits(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { liquid?: boolean; name?: string } }, node, neighbors);
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
@@ -833,6 +834,27 @@ function addLadderTopExits(
       /* */
     }
   }
+}
+
+/**
+ * Up through deep water. Pathfinder plans no way up there: a bot that had fallen into a pool, or sank a
+ * little while it floated, found no way to the bank in front of it.
+ */
+export function addSwimUp(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; name?: string } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  const water = (dy: number) => {
+    const b = m.getBlock(node, 0, dy, 0);
+    return Boolean(b?.liquid) && !b?.name?.includes("lava");
+  };
+  if (!water(0) || !water(1)) return;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Move = require("mineflayer-pathfinder/lib/move") as new (
+    x: number, y: number, z: number, remainingBlocks: number, cost: number, toBreak: unknown[], toPlace: unknown[], parkour?: boolean
+  ) => unknown;
+  neighbors.push(new Move(node.x, node.y + 1, node.z, (node as { remainingBlocks?: number }).remainingBlocks ?? 0, 1, [], []));
 }
 
 /**
