@@ -3,7 +3,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { withdrawBuildMaterials } from "../build/storage";
 import { easeLookAt, entityLookPoint, runGotoPlayer } from "../movement";
 import { online, sleep, stopIfCancelled } from "../village/common";
-import { dropFrom } from "./drop";
+import { aimThrow, dropFrom } from "./drop";
 
 /** Bring things to a player: what the bot carries, and the rest from chests nearby. */
 export async function runFetch(inst: BotInstance, wanted: string, count: number, player: string, token: TaskToken, report: ProgressFn): Promise<void> {
@@ -36,7 +36,8 @@ export async function runFetch(inst: BotInstance, wanted: string, count: number,
   stopIfCancelled(token);
   report({ done: 2, total: 3, label: "drop" });
   const them = bot.players[player]?.entity;
-  if (them) await easeLookAt(bot, entityLookPoint(them), 30, 10).catch(() => undefined); // things fly where the bot looks
+  if (them) await easeLookAt(bot, entityLookPoint(them), 30, 10).catch(() => undefined);
+  if (them) await aimThrow(bot, them.position).catch(() => undefined);
   let left = need;
   while (left > 0) {
     stopIfCancelled(token);
