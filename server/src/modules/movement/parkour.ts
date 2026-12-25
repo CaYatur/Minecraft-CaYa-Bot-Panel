@@ -7,6 +7,7 @@ import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint } from "./jumpSolver";
+import { leaveOutFailed } from "./steps";
 import { Vec3 } from "vec3";
 
 /**
@@ -404,6 +405,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
+    if (m.bot) leaveOutFailed(m.bot, node, neighbors);
     return neighbors;
   };
 }

@@ -148,9 +148,10 @@ export function liftToSurface<T extends StepLike>(
     let y = from;
     if (!isWaterName(cell(step.x, y, step.z)?.name ?? "")) continue;
     while (y - from < 64 && isWaterName(cell(step.x, y + 1, step.z)?.name ?? "")) y++;
-    if (y === from) continue;
     const open = cell(step.x, y + 1, step.z);
-    if (open?.boundingBox !== "empty" || open.name === "lava") continue;
+    // a lily pad carries the bot: it comes up on top of it
+    if (open?.name === "lily_pad") y++;
+    else if (y === from || open?.boundingBox !== "empty" || open.name === "lava") continue;
     // a copy: the search goes on with its own nodes
     path[i] = Object.assign(Object.create(Object.getPrototypeOf(step)) as T, step, { y });
   }

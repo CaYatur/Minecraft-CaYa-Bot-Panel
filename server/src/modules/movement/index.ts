@@ -36,6 +36,7 @@ import {
   type ParkourGotoOpts
 } from "./parkour";
 import { travelByJumps, type TravelHooks } from "./jumpRunner";
+import { installStepGuard, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { cutPathAtDrop, PlayerTrail, type Vec as TrailVec } from "./trail";
 
@@ -220,6 +221,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   installTeleportReset(bot);
   installSetbackCalm(bot);
   installSpiralLadderAssist(bot);
+  installStepGuard(instance);
   installParkourKick(instance);
   // caya-water-movement-stability-v1: akıntı, yüzey ve kıyıya çıkış stabilizasyonu.
   installWaterMovementAssist(bot);
@@ -247,7 +249,16 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   movements.maxDropDown = smartMaxDropDown(bot, cfg);
   // Pathfinder only climbs ladders; vines climb the same way in the game (and in the physics)
   const vine = registry.blocksByName.vine;
-  if (vine) movements.climbables.add(vine.id);
+  if (vine) {
+    movements.climbables.add(vine.id);
+    const getBlock = movements.getBlock.bind(movements);
+    const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+    movements.getBlock = (pos, dx, dy, dz) => {
+      const b = getBlock(pos, dx, dy, dz) as ReturnType<typeof getBlock> & { climbable?: boolean };
+      if (b.climbable && b.type === vine.id && !vinesOnWall(at, b.position.x, b.position.y, b.position.z)) b.climbable = false;
+      return b;
+    };
+  }
   // Magma burns a walking player: go round it when a few blocks of detour do (the fire guard
   // otherwise pulled the bot off its route).
   // (state id lookup: called for every cell the search looks at, a Block object each time was slow)

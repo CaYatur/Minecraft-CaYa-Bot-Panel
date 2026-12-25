@@ -9,6 +9,7 @@ import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
 import { SurvivalService } from "../server/src/modules/survival";
+import { aimInVines, installStepGuard, leaveOutFailed, putBackStep, vinesOnWall } from "../server/src/modules/movement/steps";
 import { Vec3 } from "vec3";
 import {
   dropPath,
@@ -184,6 +185,93 @@ function main() {
     grounded = true;
     assert("follow goal re-plans once the bot stands", g.hasChanged());
     assert("and only once for the same move", !g.hasChanged());
+  }
+  {
+    // the steps the walker could not make
+    const step = (x: number, y: number, z: number, more: object = {}) => ({ x: x + 0.5, y, z: z + 0.5, hash: `${x},${y},${z}`, toBreak: [], toPlace: [], ...more });
+    const up = [step(1, 65, 0), step(0, 66, -1), step(-1, 67, -2)];
+    const cut = up.slice(1);
+    putBackStep(cut, up, 64);
+    assert("in the middle of a jump onto a block that block stays the next step", cut[0] === up[0] && cut.length === 3);
+    const there = up.slice(1);
+    putBackStep(there, up, 65);
+    assert("standing on it the one after it is", there[0] === up[1]);
+    const flat = [step(1, 64, 0), step(2, 64, 0)];
+    const past = flat.slice(1);
+    putBackStep(past, flat, 64);
+    assert("a step on the level the bot has passed is not taken again", past.length === 1);
+
+    const plants = (names: Record<string, string>) => (x: number, y: number, z: number) => ({ name: names[`${x},${y},${z}`] ?? "air", boundingBox: (names[`${x},${y},${z}`] ?? "vine") === "vine" ? "empty" : "block" });
+    const wall = plants({ "0,65,0": "vine", "1,65,0": "stone", "0,66,0": "vine", "0,67,0": "vine" });
+    assert("vines on a wall are climbed", vinesOnWall(wall, 0, 65, 0));
+    assert("vines that hang in the air are not", !vinesOnWall(wall, 0, 66, 0));
+    const climb = [step(0, 65, 0), { ...step(0, 66, 0), y: 64 }, { ...step(0, 67, 0), y: 63 }, step(1, 67, 0)];
+    aimInVines(climb, wall);
+    assert("the way up vines ends as high as the way out", climb[0]!.y === 65 && climb[1]!.y === 67 && climb[2]!.y === 68);
+    const down = [{ ...step(0, 67, 0), y: 66 }, step(0, 66, 0)];
+    aimInVines(down, wall);
+    assert("and the way down at the cell itself", down[0]!.y === 67);
+
+    const pads = [{ x: 0.5, y: 60, z: 0.5 }, { x: 1.5, y: 62, z: 0.5 }];
+    liftToSurface(pads, (_x, y) => (y <= 62 ? { name: "water", boundingBox: "empty" } : y === 63 ? { name: "lily_pad", boundingBox: "block" } : { name: "air", boundingBox: "empty" }));
+    assert("under a lily pad the way leads over it", pads[0]!.y === 63 && pads[1]!.y === 63);
+
+    let goal: unknown = { entity: undefined };
+    let planned = 0;
+    const entity = { position: new Vec3(0.5, 64, 0.5), velocity: new Vec3(0, 0, 0), onGround: true };
+    const bot = Object.assign(new EventEmitter(), {
+      entity,
+      blockAt: () => ({ name: "air", boundingBox: "empty" }),
+      pathfinder: {
+        get goal() {
+          return goal;
+        },
+        setGoal: (g: unknown) => {
+          goal = g;
+          planned++;
+          bot.emit("goal_updated");
+        },
+        isMining: () => false,
+        isBuilding: () => false
+      }
+    });
+    const said: string[] = [];
+    installStepGuard({ bot, getLogger: () => ({ debug: (_: string, m: string) => said.push(m) }) } as never);
+    const plan = (path: ReturnType<typeof step>[], more: object = {}) => bot.emit("path_update", { status: "success", path: path.slice(), whole: path, start: "0,64,0", ...more });
+    const ticks = (n: number) => {
+      for (let i = 0; i < n; i++) bot.emit("physicsTick");
+    };
+    const left = () => {
+      const steps = [step(1, 64, 0), step(0, 64, 1)];
+      leaveOutFailed(bot as never, { hash: "0,64,0" }, steps);
+      return steps.length;
+    };
+    const way = [step(1, 64, 0), step(2, 64, 0)];
+    plan(way);
+    ticks(9);
+    assert("a moment of standing is nothing", planned === 0 && left() === 2);
+    ticks(6);
+    assert("after half a second the step is given up and left out of the next plan", planned === 1 && left() === 1);
+    ticks(100);
+    assert("without a path the bot just stands", planned === 1);
+    plan(way, { status: "noPath" });
+    assert("when there is no other way the step may be tried again", left() === 2);
+    entity.position = new Vec3(0.5, 62, 3.5);
+    plan(way);
+    ticks(15);
+    assert("somewhere else than the step begins it is planned again first", planned === 2 && left() === 2);
+    plan(way);
+    ticks(15);
+    assert("and left out the second time", planned === 3 && left() === 1);
+    plan([step(1, 64, 0, { toBreak: [{}] })]);
+    ticks(60);
+    assert("digging and building take their time", planned === 3);
+    plan(way);
+    for (let i = 0; i < 40; i++) {
+      entity.position = entity.position.offset(0.1, 0, 0);
+      ticks(1);
+    }
+    assert("a bot that gets on is left alone", planned === 3);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));

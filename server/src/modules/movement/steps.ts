@@ -1,0 +1,204 @@
+import type { Bot } from "mineflayer";
+import type { goals } from "mineflayer-pathfinder";
+import { Vec3 } from "vec3";
+import type { BotInstance } from "../../core/BotInstance";
+import { isAirborne, isParkourLocked } from "./parkour";
+
+/**
+ * The route finder's walker stands still for three and a half seconds when it cannot make the next
+ * step, plans again, and often gets the same step again. Here the known reasons for that are put
+ * right, and for the unknown ones a step that does not work is noticed at once and left out of the
+ * next plan.
+ */
+
+/** `hash` names the cell the route finder means; x, y and z are the point its walker aims at. */
+interface Step {
+  x: number;
+  y: number;
+  z: number;
+  hash: string;
+  toBreak: unknown[];
+  toPlace: unknown[];
+  parkour?: boolean;
+}
+interface Found {
+  status?: string;
+  path?: Step[];
+  /** the path before the walker cut off what it believes to be behind the bot, and the cell it begins at */
+  whole?: Step[];
+  start?: string;
+}
+type Look = (x: number, y: number, z: number) => { name: string; boundingBox?: string } | null | undefined;
+
+/** What a jump gains in height. */
+const JUMP = 1.25;
+
+const cellOf = (hash: string) => hash.split(",").map(Number) as [number, number, number];
+
+/**
+ * The walker begins a new path at the step nearest to the bot, or at the one after it when it takes
+ * the bot to be in between. In the middle of a jump onto a block that was the step after the block,
+ * two blocks up: the bot fell back and stood there. `ground`: the height it jumped from.
+ */
+export function putBackStep(path: Step[], whole: Step[], ground: number): void {
+  const next = path[0];
+  const before = next && whole[whole.indexOf(next) - 1];
+  if (!before || next.y - ground <= JUMP || before.y - ground > JUMP) return;
+  if (!before.toBreak.length && !before.toPlace.length) path.unshift(before);
+}
+
+/**
+ * The walker aims at the top of a ladder's cell, but in vines a block or more below it, and let go of
+ * them before the bot was as high as the way out.
+ */
+export function aimInVines(path: Step[], at: Look): void {
+  path.forEach((s, i) => {
+    const [x, y, z] = cellOf(s.hash);
+    if (s.y >= y || at(x, y, z)?.name !== "vine") return;
+    const next = path[i + 1];
+    s.y = next && cellOf(next.hash)[1] < y ? y : y + 1;
+  });
+}
+
+/** Vines with a block behind them, as far as climbing goes: the ones that hang in the air sway the bot about. */
+export function vinesOnWall(at: Look, x: number, y: number, z: number): boolean {
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => at(x + dx!, y, z + dz!)?.boundingBox === "block");
+}
+
+/** Steps that did not work, by bot: "from>to" and until when to plan without them. */
+const failed = new WeakMap<Bot, Map<string, number>>();
+const LEAVE_OUT_MS = 30_000;
+
+/** For the route finder's list of steps from a cell. */
+export function leaveOutFailed(bot: Bot, from: unknown, steps: unknown[]): void {
+  const out = failed.get(bot);
+  if (!out?.size) return;
+  const now = Date.now();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if ((out.get(`${(from as Step).hash}>${(steps[i] as Step).hash}`) ?? 0) > now) steps.splice(i, 1);
+  }
+}
+
+interface Node {
+  data: Step;
+  parent: Node | null;
+}
+let keeping = false;
+function keepWholePaths(): void {
+  if (keeping) return;
+  keeping = true;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const AStar = require("mineflayer-pathfinder/lib/astar") as { prototype: { makeResult(status: string, node: Node): Found } };
+  const make = AStar.prototype.makeResult;
+  AStar.prototype.makeResult = function (status, node) {
+    const found = make.call(this, status, node);
+    found.whole = found.path?.slice();
+    let first = node;
+    while (first.parent) first = first.parent;
+    found.start = first.data.hash;
+    return found;
+  };
+}
+
+/** Steps of the game without any movement, or without getting anywhere, until a step counts as failed. */
+const STILL = 10;
+const STILL_AT_JUMP = 24; // the jump assist has its turn first
+const NOWHERE = 30;
+
+const guarded = new WeakSet<Bot>();
+
+export function installStepGuard(instance: BotInstance): void {
+  const bot = instance.bot;
+  if (!bot || guarded.has(bot)) return;
+  guarded.add(bot);
+  keepWholePaths();
+  const at: Look = (x, y, z) => bot.blockAt(new Vec3(x, y, z), false);
+  const leftOut = new Map<string, number>();
+  failed.set(bot, leftOut);
+  /** steps the bot did not make although it was not where the step begins */
+  const missed = new Map<string, number>();
+  let path: Step[] = [];
+  let whole: Step[] = [];
+  let start = "";
+  let ground = 0;
+  let next: Step | undefined;
+  let last = new Vec3(0, 0, 0);
+  let mark = last;
+  let still = 0;
+  let ticks = 0;
+  let nowhere = false;
+
+  bot.on("path_update" as never, ((r: Found) => {
+    path = r.path ?? [];
+    whole = r.whole ?? [];
+    start = r.start ?? "";
+    if (bot.entity) putBackStep(path, whole, ground);
+    aimInVines(path, at);
+    // no way without the steps that did not work: better try them again
+    if (r.status === "noPath" || r.status === "timeout") leftOut.clear();
+  }) as never);
+  const over = () => {
+    path = [];
+  };
+  for (const ev of ["path_reset", "path_stop", "goal_updated", "goal_reached"]) bot.on(ev as never, over as never);
+
+  const cannot = (step: Step) => {
+    const i = whole.indexOf(step);
+    const from = i > 0 ? whole[i - 1]!.hash : start;
+    const [x, , z] = from ? cellOf(from) : [NaN, 0, NaN];
+    const p = bot.entity.position;
+    const edge = `${from}>${step.hash}`;
+    const now = Date.now();
+    // Somewhere else than the step begins (it slipped off, or was pushed): a new plan from there.
+    // Only when that happens again is the step itself to blame.
+    const here = Math.abs(p.x - x - 0.5) < 0.8 && Math.abs(p.z - z - 0.5) < 0.8;
+    if (here || now - (missed.get(edge) ?? 0) < 60_000) leftOut.set(edge, now + LEAVE_OUT_MS);
+    else missed.set(edge, now);
+    instance.getLogger().debug("Step", `cannot get from ${from} to ${step.hash} — ${leftOut.has(edge) ? "planning without it" : "planning again"}`);
+    const goal = bot.pathfinder.goal as (goals.Goal & { entity?: unknown }) | null;
+    if (goal) bot.pathfinder.setGoal(goal, goal.entity !== undefined);
+  };
+
+  bot.on("physicsTick", () => {
+    const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
+    if (!e) return;
+    const p = e.position;
+    if (!isAirborne(bot)) ground = p.y;
+    const step = path[0];
+    const pf = bot.pathfinder as unknown as { goal: unknown; isMining(): boolean; isBuilding(): boolean };
+    const moved = p.distanceTo(last);
+    last = p.clone();
+    if (step !== next || !step || !pf.goal || step.toBreak.length || step.toPlace.length || pf.isMining() || pf.isBuilding() || isParkourLocked(bot)) {
+      next = step;
+      mark = last;
+      still = 0;
+      ticks = 0;
+      nowhere = false;
+      return;
+    }
+    still = moved < 0.01 ? still + 1 : 0;
+    if (++ticks % NOWHERE === 0) {
+      nowhere = !step.parkour && last.distanceTo(mark) < 0.4;
+      mark = last;
+    }
+    if (still < (step.parkour ? STILL_AT_JUMP : STILL) && !nowhere) return;
+    if (isAirborne(bot) || slowOrShut(at, p, step)) return;
+    next = undefined;
+    cannot(step);
+  });
+}
+
+/** A door that is being opened, or a web to wade through: waiting there is no fault of the step. */
+function slowOrShut(at: Look, p: Vec3, step: Step): boolean {
+  for (const [x, y, z] of [[p.x, p.y, p.z], [step.x, step.y, step.z]] as const) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = 0; dy <= 1; dy++) {
+          const name = at(Math.floor(x) + dx, Math.floor(y) + dy, Math.floor(z) + dz)?.name ?? "";
+          if (name.endsWith("door") || name.endsWith("_fence_gate") || name === "cobweb") return true;
+        }
+      }
+    }
+  }
+  return false;
+}
