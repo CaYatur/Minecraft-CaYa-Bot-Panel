@@ -229,6 +229,13 @@ export class Terrain {
     return (this.cell(Math.floor(x), Math.floor(y), Math.floor(z)).kind & Kind.Rung) !== 0;
   }
 
+  /** Does the walker climb in this cell? It keeps out of vines without a block behind them, they sway the bot about. */
+  climbs(x: number, y: number, z: number): boolean {
+    const { block, kind } = this.cell(x, y, z);
+    if (!(kind & Kind.Rung)) return false;
+    return block!.name !== "vine" || [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => this.cell(x + dx!, y, z + dz!).block?.boundingBox === "block");
+  }
+
   /** The cell whose surface counts for feet here; with `carried` that of the block the body stands on, if its middle is past the edge. */
   under(x: number, y: number, z: number, down: number, carried: boolean): Cell {
     const mid = this.cell(Math.floor(x), Math.floor(y - down), Math.floor(z));
@@ -250,15 +257,15 @@ export class Terrain {
     return (this.cell(Math.floor(x), Math.floor(y - 0.001), Math.floor(z)).kind & Kind.Ice) !== 0;
   }
 
-  /** The ladder or the vines around a cell, all the way up and down (at most 24 each way). */
+  /** The ladder or the vines around a cell, as far up and down as one can climb on them (at most 24 each way). */
   rungs(cell: Point): Rungs | null {
     const cx = Math.floor(cell.x);
     const cz = Math.floor(cell.z);
     let low = Math.floor(cell.y);
     if (!this.hangs(cx, low, cz)) return null;
     let high = low;
-    while (low > cell.y - 24 && this.hangs(cx, low - 1, cz)) low--;
-    while (high < cell.y + 24 && this.hangs(cx, high + 1, cz)) high++;
+    while (low > cell.y - 24 && this.climbs(cx, low - 1, cz)) low--;
+    while (high < cell.y + 24 && this.climbs(cx, high + 1, cz)) high++;
     return { cx, cz, low, high };
   }
 
@@ -1183,7 +1190,8 @@ export class JumpSolver {
   /** Plan a jump; the generator returns the plan or null and yields in between. */
   *solve(from: Point, to: Point, options: SolveOptions = {}): Generator<void, JumpPlan | null, void> {
     const effort = options.effort ?? 1;
-    const rungs = options.grab ? this.terrain.rungs(to) : null;
+    // who catches vines that hang in the air holds on there for good, or lets go and falls
+    const rungs = options.grab && this.terrain.climbs(Math.floor(to.x), Math.floor(to.y), Math.floor(to.z)) ? this.terrain.rungs(to) : null;
     if (options.grab && !rungs) return null;
     const land = rungs ? [catchArea(rungs)] : this.landing(to);
     if (!land.length) return null;

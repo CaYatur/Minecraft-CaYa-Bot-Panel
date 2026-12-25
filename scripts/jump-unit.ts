@@ -318,6 +318,8 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   const ladder = (x: number, z: number, y0: number, y1: number, facing: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, facing === "vine" ? "vine[east=true]" : `ladder[facing=${facing}]`]);
   climbs("onto a ladder over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "west")], [0, 0, 0], [3, 1, 0], { grab: true });
   climbs("onto vines over a gap of 2", [...run, ...wall(4, 6), ...ladder(3, 0, 0, 5, "vine")], [0, 0, 0], [3, 1, 0], { grab: true });
+  climbs("onto vines that go on below their wall", [...run, ...wall(4, 6), ...ladder(3, 0, -14, 5, "vine")], [0, 0, 0], [3, 1, 0], { grab: true });
+  assert("no jump onto vines that hang in the air", !solve([...run, ...ladder(3, 0, 0, 5, "vine")], [0, 0, 0], [3, 1, 0], { grab: true }).plan);
   climbs("from one ladder to the next on the same wall", [...wall(1, 9, 0, 2), ...ladder(0, 0, -1, 4, "west"), ...ladder(0, 2, 0, 8, "west")], [0, 4, 0], [0, 3, 2], { hanging: true, grab: true });
   climbs("from a ladder to the one facing it", [...wall(1, 9), ...wall(-3, 9), ...ladder(0, 0, -1, 4, "west"), ...ladder(-2, 0, 0, 8, "east")], [0, 4, 0], [-2, 3, 0], { hanging: true, grab: true });
   lands("off a ladder onto a block beside it", [...wall(1, 9), ...ladder(0, 0, -1, 6, "west"), [-2, 3, 0], [-3, 3, 0]], [0, 5, 0], [-2, 4, 0], { x: [-3, -1], y: 4 }, { hanging: true });
