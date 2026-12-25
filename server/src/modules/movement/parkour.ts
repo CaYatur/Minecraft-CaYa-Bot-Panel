@@ -404,6 +404,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
+    pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
@@ -461,6 +462,30 @@ export function pruneJumpsOnThinTops(
     if (!mv.parkour) continue;
     from ??= thin(node);
     if (from || thin(mv)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * Over open water to a spot that is just as wet: the bot can walk in and swim. The jump only made it
+ * look for a run-up on the shore.
+ */
+export function pruneJumpsIntoWater(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    if (!mv.parkour) continue;
+    const dx = mv.x - node.x;
+    const dz = mv.z - node.z;
+    const steps = Math.max(Math.abs(dx), Math.abs(dz));
+    let wet = steps > 0;
+    for (let k = 1; k <= steps && wet; k++) {
+      const cell = m.getBlock(node, (dx * k) / steps, mv.y - node.y, (dz * k) / steps);
+      wet = Boolean(cell?.liquid && cell.safe);
+    }
+    if (wet) neighbors.splice(i, 1);
   }
 }
 

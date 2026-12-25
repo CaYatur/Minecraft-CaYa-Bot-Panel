@@ -10,7 +10,7 @@ import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
 import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
 import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
-import { aimInVines, installStepGuard, leaveOutFailed, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
+import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
 import { SurvivalService } from "../server/src/modules/survival";
 import { EventEmitter } from "node:events";
 import { goals } from "mineflayer-pathfinder";
@@ -25,6 +25,7 @@ import {
   isLongSprintGap,
   parkourFromMovement,
   preferFirmFooting,
+  pruneJumpsIntoWater,
   pruneObservedJumps,
   pushObservedJump,
   type ObservedJump
@@ -407,6 +408,51 @@ function main() {
     assert("neither is one that hops for a second", planned === 3);
     hop(20, step(4, 63, 4));
     assert("but hopping in one place through plan after plan is not getting on", planned === 4);
+
+    const keys = new Set<string>();
+    Object.assign(bot, { getControlState: (key: string) => keys.has(key) });
+    const mine = { mine: true };
+    let held = false;
+    goal = mine;
+    const stop = keepGoal(bot as never, () => (goal = mine), () => held);
+    ticks(30);
+    goal = null;
+    ticks(8);
+    assert("a goal that is gone for a moment is left to whoever took it", goal === null);
+    keys.add("forward");
+    ticks(40);
+    held = true;
+    keys.clear();
+    ticks(40);
+    held = false;
+    entity.onGround = false;
+    ticks(40);
+    assert("nor is it set while somebody steers or holds the bot, or in the air", goal === null);
+    entity.onGround = true;
+    ticks(12);
+    assert("half a second after that the bot goes on to its goal", goal === mine);
+    const other = {};
+    goal = other;
+    ticks(40);
+    assert("the goal of somebody else is not touched", goal === other);
+    stop();
+    goal = null;
+    ticks(40);
+    assert("and with the task the care for its goal ends", goal === null);
+  }
+  {
+    // over a lake: a sunken block one down made the route finder jump three far into the water
+    const lake = (dry: number[] = []) => ({
+      getBlock: (n: { x: number; y: number }, dx: number, dy: number) => ({ liquid: n.y + dy <= 62 && n.x + dx > 0 && !dry.includes(n.x + dx), safe: n.y + dy >= 62 })
+    });
+    const jumps = () => [{ x: 1, y: 62, z: 0 }, { x: 3, y: 62, z: 0, parkour: true }, { x: 3, y: 63, z: 0, parkour: true }];
+    const left = (m: ReturnType<typeof lake>) => {
+      const list = jumps();
+      pruneJumpsIntoWater(m as never, { x: 0, y: 63, z: 0 } as never, list);
+      return list.length;
+    };
+    assert("from the shore the bot walks into the water, it only jumps to dry ground", left(lake()) === 2);
+    assert("it still jumps over a bank into the water behind", left(lake([2])) === 3);
   }
   assert("iron trapdoors are not opened by hand", !isWoodenOpenableBlock({ name: "iron_trapdoor" }));
   assert("solid blocks are not doors", !isWoodenOpenableBlock({ name: "stone" }));

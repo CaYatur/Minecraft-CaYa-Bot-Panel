@@ -205,6 +205,29 @@ export function installStepGuard(instance: BotInstance): void {
   });
 }
 
+/** Steps of the game without a goal and without a hand on the bot, until its task sets the goal again. */
+const LEFT_ALONE = 10;
+const STEERING = ["forward", "back", "left", "right", "sneak"] as const;
+
+/**
+ * Whoever saves the bot from drowning, fire or a fall takes the goal away when it is done, and that
+ * may be the goal of a task begun meanwhile. The bot stood there for ten seconds, until the watch of
+ * the task noticed. `again` sets the goal; `busy`: somebody has a reason to hold the bot.
+ * Returns what ends it.
+ */
+export function keepGoal(bot: Bot, again: () => void, busy: () => boolean): () => void {
+  let alone = 0;
+  const tick = () => {
+    const held = bot.pathfinder.goal || isParkourLocked(bot) || isAirborne(bot) || STEERING.some((key) => bot.getControlState(key)) || busy();
+    alone = held ? 0 : alone + 1;
+    if (alone < LEFT_ALONE) return;
+    alone = 0;
+    again();
+  };
+  bot.on("physicsTick", tick);
+  return () => bot.removeListener("physicsTick", tick);
+}
+
 /** A door that is being opened, or a web to wade through: waiting there is no fault of the step. */
 function slowOrShut(at: Look, p: Vec3, step: Step): boolean {
   for (const [x, y, z] of [[p.x, p.y, p.z], [step.x, step.y, step.z]] as const) {

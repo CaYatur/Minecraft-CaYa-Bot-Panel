@@ -38,7 +38,7 @@ import {
 import { inLegs, LegGoal, towardsUnseen } from "./far";
 import { lookedFor } from "./locator";
 import { travelByJumps, type TravelHooks } from "./jumpRunner";
-import { installStepGuard, vinesOnWall } from "./steps";
+import { installStepGuard, keepGoal, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { cutPathAtDrop, PlayerTrail, type Vec as TrailVec } from "./trail";
 
@@ -579,6 +579,7 @@ function pathfinderGoal(
     };
     const cleanup = () => {
       resetSearchBudget(bot);
+      stopKeeping();
       clearInterval(watch);
       clearTimeout(deadline);
       bot.removeListener("goal_reached", onReached);
@@ -632,6 +633,12 @@ function pathfinderGoal(
       lastMoveAt = Date.now();
     };
     bot.on(TELEPORT_EVENT as never, onTeleport as never);
+    let atDoor = false;
+    const stopKeeping = keepGoal(
+      bot,
+      () => bot.pathfinder.setGoal(goal),
+      () => atDoor || isTokenAborted(token) || instance.controlEpoch !== epoch || instance.survival?.fallGuard?.holdsMovement?.() === true
+    );
     let lastPathLogAt = 0;
     const onPath = (result: { status: string; path?: Array<{ y: number }>; time?: number; visitedNodes?: number }) => {
       if (result.status !== "partial" && Date.now() - lastPathLogAt > 1500) {
@@ -700,7 +707,9 @@ function pathfinderGoal(
           stuckRetried = true;
           lastMoveAt = Date.now();
           opts?.onStuckRetry?.();
+          atDoor = true;
           void tryPassNearbyDoor(instance).then((passed) => {
+            atDoor = false;
             if (settled) return;
             try {
               bot.pathfinder.setGoal(goal);
@@ -1621,12 +1630,12 @@ export async function runFollow(
           // The follow goal only moves when the player moved 4+ blocks (so long detours
           // are not restarted). Standing still short of a player who stopped 3 blocks
           // further on waited for the 10 s stuck watchdog: re-aim at where they are now.
+          // The same when a guard took the goal away, see keepGoal.
           if (
-            bot.entity.onGround &&
+            (bot.pathfinder.goal ? bot.entity.onGround && lastPathStatus === "success" : !isAirborne(bot)) &&
             !pfIsMoving(bot) &&
             d > holdDist + 1 &&
             Date.now() - lastGoalRefreshAt > 1000 &&
-            lastPathStatus === "success" &&
             !isParkourLocked(bot)
           ) {
             lastGoalRefreshAt = Date.now();
