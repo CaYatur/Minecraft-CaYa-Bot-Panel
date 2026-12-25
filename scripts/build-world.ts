@@ -250,7 +250,7 @@ export function fakeWorld(options: WorldOptions = {}) {
     // called without its bot
     _genericPlace = async (ref: { position: Vec3 }, face: Vec3, o: { delta: Vec3 }) => {
       const inBag = held ?? "";
-      const name = held === "carrot" ? "carrots" : inBag;
+      const name = held === "carrot" ? "carrots" : held === "powder_snow_bucket" ? "powder_snow" : inBag;
       const { yaw, pitch, position } = this.entity;
       const eye = position.offset(0, controls.sneak ? 1.27 : 1.62, 0);
       const cell = ref.position.plus(face);

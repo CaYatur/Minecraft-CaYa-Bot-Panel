@@ -102,7 +102,7 @@ export async function clickAndHear(
   click: Click,
   cell: Vec3,
   token: TaskToken | null,
-  opts: { atMostMs?: number; swing?: boolean } = {}
+  opts: { atMostMs?: number; swing?: boolean; pour?: boolean } = {}
 ): Promise<Answer> {
   await clickPause(bot);
   if (token?.cancelled) throw new Error(token.reason ?? "cancelled");
@@ -150,10 +150,17 @@ export async function clickAndHear(
     (bot as unknown as Listens).on(`blockUpdate:${ref}`, onRef);
     (bot as unknown as Listens).on(`blockUpdate:${cell}`, onCell);
     client?.on("acknowledge_player_digging", onNumber);
-    send(bot, click, opts.swing !== false).then((n) => {
+    (opts.pour ? pour(bot) : send(bot, click, opts.swing !== false)).then((n) => {
       sequence = n;
     }, () => end("silent"));
   });
+}
+
+/** Empties the bucket in the hand where the bot looks. Nobody holds the button for that, so nothing is let go. */
+export async function pour(bot: Bot): Promise<null> {
+  bot.activateItem(false);
+  bot.usingHeldItem = false;
+  return null;
 }
 
 type Placing = { _genericPlace(block: unknown, face: Vec3, options: Record<string, unknown>): Promise<unknown> };

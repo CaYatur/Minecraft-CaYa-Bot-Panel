@@ -22,9 +22,9 @@ import {
 } from "./maneuver";
 import { bestClick, blindClick, CLICKABLE, clickBy, eyesAt, shapesOf, waysOn, waysTo, type Click, type ClickRules, type Way } from "./aim";
 import { attachOffset, clickOffsets, doorSides, hingeBeside, lookFor, needsNeighbor, preferredOffsets, turnedProps, wantedHalf, type BesideDoor, type BlockProps, type Look, type Offset } from "./attach";
-import { clickAndHear, clickPause, landed, nextTick, noteStop, noteTakenBack, standStill, turnTo, type Answer } from "./click";
+import { clickAndHear, clickPause, landed, nextTick, noteStop, noteTakenBack, pour, standStill, turnTo, type Answer } from "./click";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
-import { ALL_SIDES, finishBlock, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
+import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
 import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
@@ -208,6 +208,9 @@ export async function pathNear(
   if (instance.config.movement.allowPlace !== false && opts?.movement?.allowPlace !== false) await bridgeBlockAtHand(instance, bot);
 
   const goal = new goals.GoalNear(x, y, z, range);
+  // on the way the bot goes on building: the very place it is going to may be taken by then
+  const isTaken = () => range < 1 && [0, 1].some((h) => bot.blockAt(v3(Math.floor(x), Math.floor(y) + h, Math.floor(z)))?.boundingBox === "block");
+  const wasTaken = isTaken();
   // small detour budget first, widen only when nothing fits (same as goto/follow)
   let budget = 0;
   setSearchBudget(bot, budget);
@@ -279,6 +282,7 @@ export async function pathNear(
         forceStopPath(bot);
         break;
       }
+      if (!wasTaken && isTaken()) break;
       await sleep(40);
     }
   } finally {
@@ -471,24 +475,25 @@ async function placeBlockAtOnce(
       await pathNear(instance, tx, target.y, tz, PATH_RANGE, token, { timeoutMs: 10_000 });
     }
     try {
-      let point = pourPoint(bot, target);
-      if (!point) {
-        if (opts?.skipPath) return "outofreach";
-        // from the side the rim is in the way: look into it from close by
-        await pathNear(instance, tx, target.y + 1, tz, 1.6, token, { clearGoal: true, timeoutMs: 8_000 });
-        point = pourPoint(bot, target);
-      }
-      await withHand(bot, "build", async () => {
-        await takeInHand(bot, item, token);
-        await bot.lookAt(point ?? target.offset(0.5, 0.25, 0.5), true);
-        bot.activateItem(false);
-        await sleep(40);
-        try {
-          bot.deactivateItem();
-        } catch {
-          /* */
+      if (!bot.entity.onGround) await landed(bot);
+      // from the side the rim is in the way: a place that looks into it, or a jump
+      const how = !opts?.skipPath ? await comeToClick(instance, want, {}, token, scaffolds, { onTick: opts?.onWalk }) : seesFrom(bot, want, {}) && "here";
+      if (how) await press(instance, want, item, {}, how, token);
+      else {
+        let point = pourPoint(bot, target);
+        if (!point) {
+          if (opts?.skipPath) return "outofreach";
+          await pathNear(instance, tx, target.y + 1, tz, 1.6, token, { clearGoal: true, timeoutMs: 8_000 });
+          point = pourPoint(bot, target);
         }
-      });
+        if (!point) return "failed"; // it would run out over the rim
+        const to = point;
+        await withHand(bot, "build", async () => {
+          await takeInHand(bot, item, token);
+          await bot.lookAt(to, true);
+          await pour(bot);
+        });
+      }
       for (const until = Date.now() + 450; ; await sleep(25)) {
         const now = bot.blockAt(target);
         if (now && holds(now, name)) break;
@@ -545,8 +550,8 @@ export function canPlaceFromHere(instance: BotInstance, cell: Cell, name: string
   return seesFrom(bot, { target, name, props }, passingRules(instance, walking)) !== null;
 }
 
-/** What comes out of a bucket. */
-const POURED = /^((flowing_)?(water|lava)|powder_snow)$/;
+/** What comes out of a bucket. Powder snow is not poured, its bucket is placed like a block. */
+const POURED = /^(flowing_)?(water|lava)$/;
 
 const finishTools = (instance: BotInstance, token: TaskToken, scaffolds: ScaffoldTracker, walk: Walk = {}): FinishTools => ({
   equip: (item) => takeInHand(instance.bot!, item, token),
@@ -672,8 +677,8 @@ function bodyIn(feet: Cell, cell: Cell): boolean {
   return Math.abs(feet.x - cell.x - 0.5) < 0.799 && Math.abs(feet.z - cell.z - 0.5) < 0.799 && feet.y < cell.y + 0.999 && feet.y + 1.8 > cell.y + 0.001;
 }
 
-/** Nobody can stand in a cell with this block. */
-const isSolidName = (bot: Bot, name: string) => bot.registry?.blocksByName[name]?.boundingBox !== "empty";
+/** Nobody can stand in a cell with this block, or wants to. */
+const isSolidName = (bot: Bot, name: string) => bot.registry?.blocksByName[name]?.boundingBox !== "empty" || POURED.test(name) || name === "powder_snow";
 
 function isFree(bot: Bot, cell: Cell): boolean {
   const now = bot.blockAt(v3(cell.x, cell.y, cell.z));
@@ -867,6 +872,7 @@ async function press(
       : seesFrom(bot, want, rules, feet);
   let click: Click | null = null;
   let sneak = false;
+  const pours = POURED.test(want.name) && !want.on;
   if (how === "passing" && !["build", null].includes(handUser(bot))) return { answer: "unseen", click };
   const done = await takeHand(bot, "build");
   try {
@@ -901,11 +907,15 @@ async function press(
         await nextTick(bot);
         if (i > 0) bot.setControlState("jump", false);
         if (bot.entity.velocity.y !== 0 || i > 1) click = see();
+        if (!click) continue;
+        // a bucket goes by the look the server knows, and in the air that is right for a moment only
+        const ready = !pours || looksInto(bot, want.target);
+        await bot.look(click.yaw, click.pitch, true);
+        if (!ready) click = null;
       }
-      if (click) await bot.look(click.yaw, click.pitch, true);
     }
-    if (!click) return { answer: "unseen", click };
-    const answer = await clickAndHear(bot, click, want.target, token);
+    if (!click || (pours && !looksInto(bot, want.target))) return { answer: "unseen", click: null };
+    const answer = await clickAndHear(bot, click, want.target, token, { pour: pours });
     if (answer !== "changed" && item && bot.registry.foodsByName?.[item.name]) {
       // a carrot that could not be planted is being eaten now, and nobody walks at full speed while eating
       await nextTick(bot);

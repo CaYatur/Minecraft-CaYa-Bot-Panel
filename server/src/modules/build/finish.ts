@@ -6,6 +6,7 @@ import { withHand } from "../../core/hand";
 import type { TaskToken } from "../../core/TaskQueue";
 import { yawOfCardinal, type BlockProps, type Look, type Offset } from "./attach";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
+import { pour } from "./click";
 import { sleep } from "./maneuver";
 import { v3 } from "./vec3util";
 
@@ -158,22 +159,33 @@ export interface FinishTools {
  * `itself`: the block there takes the water (a waterlogged stair).
  */
 export function pourPoint(bot: Bot, target: Vec3, itself = false): Vec3 | null {
-  const eye = bot.entity.position.offset(0, (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62, 0);
-  const world = bot.world as unknown as { raycast(from: Vec3, dir: Vec3, range: number): { position: Vec3; face: number } | null };
-  const faces = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]] as const;
+  const eye = eyesOf(bot);
   for (const y of [0.02, 0.5, 0.25, 0.75, 0.98])
     for (const x of [0.5, 0.02, 0.98, 0.25, 0.75])
       for (const z of [0.5, 0.02, 0.98, 0.25, 0.75]) {
         const point = target.offset(x, y, z);
         const dir = point.minus(eye);
-        if (dir.norm() > 4.4) continue;
-        const hit = world.raycast(eye, dir.normalize(), 4.5);
-        if (!hit) continue;
-        const f = faces[hit.face];
-        const cell = itself ? hit.position : f && hit.position.offset(f[0], f[1], f[2]);
-        if (cell && cell.x === target.x && cell.y === target.y && cell.z === target.z) return point;
+        if (dir.norm() <= 4.4 && poursInto(bot, dir.normalize(), itself)?.equals(target)) return point;
       }
   return null;
+}
+
+const eyesOf = (bot: Bot): Vec3 => bot.entity.position.offset(0, (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62, 0);
+const SIDES = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]] as const;
+
+/** The cell a bucket fills when the player looks that way. */
+function poursInto(bot: Bot, dir: Vec3, itself: boolean): Vec3 | null {
+  const world = bot.world as unknown as { raycast(from: Vec3, dir: Vec3, range: number): { position: Vec3; face: number } | null };
+  const hit = world.raycast(eyesOf(bot), dir, 4.5);
+  const side = hit && SIDES[hit.face];
+  if (!hit || (!side && !itself)) return null;
+  return itself ? hit.position : hit.position.offset(side![0], side![1], side![2]);
+}
+
+/** With the look it has now the bot pours into that cell. */
+export function looksInto(bot: Bot, cell: Vec3): boolean {
+  const { yaw, pitch } = bot.entity;
+  return Boolean(poursInto(bot, v3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)), false)?.equals(cell));
 }
 
 export const read = (b: Block | null) => (b ? { name: b.name, props: (b.getProperties?.() ?? {}) as BlockProps } : null);
@@ -222,7 +234,7 @@ export async function finishBlock(
           await tools.equip(bucket);
           await bot.lookAt(point, true);
           await sleep(110);
-          bot.activateItem(false);
+          await pour(bot);
         });
         const before = JSON.stringify(now);
         for (let t = 0; t < 14 && !changed; t++) {

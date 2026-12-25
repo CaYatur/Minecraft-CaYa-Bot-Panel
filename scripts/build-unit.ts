@@ -54,7 +54,7 @@ import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } fr
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, itemNameForBlock, leftOpen, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, itemNameForBlock, leftOpen, pathNear, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -228,6 +228,16 @@ async function placing() {
   assert("where clicks are checked stairs still come out as planned", results.every((r) => r === "placed true"), results.join());
   assert("a look past the block is not tried again and again", strict.w.stats.refused <= 2 && strict.w.stats.blind === 0, JSON.stringify(strict.w.stats));
   assert("nor is anything dug up for it", strict.w.stats.dug === 0);
+
+  // on the way the bot goes on building, also where it wanted to stand
+  const walk = fakeWorld();
+  walk.bot.pathfinder.setGoal = () => {};
+  const since = Date.now();
+  await pathNear(walk.instance as never, 6.5, 64, 6.5, 0.35, token, { onTick: () => walk.set(6, 64, 6, "stone") });
+  assert("a walk ends when its goal was built over", Date.now() - since < 1_000, `${Date.now() - since} ms`);
+
+  const snowy = server({ items: { powder_snow_bucket: 1 } });
+  assert("powder snow is placed like a block", (await snowy.put(1, 3, {}, "powder_snow")) === "placed" && snowy.w.get(1, 64, 3).name === "powder_snow", JSON.stringify(snowy.w.stats));
 
   const lazy = server({});
   const where = lazy.w.bot.entity.position.toString();
@@ -453,9 +463,16 @@ async function pools() {
   const level = (v: number) => ({ name: "water", properties: { level: String(v) } });
   const pool: PlannedBlock[] = [...floor, ...inside.map((c) => ({ ...c, ...level(0) })), ...[0, 1, 2, 3, 4].flatMap((dx) => [1, 2, 3].map((dz) => ({ dx, dy: 2, dz, name: "stone_bricks" })))];
   const fountain: PlannedBlock[] = [...floor, ...inside.map((c) => ({ ...c, ...level(Math.abs(c.dx - 2) + Math.abs(c.dz - 2)) }))];
+  const trough: PlannedBlock[] = [...cells(0), ...cells(1)].filter((c) => c.dz < 3).map(({ dx, dy, dz }) => ({ dx, dy, dz, ...(dy && dz === 1 && dx % 4 ? level(0) : { name: "stone_bricks" }) }));
   await Promise.all(
-    [{ kind: "a pool with a lid on it", plan: pool, buckets: 9 }, { kind: "a fountain with one source", plan: fountain, buckets: 1 }].map(async ({ kind, plan, buckets }) => {
-      const w = fakeWorld({ items: { stone_bricks: 64, dirt: 16, water_bucket: buckets } });
+    [
+      { kind: "a pool with a lid on it", plan: pool, buckets: 9, dirt: 16 },
+      { kind: "a fountain with one source", plan: fountain, buckets: 1, dirt: 16 },
+      // its rim stands, and with nothing to climb on the bot sees over it in the air only
+      { kind: "a trough filled with a jump", plan: trough, buckets: 3, dirt: 0, stands: true }
+    ].map(async ({ kind, plan, buckets, dirt, stands }) => {
+      const w = fakeWorld({ items: { stone_bricks: 64, dirt, water_bucket: buckets } });
+      if (stands) for (const b of plan) if (b.name !== "water") w.set(b.dx, 64 + b.dy, b.dz, b.name);
       w.order(plan);
       await w.finish(60_000);
       const { phase, materials } = w.service.getRuntime();
