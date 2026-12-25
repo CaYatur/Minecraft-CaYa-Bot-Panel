@@ -7,6 +7,7 @@ import { CHAT_LOGS_DIR } from "../config/paths";
 import { installLibraryFixes } from "./libraryFixes";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
+import { TickPacer } from "./tickPacer";
 import {
   acquireViaProxy,
   mineflayerSpeaks,
@@ -1210,7 +1211,7 @@ export class BotInstance extends EventEmitter {
     }
 
     try {
-      bot = createBot(options as unknown as Parameters<typeof createBot>[0]);
+      bot = createBot({ ...options, maxCatchupTicks: new TickPacer() } as unknown as Parameters<typeof createBot>[0]);
     } catch (err) {
       const msg = friendlyError(err);
       this.runtime.lastError = msg;
