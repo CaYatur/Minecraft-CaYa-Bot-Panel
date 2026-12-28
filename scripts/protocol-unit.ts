@@ -162,6 +162,19 @@ async function main() {
   const v1204 = compatInfoFor("1.20.4");
   assert("1.20.4 needs no tick_end, input or attribute fix", !v1204.tickEnd && !v1204.fullInput && v1204.attributeFix === null);
 
+  // the door watch lets go of the jump key, the step jumps all the same: both ends must agree
+  {
+    const { sent, tick } = fakeBot("26.1");
+    const step = async (jumpPressed: boolean) => {
+      sent.length = 0;
+      tick({ control: control({ forward: true }), jumpPressed, yaw: 0, pitch: 0, onGround: !jumpPressed, isCollidedHorizontally: false } as Parameters<typeof tick>[0]);
+      await flush();
+      return (sent.find((s) => s.name === "player_input")?.params.inputs as Record<string, boolean> | undefined)?.jump;
+    };
+    assert("a jump key let go before the step still counts for the jump it made", (await step(true)) === true);
+    assert("and is up again in the next step", (await step(false)) === false);
+  }
+
   // packet order inside one tick: input → sprint → movement → tick_end
   {
     const { client, sent, tick } = fakeBot("26.1");

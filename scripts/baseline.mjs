@@ -627,6 +627,9 @@ async function main() {
       }
       try {
         const dirtNow = findItem((await getBot(id3)).inventory, "dirt");
+        // the small test server drops what is in the hand, whatever slot it is told, and breaks on an empty one
+        await req("POST", `/bots/${id3}/inventory`, { op: "setHotbar", quickBar: dirtNow.slot - 36 });
+        await waitFor("dirt in hand", async () => (await getBot(id3)).inventory?.heldQuickBar === dirtNow.slot - 36, 10_000);
         await req("POST", `/bots/${id3}/inventory`, { op: "toss", slot: dirtNow.slot, amount: 1 });
         await waitFor("dirt count dropped", async () => findItem((await getBot(id3)).inventory, "dirt")?.count === dirtNow.count - 1, 10_000);
         ok("one dirt dropped");

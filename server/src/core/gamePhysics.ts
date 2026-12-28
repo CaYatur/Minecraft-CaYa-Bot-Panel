@@ -43,6 +43,8 @@ export interface PhysState {
   elytraFlying: boolean;
   jumpTicks: number;
   jumpQueued: boolean;
+  /** this step was made with the jump key, held or only tapped: the server is told the same */
+  jumpPressed?: boolean;
   fireworkRocketDuration: number;
   attributes?: Record<string, unknown>;
   yaw: number;
@@ -543,7 +545,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
       if (Math.abs(vel.z) < 0.003) vel.z = 0;
     }
 
-    if (s.control.jump || s.jumpQueued) {
+    s.jumpPressed = s.control.jump || s.jumpQueued;
+    if (s.jumpPressed) {
       if (s.jumpTicks > 0) s.jumpTicks--;
       // with the feet on the ground in shallow water it is a normal jump
       if ((s.isInWater && (!s.onGround || depth > (rules.before115 ? 0 : 0.4))) || s.isInLava) vel.y += 0.04;

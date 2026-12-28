@@ -54,6 +54,7 @@ interface SimState {
   pitch: number;
   onGround: boolean;
   isCollidedHorizontally: boolean;
+  jumpPressed?: boolean;
 }
 
 interface CompatHooks {
@@ -592,7 +593,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
           backward: !!c.back,
           left: !!c.left,
           right: !!c.right,
-          jump: !!c.jump,
+          jump: !!(c.jump || state.jumpPressed),
           shift: !!c.sneak,
           sprint: !!c.sprint
         };
