@@ -7,6 +7,7 @@ import { handFree, handUser, takeHand, withHand } from "./hands";
 import { nameOf, planOf, rawOf, setPlan } from "./oldNames";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
+import { isParkourLocked } from "../movement/parkour";
 import { cutPathAtDrop } from "../movement/trail";
 import {
   dist3,
@@ -542,7 +543,7 @@ export function canPlaceFromHere(instance: BotInstance, cell: Cell, name: string
   if (!bot?.entity) return false;
   const target = v3(cell.x, cell.y, cell.z);
   if (POURED.test(name) || !isFree(bot, target)) return placeDist(bot, cell.x + 0.5, cell.y + 0.5, cell.z + 0.5) <= PLACE_REACH;
-  if (walking && !takes(trustIn(instance, "walk"))) return false;
+  if (walking && (needsItsHead(bot) || !takes(trustIn(instance, "walk")))) return false;
   return seesFrom(bot, { target, name, props }, passingRules(instance, walking)) !== null;
 }
 
@@ -840,6 +841,24 @@ async function comeToBlind(instance: BotInstance, target: Cell, token: TaskToken
   return inReach();
 }
 
+type Keys = { controlState?: Record<string, boolean>; jumpQueued?: boolean };
+
+/** In a jump, a fall or a dig the head has to stay where it is, or the bot comes down somewhere else. */
+function needsItsHead(bot: Bot): boolean {
+  const { controlState, jumpQueued } = bot as unknown as Keys;
+  if (isParkourLocked(bot) || bot.targetDigBlock) return true;
+  return !(bot.entity as { isInWater?: boolean }).isInWater && (!bot.entity.onGround || Boolean(controlState?.jump || jumpQueued));
+}
+
+/**
+ * The legs go where the head looks, and one step is made before the walker turns it back. In that step the bot went
+ * towards the block it clicked, beside its way and into a hole. Without keys it goes on the way it was going.
+ */
+function letLegsBe(bot: Bot, yaw: number): void {
+  if (Math.abs(Math.atan2(Math.sin(yaw - bot.entity.yaw), Math.cos(yaw - bot.entity.yaw))) < 0.35) return;
+  for (const key of ["forward", "sprint"] as const) bot.setControlState(key, false);
+}
+
 const inHotbar = (bot: Bot, item: HeldItem) => bot.heldItem?.name === item.name || item.slot >= (bot.inventory.hotbarStart ?? 36);
 
 /** Fetching something from the inventory while walking is refused by some servers, so the bot stops for that. */
@@ -875,8 +894,9 @@ async function press(
     if (item) await takeInHand(bot, item, token);
     if (how === "passing") {
       await clickPause(bot);
-      click = see();
+      click = needsItsHead(bot) ? null : see();
       if (!click) return { answer: "unseen", click };
+      letLegsBe(bot, click.yaw);
       await bot.look(click.yaw, click.pitch, true);
       return { answer: await clickAndHear(bot, click, want.target, token, { atMostMs: 500 }), click };
     }

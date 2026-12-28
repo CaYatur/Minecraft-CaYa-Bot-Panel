@@ -278,6 +278,27 @@ async function placing() {
   await passing(-1);
   assert("clicks while walking stop where they are refused", first && !mayPlace(true) && mayPlace(false) && strider.stats.refused === 2, `${first} ${mayPlace(true)} ${JSON.stringify(strider.stats)}`);
 
+  // the legs go where the head looks: a click to the side made a jump go to the side, and into a hole
+  const onItsWay = async (x: number, z: number, before: (bot: ReturnType<typeof fakeWorld>["bot"]) => void = () => {}) => {
+    const w = fakeWorld({ items: { oak_planks: 16 } });
+    const { bot } = w;
+    await bot.equip({ name: "oak_planks" });
+    for (const key of ["forward", "sprint"]) bot.setControlState(key, true); // north, where it looks
+    before(bot);
+    const placed = (await placeBlockAt(w.instance as never, x, 64, z, "oak_planks", token, new ScaffoldTracker(), { skipPath: true, softSettle: true })) === "placed";
+    return `${placed ? "placed" : "not placed"}, ${bot.controlState.forward ? "goes on" : "lets go"}`;
+  };
+  const ahead = await onItsWay(-3, -3);
+  const aside = [await onItsWay(0, 0), await onItsWay(-3, 3)];
+  assert("a click ahead on the way leaves the walking keys alone", ahead === "placed, goes on", ahead);
+  assert("for one to the side they are let go, or the bot walks there", aside.every((a) => a === "placed, lets go"), aside.join(" | "));
+  const busy = [
+    await onItsWay(0, 0, (bot) => bot.setControlState("jump", true)),
+    await onItsWay(0, 0, (bot) => (bot.entity.onGround = false)),
+    await onItsWay(0, 0, (bot) => Object.assign(bot, { targetDigBlock: {} }))
+  ];
+  assert("in a jump, a fall or a dig the bot clicks nothing on its way", busy.every((a) => a === "not placed, goes on"), busy.join(" | "));
+
   const wet = fakeWorld({});
   for (const [x, z] of [[-4, 0], [-2, 0], [-3, -1], [-3, 1]]) wet.set(x!, 64, z!, "water");
   const dry = findStand(towerWorld(wet.instance as never, new ScaffoldTracker()), { x: 5, y: 64, z: 0 }, { x: -3, y: 64, z: 0 });
