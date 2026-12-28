@@ -59,6 +59,20 @@ assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && 
     tick([{ name: "stone", count: 9 }], false);
     assert("the first item in an empty inventory is gained, what comes with the login is not", gained.join() === "dirt2,diamond1", gained.join());
   }
+  {
+    const timed = new RuleEngine({ bots: new Map() } as never) as unknown as { rules: object[]; intervals: Map<string, { ms: number; timer: NodeJS.Timeout }>; rewireIntervals(): void };
+    const hourly = { ...rule("interval"), id: "hourly", enabled: true, trigger: { type: "interval", everyMs: 3_600_000 } };
+    timed.rules = [hourly];
+    timed.rewireIntervals();
+    const before = new Map([...timed.intervals].map(([k, v]) => [k, v.timer]));
+    timed.rules = [{ ...hourly, name: "renamed" }, { ...hourly, id: "other" }];
+    timed.rewireIntervals();
+    assert("saving a rule leaves the timers of the others running", [...before].every(([k, t]) => timed.intervals.get(k)?.timer === t) && timed.intervals.has("other"));
+    timed.rules = [{ ...hourly, trigger: { type: "interval", everyMs: 60_000 } }, { ...hourly, id: "other", enabled: false }];
+    timed.rewireIntervals();
+    assert("another time or switching it off counts at once", timed.intervals.get("hourly")?.ms === 60_000 && !timed.intervals.has("other"));
+    for (const { timer } of timed.intervals.values()) clearInterval(timer);
+  }
   assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
   assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
 }

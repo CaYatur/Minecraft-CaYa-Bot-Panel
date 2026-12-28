@@ -198,7 +198,7 @@ export class RuleEngine {
   rules: AutomationRule[] = [];
   private lastFire = new Map<string, number>();
   private minuteHits = new Map<string, number[]>();
-  private intervals = new Map<string, NodeJS.Timeout>();
+  private intervals = new Map<string, { ms: number; timer: NodeJS.Timeout }>();
   /** clock: rule id -> the minute it last ran in; survives editing the rule */
   private clockRan = new Map<string, string>();
   private dryRun = false;
@@ -666,42 +666,45 @@ export class RuleEngine {
     };
   }
 
+  /**
+   * Called on every change to a rule. A timer that still fits goes on: starting them all again put off
+   * an hourly rule for as long as its owner kept working on another one.
+   */
   private rewireIntervals() {
-    for (const t of this.intervals.values()) clearInterval(t);
-    this.intervals.clear();
-    for (const rule of this.rules) {
-      if (!rule.enabled || rule.trigger.type !== "interval") continue;
-      const ms = Math.max(5000, rule.trigger.everyMs ?? 60_000);
-      const timer = setInterval(() => {
-        const bots = rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds;
-        for (const botId of bots) {
-          try {
-            this.tryFire(rule, botId, {});
-          } catch (e) {
-            log.error(`Interval rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
-          }
-        }
-      }, ms);
-      this.intervals.set(rule.id, timer);
-    }
-
-    // item_count / item_gained polling
-    const itemTimer = setInterval(() => {
-      for (const id of this.manager.bots.keys()) this.onItemCountTick(id);
-    }, 20_000);
-    this.intervals.set("__item_count_poll__", itemTimer);
-    const gainTimer = setInterval(() => {
-      for (const id of this.manager.bots.keys()) this.onItemGainedTick(id);
-    }, 3_000);
-    this.intervals.set("__item_gained_poll__", gainTimer);
-
+    const poll = (key: string, ms: number, run: () => void) => {
+      if (!this.intervals.has(key)) this.intervals.set(key, { ms, timer: setInterval(run, ms) });
+    };
+    const each = (run: (botId: string) => void) => () => {
+      for (const id of this.manager.bots.keys()) run(id);
+    };
+    poll("__item_count_poll__", 20_000, each((id) => this.onItemCountTick(id)));
+    poll("__item_gained_poll__", 3_000, each((id) => this.onItemGainedTick(id)));
     // oyuncu uzak / takip menzil dışı — sık poll
-    const distTimer = setInterval(() => {
-      for (const id of this.manager.bots.keys()) this.onDistanceTick(id);
-    }, 2_500);
-    this.intervals.set("__distance_poll__", distTimer);
+    poll("__distance_poll__", 2_500, each((id) => this.onDistanceTick(id)));
+    poll("__clock_poll__", 5_000, () => this.onClockTick(new Date()));
 
-    this.intervals.set("__clock_poll__", setInterval(() => this.onClockTick(new Date()), 5_000));
+    const every = new Map<string, number>();
+    for (const rule of this.rules) {
+      if (rule.enabled && rule.trigger.type === "interval") every.set(rule.id, Math.max(5000, rule.trigger.everyMs ?? 60_000));
+    }
+    for (const [key, { ms, timer }] of this.intervals) {
+      if (key.startsWith("__") || every.get(key) === ms) continue;
+      clearInterval(timer);
+      this.intervals.delete(key);
+    }
+    for (const [id, ms] of every) poll(id, ms, () => this.onIntervalTick(id));
+  }
+
+  private onIntervalTick(ruleId: string) {
+    const rule = this.rules.find((r) => r.id === ruleId);
+    if (!rule) return;
+    for (const botId of rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds) {
+      try {
+        this.tryFire(rule, botId, {});
+      } catch (e) {
+        log.error(`Interval rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
+      }
+    }
   }
 
   /** Runs each due clock rule once in its minute, for every bot it belongs to, online or not. */

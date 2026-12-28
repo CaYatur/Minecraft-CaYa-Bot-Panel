@@ -61,6 +61,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
 - **Rules with an advanced flow** were listed with nothing after THEN, and two hints in the English panel were in Turkish.
 - **Stopped bots** kept their memory, about 20 MB each, and their movement timer went on running until the panel was closed. Both end with the bot now.
+- **Rules on a timer or on an item count** started their wait again each time any rule was saved, so an hourly rule could be put off for a whole evening.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
 ## 3.0.10 — 2026-12-22
