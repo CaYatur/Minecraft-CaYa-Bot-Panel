@@ -320,7 +320,8 @@ export async function runSmartCollectDrops(
       continue;
     }
 
-    if (quick) await stepOnto(bot, target, token);
+    // the path ends a block short, too far away to pick anything up
+    await stepOnto(bot, target, token);
     const waitUntil = Date.now() + (quick ? 900 : 2_400);
     let picked = false;
     while (!token.cancelled && Date.now() < waitUntil) {

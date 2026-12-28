@@ -54,6 +54,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
+- **Picking up items** could end a step short of them: the bot stood beside an item until it gave up, and its own furnace or crafting table stayed behind. It steps onto them now.
 - **Dropping and handing over items.** Of 20 items one could stay behind, what the bot threw to a player often flew past, and standing right beside the player it picked its own things up again. The exact number is dropped now, it lands at the player's feet and out of the bot's reach, and the bot waits a moment for somebody who is walking.
 - **Jobs right after joining, a death or a teleport** looked round before the world had come in and ended with nothing done. They wait for it now. Tilling, planting and harvesting that got nothing done count as failed and say why.
 - **Digging out a long area** ended at the edge of what was loaded at the start. The bot goes on to the rest.
