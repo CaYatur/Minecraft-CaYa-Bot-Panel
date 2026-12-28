@@ -419,7 +419,9 @@ async function main() {
       assert("goto is queued", gotoRes.task?.state === "running" || gotoRes.task?.state === "queued", JSON.stringify(gotoRes.task));
       await sleep(1200);
       const during = await getBot(id1);
-      assert("goto is the current task", during.tasks?.current?.type === "goto", JSON.stringify(during.tasks?.current));
+      const underWay = during.tasks?.current?.type === "goto";
+      const past = underWay ? [] : (await req("GET", `/bots/${id1}/tasks/history`)).slice(0, 3);
+      assert("goto is the current task", underWay, JSON.stringify({ from: startPos, target, now: during.runtime?.position, past }));
       await waitFor("bot reaches the goto target", async () => {
         const row = await getBot(id1);
         return dist2d(row.runtime.position, target) <= 3.5 && !row.tasks.current;

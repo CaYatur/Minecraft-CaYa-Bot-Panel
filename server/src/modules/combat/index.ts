@@ -12,6 +12,7 @@ import { stepLookAtEntity } from "../movement/look";
 import { isCalm, isHostileMob, isPlayerEntity } from "./mobs";
 import { aimBow, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling, safeStep } from "./tactics";
 import {
+  canPress,
   distanceEyeToEntity,
   eyePos,
   isModernCombat,
@@ -21,7 +22,7 @@ import {
   randomReactionMs,
   tryRealisticAttack
 } from "./realism";
-import { ThreatBook, type Blow } from "./threats";
+import { aimsAt, ARCHER_RANGE, ThreatBook, type Blow } from "./threats";
 import { isBadCombatHeld, isMeleeWeapon, pickBestWeaponName } from "./weapons";
 
 const DEATH_LOOT_MS = 5 * 60 * 1000;
@@ -1020,14 +1021,16 @@ getRuntime(): CombatRuntime {
     this.pruneUnreachableTargets();
 
     let best: Entity | null = null;
-    let bestD = range + 0.01;
+    let bestD = Infinity;
+    // Who shoots at the bot, or has just hit it, is at it already: waiting until they come near means standing in their arrows.
+    const far = Math.max(range, Math.min(ARCHER_RANGE, this.chaseRange()));
 
     for (const id in bot.entities) {
       const e = bot.entities[id];
       if (!e || e === bot.entity || this.dying.has(e)) continue;
       if (this.isTargetTemporarilyUnreachable(e)) continue;
       const d = bot.entity.position.distanceTo(e.position);
-      if (d > range) continue;
+      if (d > range && (d > far || !(this.threats?.has(e) || aimsAt(e, bot.entity, bot.version)))) continue;
 
       if (isPlayerEntity(e)) {
         if (mode !== "player" && mode !== "all") continue;
@@ -1444,7 +1447,7 @@ getRuntime(): CombatRuntime {
       if (await this.useShieldOrBow(target, token)) continue;
       const reach = this.cfg().reach ?? 3;
       const swingAt = this.chooseSwingTarget(target);
-      if (!inMeleeRange(bot, swingAt, reach)) {
+      if (!inMeleeRange(bot, swingAt, reach) && !canPress(bot, swingAt)) {
         await this.approachEntity(target, Math.max(1, reach - 0.4), token);
         continue;
       }
@@ -1937,11 +1940,11 @@ getRuntime(): CombatRuntime {
             }
           : undefined;
 
-        if (!primaryInRange && !swingInRange) {
+        if (!primaryInRange && !swingInRange && !(swingAt === entity && canPress(bot, entity))) {
           await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }
-        if (!swingInRange) {
+        if (!swingInRange && !canPress(bot, swingAt)) {
           await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }

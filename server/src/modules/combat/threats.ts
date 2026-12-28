@@ -4,6 +4,7 @@ import * as nbt from "prismarine-nbt";
 import { Vec3 } from "vec3";
 import { isHostileMob, isNeutralFighter, isPlayerEntity } from "./mobs";
 import { clearRay } from "./realism";
+import { isDrawing, isShooter } from "./tactics";
 
 /** Who hit whom. The game tells it from 1.19.4 on; before that it is read from who swung, and where they looked. */
 
@@ -29,6 +30,14 @@ export function offAim(from: Entity, to: Entity): number {
   if (n < 0.01) return 0;
   const look = new Vec3(-Math.sin(from.yaw) * Math.cos(from.pitch), Math.sin(from.pitch), -Math.cos(from.yaw) * Math.cos(from.pitch));
   return Math.acos(Math.max(-1, Math.min(1, look.dot(d) / n)));
+}
+
+/** From how far away the archers among the mobs shoot. */
+export const ARCHER_RANGE = 16;
+
+/** Does it draw its bow at that one right now? */
+export function aimsAt(e: Entity, at: Entity, version: string): boolean {
+  return isShooter(e) && isDrawing(e, version) && e.position.distanceTo(at.position) <= ARCHER_RANGE && offAim(e, at) < 0.5;
 }
 
 /** Without a word from the game: somebody who can have done it, or nobody. Never simply the nearest one. */
