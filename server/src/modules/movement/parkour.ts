@@ -221,11 +221,21 @@ function isSolid(bot: Bot, x: number, y: number, z: number): boolean {
   return true;
 }
 
+/** These have no body, but they hold, hurt or drown the bot, or take it elsewhere. */
+const NO_AIR = /water|lava|kelp|seagrass|coral|bubble|frogspawn|vine|web$|powder_snow|fire$|berry|wither_rose|portal|gateway/;
+
+/** Room for a body: also with grass, flowers, a torch or rails in it. A meadow is no row of holes. */
 function isAirish(bot: Bot, x: number, y: number, z: number): boolean {
   const b = bot.blockAt(v3(x, y, z));
   if (!b) return true;
-  const n = b.name.replace(/^minecraft:/, "");
-  return n === "air" || n === "cave_air" || n === "void_air" || n === "light";
+  // older versions call a thin cover of snow a block, but it has no body either
+  return (b.boundingBox === "empty" || /^snow(_layer)?$/.test(b.name)) && !b.shapes?.length && !NO_AIR.test(b.name);
+}
+
+/** Nothing at all there. The checks that also work with parkour switched off ask for this. */
+function isBare(bot: Bot, x: number, y: number, z: number): boolean {
+  const b = bot.blockAt(v3(x, y, z));
+  return !b || /^(minecraft:)?(air|cave_air|void_air|light)$/.test(b.name);
 }
 
 /** Stand on THIS Y — a pit floor 2 down is not "still on the platform". */
@@ -266,6 +276,28 @@ function standYAt(bot: Bot, x: number, yHint: number, z: number, maxDown = 8): n
   }
   if (isPlatformStand(bot, x, yHint + 1, z)) return yHint + 1;
   return null;
+}
+
+/**
+ * Does the ground go on all the way to that cell, in steps the bot walks: one up, three down? Then
+ * there is nothing to jump over: a run-up on a slope flew over the landing and the edge behind it.
+ */
+function groundGoesOn(bot: Bot, from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): boolean {
+  const dx = to.x + 0.5 - from.x;
+  const dz = to.z + 0.5 - from.z;
+  const len = Math.hypot(dx, dz);
+  let y = Math.floor(from.y);
+  let cell = `${Math.floor(from.x)},${Math.floor(from.z)}`;
+  for (let t = 0; t <= len; t += 0.1) {
+    const x = Math.floor(from.x + (dx / len) * t);
+    const z = Math.floor(from.z + (dz / len) * t);
+    if (`${x},${z}` === cell) continue;
+    cell = `${x},${z}`;
+    const next = standYAt(bot, x, y, z, 3);
+    if (next === null) return false;
+    y = next;
+  }
+  return y === to.y;
 }
 
 /** Same-level 1–2 block hops stay on pathfinder. We only take long / down sprint jumps. */
@@ -1078,7 +1110,7 @@ function scanGapFan(
       if (edge < 1 || edge > limit + 0.2) continue;
       const gap = Math.max(2, Math.round(edge));
       const cand: GapLanding = { x: cx, y: sy, z: cz, gap, score: toGoal + edge * 0.15 };
-      if (!best || cand.score < best.score) best = cand;
+      if ((!best || cand.score < best.score) && !groundGoesOn(bot, origin, cand)) best = cand;
     }
   }
   return best;
@@ -1264,6 +1296,7 @@ export function findElevatedApproach(
   // already under/beside the high target.
   if (distGoal > 14) return null;
   const reach = Math.min(radius, Math.max(6, Math.ceil(distGoal + 4)));
+  const isStand = (x: number, y: number, z: number) => isSolid(bot, x, y - 1, z) && isBare(bot, x, y, z) && isBare(bot, x, y + 1, z);
   let best: { x: number; y: number; z: number; score: number } | null = null;
   for (let dx = -reach; dx <= reach; dx++) {
     for (let dz = -reach; dz <= reach; dz++) {
@@ -1271,12 +1304,12 @@ export function findElevatedApproach(
       const x = Math.floor(goal.x) + dx;
       const z = Math.floor(goal.z) + dz;
       for (const y of [py, py - 1]) {
-        if (!isPlatformStand(bot, x, y, z)) continue;
+        if (!isStand(x, y, z)) continue;
         let n = 0;
-        if (isPlatformStand(bot, x + 1, y, z)) n++;
-        if (isPlatformStand(bot, x - 1, y, z)) n++;
-        if (isPlatformStand(bot, x, y, z + 1)) n++;
-        if (isPlatformStand(bot, x, y, z - 1)) n++;
+        if (isStand(x + 1, y, z)) n++;
+        if (isStand(x - 1, y, z)) n++;
+        if (isStand(x, y, z + 1)) n++;
+        if (isStand(x, y, z - 1)) n++;
         const distP = Math.hypot(x + 0.5 - goal.x, z + 0.5 - goal.z);
         const distB = Math.hypot(x + 0.5 - bx, z + 0.5 - bz);
         if (distP < 2.3 && n <= 2) continue;
@@ -1719,8 +1752,8 @@ export async function executeGapJump(
     const crossed = (p: { x: number; z: number }) => p.x * dir.ux + p.z * dir.uz >= landProj - 0.8 && landProj > startProj;
     // A short hop down onto a beam: a sprint jump flew right over it (issue #34).
     const gentle = drop >= 1.5 && g <= 2;
-    // nothing behind the landing: a pillar, a beam end
-    const narrow = !isPlatformStand(bot, landing.x + Math.round(dir.ux), landing.y, landing.z + Math.round(dir.uz));
+    // nothing behind the landing, or one block only: a sprint jump over a short gap comes down there and runs off it
+    const narrow = [1, 2].some((n) => !isPlatformStand(bot, landing.x + Math.round(dir.ux * n), landing.y, landing.z + Math.round(dir.uz * n)));
     let planned: boolean | "none" | null = null;
     if (narrow) {
       // The keys have to change in the right step of the flight here, and the loop below looks every
@@ -2424,8 +2457,8 @@ async function exitLadderTop(bot: Bot): Promise<void> {
     [-1, -1]
   ] as const) {
     if (!isSolid(bot, fx + dx, fy - 1, fz + dz)) continue;
-    if (!isAirish(bot, fx + dx, fy, fz + dz)) continue;
-    if (!isAirish(bot, fx + dx, fy + 1, fz + dz)) continue;
+    if (!isBare(bot, fx + dx, fy, fz + dz)) continue;
+    if (!isBare(bot, fx + dx, fy + 1, fz + dz)) continue;
     lands.push({ dx, dz, score: Math.abs(dx) + Math.abs(dz) });
   }
   lands.sort((a, b) => a.score - b.score);

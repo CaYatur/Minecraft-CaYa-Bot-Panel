@@ -10,7 +10,7 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
+import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { runFollow } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
@@ -844,6 +844,54 @@ async function main() {
       return bot.entity.position.x;
     };
     assert("a stop at the edge of a block does not push the bot off it", stopAt([[0, -1, 0]]) === 1.2 && stopAt([[0, -1, 0], [1, -1, 0]]) === 1.5);
+  }
+
+  {
+    // The player stands a few blocks on. Is there a gap to jump, or ground to walk on?
+    const hop = async (cells: Cell[], player: [number, number, number]) => {
+      const bot = botIn(cells, [-0.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      for (let i = 0; i < 3; i++) tick();
+      const quiet = () => {};
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: {} }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      let jumped: boolean | undefined;
+      const to = { position: { x: player[0] + 0.5, y: player[1] + 64, z: player[2] + 0.5 } };
+      const work = tryJumpAcrossToPlayer(instance, to, { cancelled: false } as never, quiet, { force: true }).then((r) => (jumped = r));
+      let low = 0;
+      for (let t = 0, rest = 0; t < 500 && rest < 15; t++) {
+        tick();
+        if (jumped !== undefined) rest++;
+        low = Math.min(low, live.entity.position.y - 64);
+        live.emit("physicsTick");
+        mock.timers.tick(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      mock.timers.reset();
+      return { jumped, low, x: +live.entity.position.x.toFixed(2) };
+    };
+    const lawn = (x0: number, x1: number, y = -1, z1 = 1) => Array.from({ length: z1 + 2 }, (_, i) => row(x0, x1, y, i - 1, "grass_block")).flat();
+    const stayed = (r: { jumped?: boolean; x: number }) => r.jumped === false && r.x === -0.5;
+    const meadow = await hop([...lawn(-4, 4), [0, 0, 0, "short_grass"], [1, 0, 0, "poppy"], [2, 0, 0, "torch"]], [4, 0, 0]);
+    const slope = await hop([...lawn(-4, 0), ...lawn(1, 5, -2, 3)], [4, -1, 2]);
+    assert("no run-up where the ground goes on: over grass and flowers, or a step down", stayed(meadow) && stayed(slope), JSON.stringify([meadow, slope]));
+    const gaps = [];
+    for (const [free, plant] of [[2, "short_grass"], [3, "short_grass"], [3, "snow[layers=1]"]] as const)
+      gaps.push(await hop([...lawn(-5, 0), ...lawn(free + 1, free + 6), [0, 0, 0, plant], [free + 1, 0, 0, plant], [free + 2, 0, 0, plant]], [free + 3, 0, 0]));
+    assert("a real gap is jumped, whatever grows at its edges", gaps.every((r, i) => r.jumped === true && r.low === 0 && r.x > [2, 3, 3][i]! + 0.7), JSON.stringify(gaps));
+    // below 1.20 or so the thin snow cover counts as a block, though it has no body
+    const [now, blocks, makes] = [VERSION, registry, Block];
+    VERSION = "1.16.5";
+    registry = require("prismarine-registry")(VERSION);
+    Block = require("prismarine-block")(registry);
+    const covered = (x0: number, x1: number) => [...lawn(x0, x1), ...[-1, 0, 1].flatMap((z) => row(x0, x1, 0, z, "snow[layers=1]"))];
+    const winter = await hop([...covered(-5, 0), ...covered(4, 9)], [6, 0, 0]);
+    [VERSION, registry, Block] = [now, blocks, makes];
+    assert("the same in thin snow on an older version", winter.jumped === true && winter.low === 0 && winter.x > 3.7, JSON.stringify(winter));
+    const short = await hop([...row(-5, 0), ...row(3, 4)], [4, 0, 0]);
+    assert("and onto a landing two deep without running off its end", short.jumped === true && short.low === 0 && short.x > 2.7 && short.x < 5.3, JSON.stringify(short));
   }
 
   {
