@@ -21,7 +21,7 @@ import {
   randomReactionMs,
   tryRealisticAttack
 } from "./realism";
-import { ThreatBook, type Blow } from "./threats";
+import { aimsAt, ARCHER_RANGE, ThreatBook, type Blow } from "./threats";
 import { isBadCombatHeld, isMeleeWeapon, pickBestWeaponName } from "./weapons";
 
 const DEATH_LOOT_MS = 5 * 60 * 1000;
@@ -1020,14 +1020,16 @@ getRuntime(): CombatRuntime {
     this.pruneUnreachableTargets();
 
     let best: Entity | null = null;
-    let bestD = range + 0.01;
+    let bestD = Infinity;
+    // Who shoots at the bot, or has just hit it, is at it already: waiting until they come near means standing in their arrows.
+    const far = Math.max(range, Math.min(ARCHER_RANGE, this.chaseRange()));
 
     for (const id in bot.entities) {
       const e = bot.entities[id];
       if (!e || e === bot.entity || this.dying.has(e)) continue;
       if (this.isTargetTemporarilyUnreachable(e)) continue;
       const d = bot.entity.position.distanceTo(e.position);
-      if (d > range) continue;
+      if (d > range && (d > far || !(this.threats?.has(e) || aimsAt(e, bot.entity, bot.version)))) continue;
 
       if (isPlayerEntity(e)) {
         if (mode !== "player" && mode !== "all") continue;
