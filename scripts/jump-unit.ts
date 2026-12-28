@@ -10,7 +10,7 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
+import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { runFollow } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
@@ -877,6 +877,12 @@ async function main() {
     const meadow = await hop([...lawn(-4, 4), [0, 0, 0, "short_grass"], [1, 0, 0, "poppy"], [2, 0, 0, "torch"]], [4, 0, 0]);
     const slope = await hop([...lawn(-4, 0), ...lawn(1, 5, -2, 3)], [4, -1, 2]);
     assert("no run-up where the ground goes on: over grass and flowers, or a step down", stayed(meadow) && stayed(slope), JSON.stringify([meadow, slope]));
+    const goesOn = (cells: Cell[], to: [number, number, number]) => groundGoesOn(botIn(cells, [0.5, 0, 0.5]) as never, { x: 0.5, y: 64, z: 0.5 }, { x: to[0], y: to[1] + 64, z: to[2] });
+    const flat = lawn(-4, 5);
+    const pit = (deep: number) => [...lawn(-4, 1), ...lawn(2, 2, -1 - deep), ...lawn(3, 5)];
+    const ground = [goesOn(flat, [4, 0, 0]), goesOn([...flat, [2, 0, 0, "short_grass"]], [4, 0, 0]), goesOn(pit(1), [4, 0, 0]), goesOn([...lawn(-4, 1), ...lawn(2, 5, -3)], [4, -2, 0])];
+    const holes = [goesOn(pit(2), [4, 0, 0]), goesOn(pit(40), [4, 0, 0]), goesOn([...flat, [2, 0, 0, "oak_fence"]], [4, 0, 0]), goesOn([...flat, [2, 0, 0], [2, 1, 0]], [4, 0, 0])];
+    assert("ground goes on over a shallow hole and down a ledge, not over a pit, a fence or a wall", ground.every(Boolean) && !holes.some(Boolean), JSON.stringify([ground, holes]));
     const gaps = [];
     for (const [free, plant] of [[2, "short_grass"], [3, "short_grass"], [3, "snow[layers=1]"]] as const)
       gaps.push(await hop([...lawn(-5, 0), ...lawn(free + 1, free + 6), [0, 0, 0, plant], [free + 1, 0, 0, plant], [free + 2, 0, 0, plant]], [free + 3, 0, 0]));

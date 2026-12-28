@@ -224,18 +224,18 @@ function isSolid(bot: Bot, x: number, y: number, z: number): boolean {
 /** These have no body, but they hold, hurt or drown the bot, or take it elsewhere. */
 const NO_AIR = /water|lava|kelp|seagrass|coral|bubble|frogspawn|vine|web$|powder_snow|fire$|berry|wither_rose|portal|gateway/;
 
+/** Nothing at all there. The checks that also work with parkour switched off ask for this. */
+function isBare(bot: Bot, x: number, y: number, z: number): boolean {
+  const b = bot.blockAt(v3(x, y, z));
+  return !b || /^(minecraft:)?(air|cave_air|void_air|light)$/.test(b.name);
+}
+
 /** Room for a body: also with grass, flowers, a torch or rails in it. A meadow is no row of holes. */
 function isAirish(bot: Bot, x: number, y: number, z: number): boolean {
   const b = bot.blockAt(v3(x, y, z));
   if (!b) return true;
   // older versions call a thin cover of snow a block, but it has no body either
   return (b.boundingBox === "empty" || /^snow(_layer)?$/.test(b.name)) && !b.shapes?.length && !NO_AIR.test(b.name);
-}
-
-/** Nothing at all there. The checks that also work with parkour switched off ask for this. */
-function isBare(bot: Bot, x: number, y: number, z: number): boolean {
-  const b = bot.blockAt(v3(x, y, z));
-  return !b || /^(minecraft:)?(air|cave_air|void_air|light)$/.test(b.name);
 }
 
 /** Stand on THIS Y — a pit floor 2 down is not "still on the platform". */
@@ -282,7 +282,7 @@ function standYAt(bot: Bot, x: number, yHint: number, z: number, maxDown = 8): n
  * Does the ground go on all the way to that cell, in steps the bot walks: one up, three down? Then
  * there is nothing to jump over: a run-up on a slope flew over the landing and the edge behind it.
  */
-function groundGoesOn(bot: Bot, from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): boolean {
+export function groundGoesOn(bot: Bot, from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): boolean {
   const dx = to.x + 0.5 - from.x;
   const dz = to.z + 0.5 - from.z;
   const len = Math.hypot(dx, dz);
@@ -294,7 +294,8 @@ function groundGoesOn(bot: Bot, from: { x: number; y: number; z: number }, to: {
     if (`${x},${z}` === cell) continue;
     cell = `${x},${z}`;
     const next = standYAt(bot, x, y, z, 3);
-    if (next === null) return false;
+    // a fence is no step up
+    if (next === null || bot.blockAt(v3(x, next - 1, z))?.shapes?.some((s) => s[4]! > 1)) return false;
     y = next;
   }
   return y === to.y;
