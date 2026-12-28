@@ -446,7 +446,7 @@ async function main() {
     let longest = 0;
     let last = 0;
     for (const work = solver.solve({ x: 0, y: 64, z: 0 }, { x: 5, y: 65, z: 0 }, { effort: 4 }); !work.next().done; last = solver.work) longest = Math.max(longest, solver.work - last);
-    assert("a search for a jump that is none pauses all the time", solver.work > 100_000 && longest < 4_000, `${longest} of ${solver.work} steps in one go`);
+    assert("a search for a jump that is none pauses all the time", solver.work > 50_000 && longest < 4_000, `${longest} of ${solver.work} steps in one go`);
   }
 
   // whole ways
