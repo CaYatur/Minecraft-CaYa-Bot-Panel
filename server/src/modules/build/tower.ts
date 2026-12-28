@@ -143,6 +143,8 @@ function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<str
 export type Sees = (feet: Cell) => number | null;
 /** Extra effort of a cell that sees the target from its very middle only: the bot rarely stands that exactly. */
 export const SHAKY = 10;
+/** And of one in a pit: the bot jumps in there, and has to build a way out again. */
+const PIT = 16;
 
 /**
  * Where to walk so the target comes within reach (or can be clicked, with `sees`): the nearest cell on foot,
@@ -155,6 +157,8 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: R
   const queue: Cell[] = [from];
   const seen = new Set([key(from)]);
   const steps = [0];
+  /** a jump down lies on the way there, which the bot does not get up again */
+  const down = [false];
   let open = false;
   let best: Cell | null = null;
   let bestCost = Infinity;
@@ -165,7 +169,8 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: R
     if (!inside && far <= (sees ? SIGHT : REACH) && !avoid?.has(cellKey(c)) && !world.door?.(c.x, c.y, c.z)) {
       const effort = sees ? sees(c) : 0;
       // from the edge of its reach the bot gets few of the blocks around
-      const cost = effort === null ? Infinity : steps[i]! + effort + (sees ? Math.max(0, far - 3) * 2 : 0);
+      let cost = effort === null ? Infinity : steps[i]! + effort + (sees ? Math.max(0, far - 3) * 2 : 0);
+      if (down[i] && cost < bestCost && isShutIn(world, c, 6)) cost += PIT;
       if (cost < bestCost) {
         best = c;
         bestCost = cost;
@@ -182,6 +187,7 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: R
       seen.add(key(next));
       queue.push(next);
       steps.push(steps[i]! + 1);
+      down.push(down[i]! || c.y - next.y > 1);
     }
   }
   return best ?? (open ? "unknown" : "none");

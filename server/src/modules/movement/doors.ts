@@ -411,6 +411,37 @@ function pathfinderHasGoal(bot: Bot): boolean {
   }
 }
 
+/** Bots that turn to a door on their way to click it, and bots that go through one on purpose. */
+const turning = new WeakSet<Bot>();
+const passing = new WeakSet<Bot>();
+/** A click on a door was begun and may not be made yet. */
+export const isClickingDoor = (bot: Bot): boolean => turning.has(bot) || passing.has(bot);
+
+/**
+ * Clicks a door on the way, or the button for it. The head needs up to a second to turn there, and when the walk
+ * ends meanwhile the click would only leave a door open that nobody goes through: then it is not made.
+ */
+async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<ReturnType<Bot["blockAt"]>>): Promise<void> {
+  if (turning.has(bot)) return;
+  turning.add(bot);
+  const at = block.position.offset(0.5, 0.5, 0.5);
+  try {
+    await bot.lookAt(at, false);
+    if (!pathfinderHasGoal(bot)) return;
+    noteDoorToggle(bot, door);
+    // the walk has turned the head back already: the click must not wait for it a second time
+    const { yaw, pitch } = bot.entity;
+    void bot.lookAt(at, true);
+    const click = bot.activateBlock(block);
+    void bot.look(yaw, pitch, true);
+    await click;
+  } catch {
+    /* the next step tries it again */
+  } finally {
+    turning.delete(bot);
+  }
+}
+
 /**
  * The next step is up into a doorway one block higher, or a jump over a gap into one. That door is out of
  * the usual range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
@@ -517,8 +548,7 @@ export function installDoorMovementAssist(bot: Bot): void {
       const raised = nextDoor && entity.onGround ? raisedDoor(bot, next!) : null;
       if (raised && now - lastActivateAt >= ACTIVATE_COOLDOWN_MS && !isDoorOnCooldown(bot, raised.position, now)) {
         lastActivateAt = now;
-        noteDoorToggle(bot, raised.position, now);
-        void bot.activateBlock(raised).catch(() => {});
+        void clickOnTheWay(bot, raised.position, raised);
       }
       return;
     }
@@ -540,16 +570,15 @@ export function installDoorMovementAssist(bot: Bot): void {
     const travel = travelThroughDoor(bot, target, lastPath);
     if (!isTrap && !isIronDoorBlock(target) && now - lastActivateAt >= ACTIVATE_COOLDOWN_MS && shouldToggleDoor(bot, target, travel)) {
       lastActivateAt = now;
-      noteDoorToggle(bot, target.position, now);
-      void bot.activateBlock(target).catch(() => {});
+      void clickOnTheWay(bot, target.position, target);
     }
     if (isIronDoorBlock(target) && propsOf(target).open !== true && now - lastActivateAt >= 650) {
       const ctrl = findDoorControl(bot, target);
       if (ctrl) {
         lastActivateAt = now;
-        noteDoorToggle(bot, target.position, now);
         const kind = controlKind(ctrl.name);
         if (kind === "plate") {
+          noteDoorToggle(bot, target.position, now);
           try {
             void bot.lookAt(ctrl.position.offset(0.5, 0.2, 0.5), true);
             bot.setControlState("forward", true);
@@ -558,7 +587,7 @@ export function installDoorMovementAssist(bot: Bot): void {
             /* */
           }
         } else {
-          void bot.activateBlock(ctrl).catch(() => {});
+          void clickOnTheWay(bot, target.position, ctrl);
         }
       }
     }
@@ -675,6 +704,17 @@ async function walkThroughDoorway(bot: Bot, door: NonNullable<ReturnType<Bot["bl
  * the clear side of the cell. Reversed and maze doors may need to be closed.
  */
 export async function tryPassNearbyDoor(instance: BotInstance, radius = 2.8): Promise<boolean> {
+  const bot = instance.bot;
+  if (!bot) return false;
+  passing.add(bot);
+  try {
+    return await passNearbyDoor(instance, radius);
+  } finally {
+    passing.delete(bot);
+  }
+}
+
+async function passNearbyDoor(instance: BotInstance, radius: number): Promise<boolean> {
   const bot = instance.bot;
   if (!bot || instance.status !== "online" || !bot.entity) return false;
   const door = findNearbyDoor(bot, radius, { includeOpen: true, doorsAndGatesOnly: true });

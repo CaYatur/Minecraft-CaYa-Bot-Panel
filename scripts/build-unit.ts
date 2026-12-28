@@ -49,6 +49,7 @@ import {
 import { installBlockCache } from "../server/src/core/blockCache";
 import { handUser, takeHand, withHand } from "../server/src/core/hand";
 import { installOldDoors } from "../server/src/core/oldDoors";
+import { installDoorMovementAssist } from "../server/src/modules/movement/doors";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
@@ -57,7 +58,7 @@ import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } fr
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, closeOpened, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -133,6 +134,21 @@ function towers() {
   assert("a place that surely sees the block is worth some steps", typeof sure === "object" && sure.x >= 5, JSON.stringify(sure));
   const only = findStand(world([]), { x: 5, y: 4, z: 0 }, me, undefined, (c) => (c.x < 5 ? SHAKY : null));
   assert("without one the other place will do", typeof only === "object" && only.x < 5, JSON.stringify(only));
+  // the bot stands two blocks up, on wide ground with a pit in it or on a terrace
+  const raised = (free: (x: number, z: number) => boolean) => {
+    const cells: Array<[number, number, number]> = [];
+    for (let x = -9; x <= 12; x++) for (let z = -9; z <= 9; z++) if (!free(x, z)) cells.push([x, 0, z], [x, 1, z]);
+    return world(cells);
+  };
+  const sight = (c: { x: number; z: number }) => (!c.z && (c.x === 3 || c.x === 7) ? 0 : null);
+  const from = { x: 0, y: 2, z: 0 };
+  const pit = raised((x, z) => x >= 2 && x <= 4 && Math.abs(z) <= 1);
+  const besidePit = findStand(pit, { x: 5, y: 2, z: 0 }, from, undefined, sight);
+  assert("nobody jumps into a pit for a click that can be made from beside it", typeof besidePit === "object" && besidePit.x === 7 && besidePit.y === 2, JSON.stringify(besidePit));
+  const inPit = findStand(pit, { x: 5, y: 2, z: 0 }, from, undefined, (c) => (!c.z && c.x === 3 ? 0 : null));
+  assert("only when there is no other place", typeof inPit === "object" && inPit.x === 3 && inPit.y === 0, JSON.stringify(inPit));
+  const terrace = findStand(raised((x) => x >= 2), { x: 5, y: 2, z: 0 }, from, undefined, sight);
+  assert("a jump down from a terrace is no such thing", typeof terrace === "object" && terrace.x === 3 && terrace.y === 0, JSON.stringify(terrace));
   assert("and so it is with towers", towerSpots(world([]), target, me, 2, (c) => (c.x > target.x ? 0 : SHAKY)).every((s) => s.x > target.x) && towerSpots(world([]), target, me, 2, () => SHAKY).length === 2);
 
   {
@@ -187,6 +203,8 @@ function sight() {
   assert("the top of a slab is in the middle of its cell", sees(2, 0, 0, [0, 1, 0], slab)?.y === 0.5 && !pointOnSide(slab, eye, { x: 2, y: 0, z: 0 }, [-1, 0, 0], { 1: [0.5, 1] }));
   const fence = world({ "2,0,0": [[0.375, 0, 0.375, 0.625, 1.5, 0.625]] });
   assert("a fence ends at its cell for the eyes", sees(2, 0, 0, [0, 1, 0], fence)?.y === 1);
+  const touching = [world({ "1,0,2": cube, "2,0,1": cube }), world({ "1,0,1": cube, "2,0,1": cube, "1,0,2": cube })];
+  assert("nothing is seen through the edge where two blocks touch, however exactly the bot stands", touching.every((w) => !sees(2, -1, 2, [0, 1, 0], w)) && Boolean(sees(2, -1, 2, [0, 1, 0], world({ "2,0,1": cube }))));
 
   const looks = (dir: string, pitch: number, off: number, by: number) => lookFits({ yaw: yawOfCardinal(dir), tolerance: 0.7, pitch }, yawOfCardinal(dir) + off, by);
   assert("a look a little beside the direction still counts", looks("east", 0, 0.5, 0.2) && !looks("east", 0, 0.8, 0) && !looks("east", 0, 0, 0.9));
@@ -268,6 +286,39 @@ async function placing() {
   assert("the top of a wall is reached with a jump", y2.join() === "placed,oak_planks" && jump.w.stats.refused === 0 && jump.w.stats.placed === 1, `${y2} ${JSON.stringify(jump.w.stats)}`);
   assert("a higher one from a tower beside it", y3.join() === "placed,oak_planks" && high.w.stats.refused === 0 && high.w.stats.placed > 1, `${y3} ${JSON.stringify(high.w.stats)}`);
 
+  // the last walk was about to click a gate when it ended, and the click comes a moment later
+  const gate = fakeWorld();
+  for (const x of [-1, 1]) for (const y of [64, 65]) gate.set(x, y, 0, "stone");
+  gate.set(0, 64, 0, "oak_fence_gate", { facing: "south", open: "false" });
+  gate.bot.entity.position = new Vec3(0.5, 64, 1.5);
+  installDoorMovementAssist(gate.bot as never);
+  const click = gate.bot.activateBlock.bind(gate.bot);
+  gate.bot.activateBlock = async (ref, face, spot) => {
+    if (!face) await sleep(150);
+    await click(ref, face ?? new Vec3(0, 1, 0), spot ?? new Vec3(0.5, 0.5, 0.5));
+  };
+  gate.bot.pathfinder.goal = { x: 0.5, y: 64, z: -2.5 };
+  gate.bot.emit("path_update", { path: [{ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 64, z: -0.5 }] });
+  await sleep(40);
+  gate.bot.pathfinder.goal = null;
+  await closeOpened(gate.instance as never, [{ wx: 0, wy: 64, wz: 0, name: "oak_fence_gate", props: { facing: "south", open: false } }], token, new ScaffoldTracker());
+  await sleep(250);
+  assert("a gate that opens only after the last walk is shut again too", String(gate.get(0, 64, 0).getProperties().open) === "false" && gate.stats.used === 2, `${gate.get(0, 64, 0).getProperties().open} after ${gate.stats.used} clicks`);
+
+  // closed in on all sides, and a walk ends a little beside the middle of a cell
+  const shut = server({ items: { oak_log: 4, dirt: 16 } }, (w) => {
+    for (let y = 64; y <= 66; y++) for (const [x, z] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) w.set(x!, y, z!, "stone");
+    for (const y of [64, 65]) w.set(0, y, 0, "stone");
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) w.set(x, 67, z, "oak_planks");
+    w.bot.entity.position = new Vec3(-2.5, 64, -1.5);
+  });
+  let walks = 0;
+  shut.w.bot.on("goal_reached", () => {
+    walks++;
+    shut.w.bot.entity.position = shut.w.bot.entity.position.offset(0.08, 0, -0.05);
+  });
+  assert("for a block that is closed in the bot does not go round and round", (await shut.put(0, 0, { axis: "z" }, "oak_log", 66)) === "placed" && shut.is(0, 0, { axis: "z" }, 66) && walks === 0 && shut.w.stats.placed === 1, `${walks} walks ${JSON.stringify(shut.w.stats)}`);
+
   // a server that refuses what is clicked while walking gets only clicks from a bot that stands
   const strider = fakeWorld({ items: { oak_planks: 16 }, refuse: () => true });
   await strider.bot.equip({ name: "oak_planks" });
@@ -277,6 +328,27 @@ async function placing() {
   await passing(0);
   await passing(-1);
   assert("clicks while walking stop where they are refused", first && !mayPlace(true) && mayPlace(false) && strider.stats.refused === 2, `${first} ${mayPlace(true)} ${JSON.stringify(strider.stats)}`);
+
+  // the legs go where the head looks: a click to the side made a jump go to the side, and into a hole
+  const onItsWay = async (x: number, z: number, before: (bot: ReturnType<typeof fakeWorld>["bot"]) => void = () => {}) => {
+    const w = fakeWorld({ items: { oak_planks: 16 } });
+    const { bot } = w;
+    await bot.equip({ name: "oak_planks" });
+    for (const key of ["forward", "sprint"]) bot.setControlState(key, true); // north, where it looks
+    before(bot);
+    const placed = (await placeBlockAt(w.instance as never, x, 64, z, "oak_planks", token, new ScaffoldTracker(), { skipPath: true, softSettle: true })) === "placed";
+    return `${placed ? "placed" : "not placed"}, ${bot.controlState.forward ? "goes on" : "lets go"}`;
+  };
+  const ahead = await onItsWay(-3, -3);
+  const aside = [await onItsWay(0, 0), await onItsWay(-3, 3)];
+  assert("a click ahead on the way leaves the walking keys alone", ahead === "placed, goes on", ahead);
+  assert("for one to the side they are let go, or the bot walks there", aside.every((a) => a === "placed, lets go"), aside.join(" | "));
+  const busy = [
+    await onItsWay(0, 0, (bot) => bot.setControlState("jump", true)),
+    await onItsWay(0, 0, (bot) => (bot.entity.onGround = false)),
+    await onItsWay(0, 0, (bot) => Object.assign(bot, { targetDigBlock: {} }))
+  ];
+  assert("in a jump, a fall or a dig the bot clicks nothing on its way", busy.every((a) => a === "not placed, goes on"), busy.join(" | "));
 
   const wet = fakeWorld({});
   for (const [x, z] of [[-4, 0], [-2, 0], [-3, -1], [-3, 1]]) wet.set(x!, 64, z!, "water");
