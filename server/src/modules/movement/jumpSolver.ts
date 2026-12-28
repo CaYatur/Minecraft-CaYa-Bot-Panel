@@ -746,6 +746,10 @@ export class JumpSolver {
   private readonly jumpSpeed: number;
   /** counts physics ticks, for tests and tuning */
   work = 0;
+  /** The search ended because it took too long: finding nothing does not say then that there is nothing. */
+  get gaveUp(): boolean {
+    return this.work > MOST_WORK;
+  }
 
   constructor(
     private readonly bot: Bot,

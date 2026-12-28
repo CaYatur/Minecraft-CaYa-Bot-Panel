@@ -138,6 +138,63 @@ export function leapKey(from: Floor, to: Floor): string {
   return `${from.cx},${from.y},${from.cz}>${to.cx},${to.y},${to.cz}`;
 }
 
+/** A refusal holds this long at most, ms. */
+const REFUSED_MS = 60_000;
+/** One of a search that gave up holds this long, and twice as long each time it gives up again. */
+const GAVE_UP_MS = 10_000;
+const MOST_REFUSALS = 400;
+interface Refusal {
+  effort: number;
+  /** what the answer hung on */
+  given: string;
+  /** the search gave up this many times in a row without an answer */
+  gaveUp: number;
+  until: number;
+}
+const refusals = new WeakMap<Bot, Map<string, Refusal>>();
+const refusalKey = (from: Floor, to: Floor) => `${leapKey(from, to)}${from.rungs ? "^" : ""}${to.rungs ? "*" : ""}`;
+
+/** Everything the planner's answer hangs on: the blocks round run-up, flight and landing, and how fast and high the bot is. */
+function givenFor(bot: Bot, terrain: Terrain, from: Floor, to: Floor): string {
+  let blocks = 17;
+  for (let y = Math.floor(Math.min(from.h, to.h)) - 2; y <= Math.floor(Math.max(from.h, to.h)) + 3; y++)
+    for (let z = Math.min(from.cz, to.cz) - 3; z <= Math.max(from.cz, to.cz) + 3; z++)
+      for (let x = Math.min(from.cx, to.cx) - 3; x <= Math.max(from.cx, to.cx) + 3; x++) {
+        const block = terrain.cell(x, y, z).block as { stateId?: number; type?: number } | null;
+        blocks = (Math.imul(blocks, 31) + (block?.stateId ?? block?.type ?? -1)) | 0;
+      }
+  const e = bot.entity as unknown as {
+    effects?: Record<string, { id: number; amplifier: number }>;
+    attributes?: Record<string, { value: number; modifiers?: Array<{ uuid?: unknown; id?: unknown; amount: number }> }>;
+  };
+  const means = Object.values(e.effects ?? {}).map((x) => `${x.id}:${x.amplifier}`);
+  for (const [name, a] of Object.entries(e.attributes ?? {}))
+    if (/speed|jump|gravity|step|scale/i.test(name)) means.push(name, `${a.value}`, ...(a.modifiers ?? []).filter((m) => !/sprint/i.test(`${m.uuid ?? m.id}`)).map((m) => `${m.amount}`));
+  return `${blocks} ${means.join(" ")}`;
+}
+
+/**
+ * There is no such jump, the planner tried this hard. A bot that follows asks for the same few jumps
+ * again every second while the player stands somewhere out of its reach, and each answer takes long.
+ */
+export function refuse(bot: Bot, terrain: Terrain, from: Floor, to: Floor, effort: number, gaveUp = false): void {
+  let known = refusals.get(bot);
+  if (!known) refusals.set(bot, (known = new Map()));
+  const key = refusalKey(from, to);
+  const before = known.get(key);
+  const given = givenFor(bot, terrain, from, to);
+  const times = gaveUp ? (before?.given === given ? before.gaveUp : 0) + 1 : 0;
+  known.delete(key);
+  known.set(key, { effort, given, gaveUp: times, until: Date.now() + (gaveUp ? Math.min(REFUSED_MS, GAVE_UP_MS * 2 ** (times - 1)) : REFUSED_MS) });
+  if (known.size > MOST_REFUSALS) known.delete(known.keys().next().value!);
+}
+
+/** Did the planner find no such jump a moment ago, with everything as it is now? */
+export function isRefused(bot: Bot, terrain: Terrain, from: Floor, to: Floor, effort: number): boolean {
+  const r = refusals.get(bot)?.get(refusalKey(from, to));
+  return r !== undefined && r.effort >= effort && Date.now() < r.until && r.given === givenFor(bot, terrain, from, to);
+}
+
 /** Ground to stand on around the bot. */
 export class Floors {
   readonly terrain: Terrain;
@@ -254,6 +311,10 @@ export class JumpRouter extends Floors {
   /** jumps that turned out impossible, as "from>to" cells */
   private readonly struck = new Set<string>();
   private readonly plans = new Map<string, JumpPlan>();
+  /** how hard the planner tries in this round of the search */
+  private effort = 1;
+  /** the last plan was given up, not refused */
+  private gaveUp = false;
   /** ms the plans took so far, and what they would have taken a quick computer */
   private planMs = 0;
   private fairMs = 0;
@@ -356,6 +417,10 @@ export class JumpRouter extends Floors {
       if (way - 1.75 > most) return false;
       const key = leapKey(from, to);
       if (this.struck.has(key) || this.options.avoid?.has(key)) return false;
+      if (isRefused(this.bot, this.terrain, from, to, this.effort)) {
+        this.strike(from, to);
+        return false;
+      }
       const straight = Math.hypot(dx, dz);
       const travel = Math.max(need, way > straight + 0.9 ? way - 1.3 : 0);
       const hard = travel / most;
@@ -426,6 +491,7 @@ export class JumpRouter extends Floors {
       const r = work.next();
       this.planMs += performance.now() - t;
       this.fairMs += (solver.work - tried) / TICKS_PER_MS;
+      this.gaveUp = solver.gaveUp;
       if (r.done) return r.value;
       yield;
     }
@@ -459,6 +525,7 @@ export class JumpRouter extends Floors {
     const start = under ? new Vec3(under.cx + 0.5, under.y, under.cz + 0.5) : inWorld(here);
     const m = this.movements();
     for (const effort of [1, 4]) {
+      this.effort = effort;
       if (effort > 1) this.struck.clear();
       for (;;) {
         let path: Node[] | null = null;
@@ -494,6 +561,7 @@ export class JumpRouter extends Floors {
           }
           if (plan) this.plans.set(key, plan);
           else {
+            refuse(this.bot, this.terrain, from, to, effort, this.gaveUp);
             this.strike(from, to);
             good = false;
             break;

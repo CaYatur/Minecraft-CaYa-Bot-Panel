@@ -675,6 +675,89 @@ async function main() {
   }
 
   {
+    // The player stands where no jump gets: a follower asks for the same few jumps every second.
+    const near = [...row(-4, 0), ...row(6, 11)];
+    const { live: asker, tick: step } = alive(botIn(near, [-1.5, 0, 0.5]));
+    const bot = asker as never as ReturnType<typeof botIn>;
+    pathfinder(bot as never);
+    const quiet = () => {};
+    const instance = { bot, status: "online", controlEpoch: 0, config: { movement: {} }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+    const { solve } = JumpSolver.prototype;
+    const gaveUp = Object.getOwnPropertyDescriptor(JumpSolver.prototype, "gaveUp")!;
+    let searches = 0;
+    let atStart = quiet;
+    JumpSolver.prototype.solve = function (...a: Parameters<typeof solve>) {
+      searches++;
+      atStart();
+      return solve.apply(this, a);
+    };
+    const ask = async (token = { cancelled: false }) => {
+      const before = searches;
+      let answer: unknown;
+      const work = takePlannedJump(instance, { x: 6, y: 64, z: 0 }, token as never).then((r) => (answer = r));
+      for (let t = 0; t < 400 && answer === undefined; t++) {
+        step();
+        asker.emit("physicsTick");
+        await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      return { answer, searches: searches - before };
+    };
+    const now = Date.now;
+    let later = 0;
+    Date.now = () => now() + later;
+    const off = { cancelled: false };
+    atStart = () => (off.cancelled = true);
+    const calledOff = await ask(off);
+    atStart = quiet;
+    const first = await ask();
+    assert("a jump whose search was called off is no jump that does not exist", calledOff.answer === false && first.answer === "none" && first.searches === 3, JSON.stringify([calledOff, first]));
+    const again = await ask();
+    assert("a jump that does not exist is not searched for again", again.answer === "none" && again.searches === 0, JSON.stringify(again));
+    Object.assign(bot.entity, { effects: { "2": { id: 2, amplifier: 0, duration: 600 } } });
+    const slower = await ask();
+    Object.assign(bot.entity, { effects: {} });
+    later = 61_000;
+    const muchLater = await ask();
+    assert("until the bot is faster or slower, or a minute has passed", slower.searches === 3 && muchLater.searches === 3, JSON.stringify([slower, muchLater]));
+    const { blockAt } = bot;
+    const built = new Blocks([...near, [5, 2, 0]]);
+    bot.blockAt = (q: Vec3) => built.at(q);
+    const changed = [await ask(), await ask()].map((r) => r.searches);
+    bot.blockAt = blockAt;
+    assert("or a block there changes", changed.join() === "3,0", changed.join());
+    // the search ended because it took too long
+    Object.defineProperty(JumpSolver.prototype, "gaveUp", { get: () => true, configurable: true });
+    const waits = [];
+    for (const wait of [61_000, 9_000, 2_000, 11_000, 10_000]) {
+      later += wait;
+      waits.push((await ask()).searches);
+    }
+    assert("a search that gave up is tried again after ten seconds, then after twenty", waits.join() === "3,0,3,0,3", waits.join());
+    // the same where a way with jumps is looked for: up over a gap of three, from a single block of soul sand
+    const post = new Blocks([[0, -1, 0, "soul_sand"], ...row(4, 11, 0)]);
+    bot.blockAt = (q: Vec3) => post.at(q);
+    asker.entity.position = new Vec3(0.5, 63.875, 0.5);
+    const walk = new Movements(bot as never);
+    Object.assign(walk, { canDig: false, allow1by1towers: false, scafoldingBlocks: [], allowParkour: false });
+    const round = () => {
+      const before = searches;
+      const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(8, 65, 0, 1), budgetMs: 5000, maxGap: 4, maxDrop: 3, maxFall: safeFall(20), cancelled: () => false });
+      const work = router.search();
+      for (;;) {
+        const r = work.next();
+        if (r.done) return [r.value, searches - before];
+      }
+    };
+    later += 61_000;
+    const rounds = [round(), round()];
+    assert("nor is it when a way with jumps is looked for", rounds[0]![0] === null && Number(rounds[0]![1]) > 0 && rounds[1]![0] === null && rounds[1]![1] === 0, JSON.stringify(rounds));
+    JumpSolver.prototype.solve = solve;
+    Object.defineProperty(JumpSolver.prototype, "gaveUp", gaveUp);
+    Date.now = now;
+  }
+
+  {
     // The route finder walks along its best guess while it still searches, and jumps. When the search
     // ends without a way in the middle of such a jump, whatever follow does next has to wait for the landing.
     const { prototype: search } = require("mineflayer-pathfinder/lib/astar") as { prototype: { compute(): { status: string } } };
