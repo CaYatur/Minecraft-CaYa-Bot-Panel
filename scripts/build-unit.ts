@@ -133,6 +133,21 @@ function towers() {
   assert("a place that surely sees the block is worth some steps", typeof sure === "object" && sure.x >= 5, JSON.stringify(sure));
   const only = findStand(world([]), { x: 5, y: 4, z: 0 }, me, undefined, (c) => (c.x < 5 ? SHAKY : null));
   assert("without one the other place will do", typeof only === "object" && only.x < 5, JSON.stringify(only));
+  // the bot stands two blocks up, on wide ground with a pit in it or on a terrace
+  const raised = (free: (x: number, z: number) => boolean) => {
+    const cells: Array<[number, number, number]> = [];
+    for (let x = -9; x <= 12; x++) for (let z = -9; z <= 9; z++) if (!free(x, z)) cells.push([x, 0, z], [x, 1, z]);
+    return world(cells);
+  };
+  const sight = (c: { x: number; z: number }) => (!c.z && (c.x === 3 || c.x === 7) ? 0 : null);
+  const from = { x: 0, y: 2, z: 0 };
+  const pit = raised((x, z) => x >= 2 && x <= 4 && Math.abs(z) <= 1);
+  const besidePit = findStand(pit, { x: 5, y: 2, z: 0 }, from, undefined, sight);
+  assert("nobody jumps into a pit for a click that can be made from beside it", typeof besidePit === "object" && besidePit.x === 7 && besidePit.y === 2, JSON.stringify(besidePit));
+  const inPit = findStand(pit, { x: 5, y: 2, z: 0 }, from, undefined, (c) => (!c.z && c.x === 3 ? 0 : null));
+  assert("only when there is no other place", typeof inPit === "object" && inPit.x === 3 && inPit.y === 0, JSON.stringify(inPit));
+  const terrace = findStand(raised((x) => x >= 2), { x: 5, y: 2, z: 0 }, from, undefined, sight);
+  assert("a jump down from a terrace is no such thing", typeof terrace === "object" && terrace.x === 3 && terrace.y === 0, JSON.stringify(terrace));
   assert("and so it is with towers", towerSpots(world([]), target, me, 2, (c) => (c.x > target.x ? 0 : SHAKY)).every((s) => s.x > target.x) && towerSpots(world([]), target, me, 2, () => SHAKY).length === 2);
 
   {
