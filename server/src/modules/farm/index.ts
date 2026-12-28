@@ -808,6 +808,7 @@ export class FarmService {
 
       const hoeName = await this.ensureHoe(token, report);
       let tilled = 0;
+      let dry = 0;
       let failed = 0;
       for (let i = 0; i < cells.length; i++) {
         if (token.cancelled) throw new Error(token.reason ?? "cancelled");
@@ -819,6 +820,7 @@ export class FarmService {
         }
         if (!isFarmlandHydrated(bot, live.position) && !isRaining(bot)) {
           failed++;
+          dry++;
           continue;
         }
         report({ done: i + 1, total: cells.length, label: `till ${cell.position.x},${cell.position.z}  (${tilled} ok)` });
@@ -840,6 +842,7 @@ export class FarmService {
         else failed++;
       }
       const msg = `Tilled ${tilled}/${cells.length} block(s) with ${hoeName}${failed ? ` · ${failed} failed/skipped` : ""}.${hydroNote}`;
+      if (!tilled) return dry ? `No soil tilled: there is no water within 4 blocks of it, and the bot has no water bucket.` : `No soil tilled: none of ${cells.length} block(s) could be reached.`;
       this.log().info("Till finished", msg);
       report({ done: cells.length, total: cells.length, label: `tilled ${tilled}` });
       return msg;
@@ -916,6 +919,7 @@ export class FarmService {
       releaseJump();
     }
     const msg = `Planted ${planted} ${seed}${failed ? ` · ${failed} failed` : ""}${planted < cells.length && !bot.inventory.items().some((it) => it.name === seed) ? " · ran out of seeds" : ""}.`;
+    if (!planted && failed) return `No ${seed} planted: none of ${cells.length} place(s) could be reached.`;
     this.log().info("Plant finished", msg);
     report({ done: cells.length, total: cells.length, label: `planted ${planted}` });
     return msg;
@@ -1039,6 +1043,7 @@ export class FarmService {
       }
     }
     const msg = `Harvested ${harvested} crop(s)${replant ? `, replanted ${replanted}` : ""}${failed ? ` · ${failed} failed` : ""}.${depositNote}`;
+    if (!harvested && failed) return `No crop harvested: none of ${cells.length} could be reached or dug.`;
     this.log().info("Harvest finished", msg);
     report({ done: cells.length, total: cells.length, label: `harvested ${harvested}` });
     return msg;
@@ -1248,7 +1253,8 @@ export class FarmService {
         requeueOnPreempt: true
       },
       () => async (token, report) => {
-        await this.runHarvest(opts, token, report);
+        const msg = await this.runHarvest(opts, token, report);
+        if (msg.startsWith("No crop")) throw new Error(msg);
       }
     );
   }

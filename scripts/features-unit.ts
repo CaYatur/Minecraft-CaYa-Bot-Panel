@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { pickTool } from "../server/src/core/toolChoice";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
+import { worldAround } from "../server/src/core/worldReady";
 import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
@@ -154,7 +155,32 @@ function fakeInst(id: string) {
   const inst = { config: { id, combat: {}, inventory: {} }, status: "online", bot: newBot(), tasks };
   return { inst: inst as unknown as Parameters<typeof startDrive>[0], raw: inst, controls, newBot };
 }
+/** A job waits for the world to come in, the bot's defence does not. */
+async function worldFirst() {
+  const columns = new Set<string>();
+  const bot = { entity: { position: { x: 8, y: 64, z: 8 } }, world: { getColumn: (x: number, z: number) => (columns.has(`${x},${z}`) ? {} : undefined) } } as unknown as Bot;
+  const q = new TaskQueue();
+  q.ready = (token) => worldAround(bot, token);
+  const ran: string[] = [];
+  const job = (label: string, priority: number) => q.enqueue({ type: "job", label, priority, params: {}, requeueOnPreempt: false }, () => async () => void ran.push(label));
+  job("fight", PRIORITY.DEFENSE);
+  await sleep(30);
+  job("till", PRIORITY.USER);
+  await sleep(150);
+  assert("a job waits until the world round the bot is there, a fight does not", ran.join() === "fight", ran.join());
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) columns.add(`${x},${z}`);
+  await sleep(150);
+  assert("and starts as soon as it is", ran.join() === "fight,till", ran.join());
+  columns.clear();
+  const stopped = job("dig", PRIORITY.USER);
+  await sleep(60);
+  q.cancel(stopped.id);
+  await sleep(150);
+  assert("a job stopped while it waits never starts", ran.join() === "fight,till", ran.join());
+}
+
 async function main() {
+  await worldFirst();
   {
     const { inst, raw, controls, newBot } = fakeInst("a");
     startDrive(inst, "page1");

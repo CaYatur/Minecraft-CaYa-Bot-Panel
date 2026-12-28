@@ -55,6 +55,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
 - **Dropping and handing over items.** Of 20 items one could stay behind, and what the bot threw to a player often flew past. The exact number is dropped now, and it lands at the player's feet.
+- **Jobs right after joining, a death or a teleport** looked round before the world had come in and ended with nothing done. They wait for it now. Tilling, planting and harvesting that got nothing done count as failed and say why.
 - **Digging under water.** The bot swam up between two blocks and dug the next one afloat, which takes five times as long, or gave it up. It stays at work while it has air.
 - **Doorways.** Bots pass beside the open leaf instead of brushing it, get out again when they are stuck in a door, and open a shut door that a jump leads into.
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
