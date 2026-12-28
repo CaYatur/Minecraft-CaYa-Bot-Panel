@@ -46,7 +46,7 @@ export function quickLook(target: Bot): (x: number, y: number, z: number) => See
   if (!kinds) kindsOf.set(bot, (kinds = new Map()));
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const Block = require("prismarine-block")(bot.registry) as { fromStateId(state: number, biome: number): BlockLike & Seen };
-  const cell = { x: 0, y: 0, z: 0 };
+  const cell = new Vec3(0, 0, 0); // the chunks of 1.8 want a real one
   let [cx, cz] = [NaN, NaN];
   let column: Column | null | undefined;
   return (x, y, z) => {

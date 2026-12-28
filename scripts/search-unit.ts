@@ -7,7 +7,8 @@ import { Vec3 } from "vec3";
 import { installBlockCache } from "../server/src/core/blockCache";
 import { installStateGuard } from "../server/src/core/stateGuard";
 import { installShiftedBlocks, shiftAt } from "../server/src/core/shiftedBlocks";
-import { installNearestBlocks } from "../server/src/core/nearestBlocks";
+import { installNearestBlocks, quickLook } from "../server/src/core/nearestBlocks";
+import { readMap } from "../server/src/modules/map";
 import { installSearchBudget, SearchBudget, stopWhenStill } from "../server/src/core/searchBudget";
 
 /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-explicit-any */
@@ -137,7 +138,7 @@ console.log("same routes, same walks");
 }
 
 console.log("the nearest blocks, also in the section next door");
-for (const version of ["1.8.8", "1.12.2", "1.16.5", "1.21.11"]) {
+for (const version of ["1.8.8", "1.9.4", "1.12.2", "1.13.2", "1.14.4", "1.16.5", "1.21.11"]) {
   const reg = registryOf(version);
   const state = (name: string) => reg.blocksByName[name].minStateId ?? reg.blocksByName[name].id << 4;
   const { world } = worldOf(reg, (c) => {
@@ -178,6 +179,26 @@ for (const version of ["1.8.8", "1.12.2", "1.16.5", "1.21.11"]) {
     if (got.length !== want.length || got.some((p, k) => Math.abs(p.distanceTo(from) - want[k]!) > 1e-9 || !m(world.getBlock(p)))) wrong++;
   }
   assert(`${version}: 20 searches give what a look at every block gives`, wrong === 0, `${wrong} wrong`);
+
+  // the two others that read a chunk without making blocks of it
+  const look = quickLook(bot);
+  let odd = 0;
+  for (let i = 0; i < 400; i++) {
+    const p = new Vec3(Math.floor(random() * 30) - 10, Math.floor(random() * 45), Math.floor(random() * 30) - 10);
+    if (look(p.x, p.y, p.z)?.name !== world.getBlock(p)?.name) odd++;
+  }
+  assert(`${version}: the light look sees the same blocks`, odd === 0, `${odd} of 400`);
+  bot.entities = {};
+  const tile = readMap(bot, { x: 3, z: 3, radius: 16 }).tiles.find((t) => t.x === 0 && t.z === 0);
+  const data = Buffer.from(tile?.d ?? "", "base64");
+  let low = 0;
+  for (let z = 0; z < 16; z++)
+    for (let x = 0; x < 16; x++) {
+      let top = 60;
+      while (top > 0 && world.getBlock(new Vec3(x, top, z))?.name === "air") top--;
+      if (data.length !== 1280 || data.readInt16LE((z * 16 + x) * 5 + 3) !== top) low++;
+    }
+  assert(`${version}: the map shows the highest block`, low === 0, `${low} of 256 differ`);
 }
 
 console.log("a walk against a wall is not played to the end");
