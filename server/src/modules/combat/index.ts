@@ -12,6 +12,7 @@ import { stepLookAtEntity } from "../movement/look";
 import { isCalm, isHostileMob, isPlayerEntity } from "./mobs";
 import { aimBow, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling, safeStep } from "./tactics";
 import {
+  canPress,
   distanceEyeToEntity,
   eyePos,
   isModernCombat,
@@ -1446,7 +1447,7 @@ getRuntime(): CombatRuntime {
       if (await this.useShieldOrBow(target, token)) continue;
       const reach = this.cfg().reach ?? 3;
       const swingAt = this.chooseSwingTarget(target);
-      if (!inMeleeRange(bot, swingAt, reach)) {
+      if (!inMeleeRange(bot, swingAt, reach) && !canPress(bot, swingAt)) {
         await this.approachEntity(target, Math.max(1, reach - 0.4), token);
         continue;
       }
@@ -1939,11 +1940,11 @@ getRuntime(): CombatRuntime {
             }
           : undefined;
 
-        if (!primaryInRange && !swingInRange) {
+        if (!primaryInRange && !swingInRange && !(swingAt === entity && canPress(bot, entity))) {
           await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }
-        if (!swingInRange) {
+        if (!swingInRange && !canPress(bot, swingAt)) {
           await this.approachEntity(entity, Math.max(1.15, reach - 0.7), token, better);
           continue;
         }
