@@ -49,6 +49,7 @@ import {
 import { installBlockCache } from "../server/src/core/blockCache";
 import { handUser, takeHand, withHand } from "../server/src/core/hand";
 import { installOldDoors } from "../server/src/core/oldDoors";
+import { installDoorMovementAssist } from "../server/src/modules/movement/doors";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
 import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
@@ -57,7 +58,7 @@ import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } fr
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, closeOpened, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -284,6 +285,25 @@ async function placing() {
   const y2 = [await jump.put(0, 0, {}, "oak_planks", 66), jump.w.get(0, 66, 0).name];
   assert("the top of a wall is reached with a jump", y2.join() === "placed,oak_planks" && jump.w.stats.refused === 0 && jump.w.stats.placed === 1, `${y2} ${JSON.stringify(jump.w.stats)}`);
   assert("a higher one from a tower beside it", y3.join() === "placed,oak_planks" && high.w.stats.refused === 0 && high.w.stats.placed > 1, `${y3} ${JSON.stringify(high.w.stats)}`);
+
+  // the last walk was about to click a gate when it ended, and the click comes a moment later
+  const gate = fakeWorld();
+  for (const x of [-1, 1]) for (const y of [64, 65]) gate.set(x, y, 0, "stone");
+  gate.set(0, 64, 0, "oak_fence_gate", { facing: "south", open: "false" });
+  gate.bot.entity.position = new Vec3(0.5, 64, 1.5);
+  installDoorMovementAssist(gate.bot as never);
+  const click = gate.bot.activateBlock.bind(gate.bot);
+  gate.bot.activateBlock = async (ref, face, spot) => {
+    if (!face) await sleep(150);
+    await click(ref, face ?? new Vec3(0, 1, 0), spot ?? new Vec3(0.5, 0.5, 0.5));
+  };
+  gate.bot.pathfinder.goal = { x: 0.5, y: 64, z: -2.5 };
+  gate.bot.emit("path_update", { path: [{ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 64, z: -0.5 }] });
+  await sleep(40);
+  gate.bot.pathfinder.goal = null;
+  await closeOpened(gate.instance as never, [{ wx: 0, wy: 64, wz: 0, name: "oak_fence_gate", props: { facing: "south", open: false } }], token, new ScaffoldTracker());
+  await sleep(250);
+  assert("a gate that opens only after the last walk is shut again too", String(gate.get(0, 64, 0).getProperties().open) === "false" && gate.stats.used === 2, `${gate.get(0, 64, 0).getProperties().open} after ${gate.stats.used} clicks`);
 
   // closed in on all sides, and a walk ends a little beside the middle of a cell
   const shut = server({ items: { oak_log: 4, dirt: 16 } }, (w) => {

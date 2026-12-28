@@ -7,6 +7,7 @@ import { handFree, handUser, takeHand, withHand } from "./hands";
 import { nameOf, planOf, rawOf, setPlan } from "./oldNames";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
+import { isClickingDoor } from "../movement/doors";
 import { isParkourLocked } from "../movement/parkour";
 import { cutPathAtDrop } from "../movement/trail";
 import {
@@ -1425,8 +1426,11 @@ export async function closeOpened(
   token: TaskToken,
   scaffolds: ScaffoldTracker
 ): Promise<void> {
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
+    // a door the last walk was going to click may open only now
+    for (const until = Date.now() + 1_500; instance.bot && isClickingDoor(instance.bot) && Date.now() < until; ) await sleep(50);
     let open = 0;
+    let shut = 0;
     for (const job of jobs) {
       const bot = instance.bot;
       if (token.cancelled || !bot?.entity) return;
@@ -1438,12 +1442,12 @@ export async function closeOpened(
       if (!/_(door|fence_gate|trapdoor)$/.test(job.name) || !leftOpen(job, state())) continue;
       open++;
       try {
-        await useBlock(instance, { target: pos, name: job.name, on: { sides: ALL_SIDES, look: null, add: false } }, null, token, scaffolds, { clean: true });
+        if (await useBlock(instance, { target: pos, name: job.name, on: { sides: ALL_SIDES, look: null, add: false } }, null, token, scaffolds, { clean: true })) shut++;
       } catch (e) {
         if (token.cancelled) throw e;
       }
     }
-    if (!open) return;
+    if (!open || (pass && !shut)) return;
   }
 }
 

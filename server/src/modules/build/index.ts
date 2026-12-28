@@ -1286,10 +1286,14 @@ export class BuildService {
       }
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
-      if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token, this.scaffolds);
+      const shutDoors = async () => {
+        if (last) await closeOpened(this.instance, jobs.map((j) => ({ ...j, props: j.block.properties })), token, this.scaffolds);
+      };
+      await shutDoors();
       if (last && !token.cancelled) {
         const unfinished = await finishAll(this.instance, finishing, token, this.scaffolds, { clean: true });
         if (unfinished) this.log().warn("Some blocks are not finished", `${unfinished} block(s) still need water, a flower or a click`);
+        await shutDoors(); // the way to the last of them may have led through one
       }
 
       if (token.cancelled) {
