@@ -175,8 +175,11 @@ function givenFor(bot: Bot, terrain: Terrain, from: Floor, to: Floor): string {
     attributes?: Record<string, { value: number; modifiers?: Array<{ uuid?: unknown; id?: unknown; amount: number }> }>;
   };
   const means = Object.values(e.effects ?? {}).map((x) => `${x.id}:${x.amplifier}`);
+  // sprinting comes and goes with a key: the planner's own steps leave it switched on
+  const { sprintingUUID } = bot.physics as unknown as { sprintingUUID?: string };
+  const sprints = (id: unknown) => id === sprintingUUID || /sprint/i.test(`${id}`);
   for (const [name, a] of Object.entries(e.attributes ?? {}))
-    if (/speed|jump|gravity|step|scale/i.test(name)) means.push(name, `${a.value}`, ...(a.modifiers ?? []).filter((m) => !/sprint/i.test(`${m.uuid ?? m.id}`)).map((m) => `${m.amount}`));
+    if (/movement|jump|gravity|step|scale/i.test(name)) means.push(name, `${a.value}`, ...(a.modifiers ?? []).filter((m) => !sprints(m.uuid ?? m.id)).map((m) => `${m.amount}`));
   return `${blocks} ${means.join(" ")}`;
 }
 

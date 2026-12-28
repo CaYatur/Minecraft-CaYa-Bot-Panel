@@ -682,6 +682,8 @@ async function main() {
     pathfinder(bot as never);
     const quiet = () => {};
     const instance = { bot, status: "online", controlEpoch: 0, config: { movement: {} }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+    // as a server sends it; the physics writes the sprinting into it, and a search leaves it there
+    Object.assign(bot.entity, { attributes: { "minecraft:movement_speed": { value: 0.1, modifiers: [] } } });
     const { solve } = JumpSolver.prototype;
     const gaveUp = Object.getOwnPropertyDescriptor(JumpSolver.prototype, "gaveUp")!;
     let searches = 0;
@@ -712,6 +714,8 @@ async function main() {
     atStart = quiet;
     const first = await ask();
     assert("a jump whose search was called off is no jump that does not exist", calledOff.answer === false && first.answer === "none" && first.searches === 3, JSON.stringify([calledOff, first]));
+    // another item in the hand changes how fast the bot hits, not how far it jumps
+    Object.assign(bot.entity.attributes, { "minecraft:attack_speed": { value: 1.6, modifiers: [] } });
     const again = await ask();
     assert("a jump that does not exist is not searched for again", again.answer === "none" && again.searches === 0, JSON.stringify(again));
     const beside = await ask(undefined, 7);
@@ -719,10 +723,12 @@ async function main() {
     assert("nor one to the block beside it, only one farther on", beside.answer === "none" && beside.searches === 0 && beyondThat.searches === 3, JSON.stringify([beside, beyondThat]));
     Object.assign(bot.entity, { effects: { "2": { id: 2, amplifier: 0, duration: 600 } } });
     const slower = await ask();
-    Object.assign(bot.entity, { effects: {} });
+    Object.assign(bot.entity, { effects: {}, attributes: { "minecraft:movement_speed": { value: 0.12, modifiers: [] } } });
+    const faster = await ask();
+    Object.assign(bot.entity, { attributes: { "minecraft:movement_speed": { value: 0.1, modifiers: [] } } });
     later = 61_000;
     const muchLater = await ask();
-    assert("until the bot is faster or slower, or a minute has passed", slower.searches === 3 && muchLater.searches === 3, JSON.stringify([slower, muchLater]));
+    assert("until the bot is faster or slower, or a minute has passed", slower.searches === 3 && faster.searches === 3 && muchLater.searches === 3, JSON.stringify([slower, faster, muchLater]));
     const { blockAt } = bot;
     const built = new Blocks([...near, [5, 2, 0]]);
     bot.blockAt = (q: Vec3) => built.at(q);
