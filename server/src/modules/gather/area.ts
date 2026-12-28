@@ -89,6 +89,20 @@ const REASON: Record<Why, string> = {
 const keyOf = (p: Cell) => `${p.x},${p.y},${p.z}`;
 const empty = (b: { name: string } | null | undefined) => !b || /^(cave_|void_)?air$|water$|lava$|bubble_column/.test(b.name);
 
+/** The nearest part of the area the server has not sent yet; to `scan` it looks like air. */
+export function unloadedPart(box: Box, from: { x: number; z: number }, loaded: (x: number, z: number) => boolean): { x: number; z: number } | null {
+  let best: { x: number; z: number } | null = null;
+  let far = Infinity;
+  for (let cx = box.min.x >> 4; cx <= box.max.x >> 4; cx++)
+    for (let cz = box.min.z >> 4; cz <= box.max.z >> 4; cz++) {
+      const x = Math.min(box.max.x, cx * 16 + 15, Math.max(box.min.x, cx * 16, Math.floor(from.x)));
+      const z = Math.min(box.max.z, cz * 16 + 15, Math.max(box.min.z, cz * 16, Math.floor(from.z)));
+      const d = Math.hypot(x + 0.5 - from.x, z + 0.5 - from.z);
+      if (d < far && !loaded(x, z)) [best, far] = [{ x, z }, d];
+    }
+  return best;
+}
+
 export async function runDigArea(instance: BotInstance, box: Box, token: TaskToken, report: ProgressFn): Promise<void> {
   const bot = instance.bot as Bot | null;
   if (!bot?.entity || instance.status !== "online") throw new Error("Bot is not online.");
@@ -135,9 +149,23 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
     return out;
   };
   const bands = bandsOf(box);
+  const beyond = () => unloadedPart(box, bot.entity.position, (x, z) => at(x, box.max.y, z) !== null);
+  let inVain = 0;
+  /** Goes to the part that is not loaded; false when it stays dark. */
+  const toBeyond = async (): Promise<boolean> => {
+    for (let to = beyond(); to && inVain < 3; to = beyond()) {
+      report({ done: Math.min(dug, total), total: Math.max(total, dug, 1), label: "walking to the rest of the area" });
+      await runGoto(instance, to.x, box.max.y, to.z, 8, token, () => {}, { timeoutMs: 60_000 }).catch(stop);
+      stop();
+      if (at(to.x, box.max.y, to.z)) return true;
+      inVain++;
+    }
+    return false;
+  };
   let total = 0;
   for (const [lo, hi] of bands) total += scan(lo, hi).size;
-  if (!total) {
+  if (!total && (await toBeyond())) for (const [lo, hi] of bands) total += scan(lo, hi).size;
+  if (!total && !beyond()) {
     report({ done: 1, total: 1, label: "the area is already clear" });
     return;
   }
@@ -269,7 +297,12 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
           const far = Math.hypot(p.x + 0.5 - me.x, (p.y - me.y) * 2, p.z + 0.5 - me.z) + (hasOpenSide(at, p) ? 0 : 1_000);
           if (far < best) [best, target] = [far, p];
         }
-        if (!target) break;
+        if (!target) {
+          if (!beyond() || !(await toBeyond())) break;
+          open = scan(lo, highest);
+          scannedAt = Date.now();
+          continue;
+        }
         const key = keyOf(target);
         const n = (tries.get(key) ?? 0) + 1;
         tries.set(key, n);
@@ -302,10 +335,11 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
     const why = left.get(key) ?? keeps(at(p.x, p.y, p.z)!) ?? "away";
     counts.set(why, (counts.get(why) ?? 0) + 1);
   }
+  if (beyond()) counts.set("away", (counts.get("away") ?? 0) + 1);
   const text = [...counts].map(([why, n]) => `${n} ${REASON[why as Why]}`).join(", ");
-  if (!dug && rest.size) throw new Error(`Nothing could be dug: ${text}`);
+  if (!dug && counts.size) throw new Error(`Nothing could be dug: ${text}`);
   report({ done: dug, total: rest.size ? dug + rest.size : dug, label: text ? `area: ${dug} dug, left: ${text}` : `area: ${dug} dug` });
-  if (rest.size) log.warn(`Area around ${Math.round(middle.x)}, ${Math.round(middle.z)}: ${dug} blocks dug, left: ${text}`);
+  if (counts.size) log.warn(`Area around ${Math.round(middle.x)}, ${Math.round(middle.z)}: ${dug} blocks dug, left: ${text}`);
   else log.success(`Area dug out: ${dug} blocks`);
 }
 

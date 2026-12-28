@@ -8,7 +8,7 @@ import { worldAround } from "../server/src/core/worldReady";
 import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
-import { bandsOf, boxFrom } from "../server/src/modules/gather/area";
+import { bandsOf, boxFrom, unloadedPart } from "../server/src/modules/gather/area";
 import { nextPair } from "../server/src/modules/village/breed";
 import { isBaby } from "../server/src/modules/village/common";
 import { chooseOffer } from "../server/src/modules/village/enchant";
@@ -324,6 +324,10 @@ async function main() {
     assert("area: it follows the look", show(boxFrom({ length: 2 }, { ...bot, yaw: Math.PI / 2 })) === "-2,64,0,-1,65,0" && show(boxFrom({ length: 2 }, { ...bot, yaw: -Math.PI / 2 })) === "1,64,0,2,65,0");
     assert("area: three wide and high, to the east", show(boxFrom({ length: 4, width: 3, height: 3, direction: "east" }, bot)) === "1,64,-1,4,66,1");
     assert("area: a tunnel needs the bot", refused({ length: 5 }));
+    const long = boxFrom({ x1: 0, y1: 60, z1: 0, x2: 100, y2: 61, z2: 2 });
+    const dark = unloadedPart(long, { x: 3.5, z: 1.5 }, (x) => x < 64);
+    assert("area: its nearest part that is not loaded", dark?.x === 64 && dark.z === 1, JSON.stringify(dark));
+    assert("area: none when all of it is", unloadedPart(long, { x: 3.5, z: 1.5 }, () => true) === null);
     assert("area: bands from the top, all layers once", bandsOf(boxFrom({ ...corners, y1: 57 })).join("|") === "62,64|59,61|57,58");
   }
 
