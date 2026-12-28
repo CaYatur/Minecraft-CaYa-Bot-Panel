@@ -25,13 +25,16 @@ const CUBE = [[0, 0, 0, 1, 1, 1]];
 type Three = [number, number, number];
 const three = (p: Spot): Three => [p.x, p.y, p.z];
 
-/** The way from `from` along `d` enters the box before its end. */
-function hits(box: readonly number[], cell: Three, from: Three, d: Three): boolean {
+/** Nobody looks through where two blocks touch at an edge, also not from the very spot that is exactly in line with it. */
+const HAIR = 0.001;
+
+/** The way from `from` along `d` enters the box, made larger by `more`, before its end. */
+function hits(box: readonly number[], cell: Three, from: Three, d: Three, more: number): boolean {
   let first = 0;
   let last = 1 - 1e-6;
   for (let i = 0; i < 3; i++) {
-    const lo = cell[i]! + box[i]!;
-    const hi = cell[i]! + Math.min(1, box[i + 3]!); // fences are higher for feet than for eyes
+    const lo = cell[i]! + box[i]! - more;
+    const hi = cell[i]! + Math.min(1, box[i + 3]!) + more; // fences are higher for feet than for eyes
     if (d[i] === 0) {
       if (from[i]! <= lo || from[i]! >= hi) return false;
       continue;
@@ -45,13 +48,14 @@ function hits(box: readonly number[], cell: Three, from: Three, d: Three): boole
   return first > 0; // with the eyes inside of it one looks out
 }
 
-/** Nothing stands between the eyes and the point. */
-function isClear(shapes: ShapesAt, from: Three, to: Three): boolean {
+/** Nothing stands between the eyes and the point on the block at `ref`. */
+function isClear(shapes: ShapesAt, from: Three, to: Three, ref: Three): boolean {
   const d = from.map((v, i) => to[i]! - v) as Three;
   const cell = from.map(Math.floor) as Three;
   const next = d.map((v, i) => (v === 0 ? Infinity : (cell[i]! + (v > 0 ? 1 : 0) - from[i]!) / v));
   for (let n = 0; n < 24; n++) {
-    for (const box of shapes(cell[0], cell[1], cell[2])) if (hits(box, cell, from, d)) return false;
+    const more = cell.every((v, i) => v === ref[i]) ? 0 : HAIR;
+    for (const box of shapes(cell[0], cell[1], cell[2])) if (hits(box, cell, from, d, more)) return false;
     const i = next.indexOf(Math.min(...next));
     if (next[i]! >= 1) return true;
     cell[i]! += Math.sign(d[i]!);
@@ -82,7 +86,7 @@ export function pointOnSide(shapes: ShapesAt, eye: Spot, ref: Spot, face: Offset
       if (far > REACH) continue;
       // seen from a low angle a small error of the look lands far away
       if ((far * far * AIM_ERROR) / front > Math.min(size(u) * Math.min(su, 1 - su), size(v) * Math.min(sv, 1 - sv))) continue;
-      if (isClear(shapes, e, p)) return { x: p[0], y: p[1], z: p[2] };
+      if (isClear(shapes, e, p, r)) return { x: p[0], y: p[1], z: p[2] };
     }
   }
   return null;

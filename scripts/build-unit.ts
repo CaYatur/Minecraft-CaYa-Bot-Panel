@@ -187,6 +187,8 @@ function sight() {
   assert("the top of a slab is in the middle of its cell", sees(2, 0, 0, [0, 1, 0], slab)?.y === 0.5 && !pointOnSide(slab, eye, { x: 2, y: 0, z: 0 }, [-1, 0, 0], { 1: [0.5, 1] }));
   const fence = world({ "2,0,0": [[0.375, 0, 0.375, 0.625, 1.5, 0.625]] });
   assert("a fence ends at its cell for the eyes", sees(2, 0, 0, [0, 1, 0], fence)?.y === 1);
+  const touching = [world({ "1,0,2": cube, "2,0,1": cube }), world({ "1,0,1": cube, "2,0,1": cube, "1,0,2": cube })];
+  assert("nothing is seen through the edge where two blocks touch, however exactly the bot stands", touching.every((w) => !sees(2, -1, 2, [0, 1, 0], w)) && Boolean(sees(2, -1, 2, [0, 1, 0], world({ "2,0,1": cube }))));
 
   const looks = (dir: string, pitch: number, off: number, by: number) => lookFits({ yaw: yawOfCardinal(dir), tolerance: 0.7, pitch }, yawOfCardinal(dir) + off, by);
   assert("a look a little beside the direction still counts", looks("east", 0, 0.5, 0.2) && !looks("east", 0, 0.8, 0) && !looks("east", 0, 0, 0.9));
@@ -267,6 +269,20 @@ async function placing() {
   const y2 = [await jump.put(0, 0, {}, "oak_planks", 66), jump.w.get(0, 66, 0).name];
   assert("the top of a wall is reached with a jump", y2.join() === "placed,oak_planks" && jump.w.stats.refused === 0 && jump.w.stats.placed === 1, `${y2} ${JSON.stringify(jump.w.stats)}`);
   assert("a higher one from a tower beside it", y3.join() === "placed,oak_planks" && high.w.stats.refused === 0 && high.w.stats.placed > 1, `${y3} ${JSON.stringify(high.w.stats)}`);
+
+  // closed in on all sides, and a walk ends a little beside the middle of a cell
+  const shut = server({ items: { oak_log: 4, dirt: 16 } }, (w) => {
+    for (let y = 64; y <= 66; y++) for (const [x, z] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) w.set(x!, y, z!, "stone");
+    for (const y of [64, 65]) w.set(0, y, 0, "stone");
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) w.set(x, 67, z, "oak_planks");
+    w.bot.entity.position = new Vec3(-2.5, 64, -1.5);
+  });
+  let walks = 0;
+  shut.w.bot.on("goal_reached", () => {
+    walks++;
+    shut.w.bot.entity.position = shut.w.bot.entity.position.offset(0.08, 0, -0.05);
+  });
+  assert("for a block that is closed in the bot does not go round and round", (await shut.put(0, 0, { axis: "z" }, "oak_log", 66)) === "placed" && shut.is(0, 0, { axis: "z" }, 66) && walks === 0 && shut.w.stats.placed === 1, `${walks} walks ${JSON.stringify(shut.w.stats)}`);
 
   // a server that refuses what is clicked while walking gets only clicks from a bot that stands
   const strider = fakeWorld({ items: { oak_planks: 16 }, refuse: () => true });
