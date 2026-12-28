@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 
 interface Inventory {
   slots: Array<{ count: number } | null>;
@@ -35,15 +36,40 @@ export function throwDistance(pitch: number, below = 0): number {
   return x;
 }
 
+/**
+ * Two seconds after the throw whoever stands within about 1.4 blocks takes it, the bot too: beside the other one
+ * it took its own things back. Nearer than this nothing may come to rest, and both reaches meet well behind them.
+ */
+const OUT_OF_REACH = 1.9;
+/** Closer than this the bot has to step back before it can throw. */
+export const TOO_NEAR = 0.8;
+
+/** The nearest place two blocks from somebody where the bot can stand and throw from. */
+export function stepBackFrom(bot: Bot, them: { x: number; y: number; z: number }): Vec3 | null {
+  const at = new Vec3(Math.floor(them.x), Math.floor(them.y + 0.01), Math.floor(them.z));
+  const open = (p: Vec3) => {
+    const b = bot.blockAt(p, false);
+    return b !== null && b.boundingBox === "empty" && !/water|lava|fire|cactus/.test(b.name);
+  };
+  const stand = (p: Vec3) => open(p) && open(p.offset(0, 1, 0)) && bot.blockAt(p.offset(0, -1, 0), false)?.boundingBox === "block";
+  const free = [[2, 0], [-2, 0], [0, 2], [0, -2]]
+    .filter(([x, z]) => stand(at.offset(x! / 2, 0, z! / 2)))
+    .map(([x, z]) => at.offset(x!, 0, z!))
+    .filter(stand);
+  const me = bot.entity.position;
+  return free.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(me) - b.offset(0.5, 0, 0.5).distanceTo(me))[0] ?? null;
+}
+
 /** Looks so that what is thrown now lies at the feet of the other one; at eye height it flew past them. */
 export async function aimThrow(bot: Bot, to: { x: number; y: number; z: number }): Promise<void> {
   const me = bot.entity.position;
   const [dx, dz] = [to.x - me.x, to.z - me.z];
-  const far = Math.hypot(dx, dz);
+  const away = Math.hypot(dx, dz);
+  const far = Math.max(away, OUT_OF_REACH);
   let best = 0;
   for (let pitch = 0.5; pitch > -1.5; pitch -= 0.05) {
     if (Math.abs(throwDistance(pitch, me.y - to.y) - far) < Math.abs(throwDistance(best, me.y - to.y) - far)) best = pitch;
   }
-  await bot.look(far > 0.1 ? Math.atan2(-dx, -dz) : bot.entity.yaw, best, true);
+  await bot.look(away > 0.1 ? Math.atan2(-dx, -dz) : bot.entity.yaw, best, true);
   await bot.waitForTicks(2); // the server throws where it last saw the bot look
 }

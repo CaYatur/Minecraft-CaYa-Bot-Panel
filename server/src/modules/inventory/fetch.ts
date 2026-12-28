@@ -1,9 +1,12 @@
 import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import { withdrawBuildMaterials } from "../build/storage";
-import { easeLookAt, entityLookPoint, runGotoPlayer } from "../movement";
+import { easeLookAt, entityLookPoint, runGoto, runGotoPlayer } from "../movement";
 import { online, sleep, stopIfCancelled } from "../village/common";
-import { aimThrow, dropFrom } from "./drop";
+import { aimThrow, dropFrom, stepBackFrom, TOO_NEAR } from "./drop";
+
+/** So long the bot goes after somebody who keeps walking before it throws all the same. */
+const FOLLOW_MS = 20_000;
 
 /** Bring things to a player: what the bot carries, and the rest from chests nearby. */
 export async function runFetch(inst: BotInstance, wanted: string, count: number, player: string, token: TaskToken, report: ProgressFn): Promise<void> {
@@ -32,10 +35,25 @@ export async function runFetch(inst: BotInstance, wanted: string, count: number,
   if (have() < need) throw new Error(`Not enough ${item} in inventory (${have()}/${need}) and none in the chests nearby. Mine or craft it first.`);
 
   report({ done: 1, total: 3, label: "goto player" });
-  await runGotoPlayer(inst, player, 2, token, report);
-  stopIfCancelled(token);
+  // what is thrown at somebody walking lands where they were: follow until they stop, but not for ever
+  for (const end = Date.now() + FOLLOW_MS; ; ) {
+    await runGotoPlayer(inst, player, 2, token, report);
+    stopIfCancelled(token);
+    const at = () => bot.players[player]?.entity?.position.clone();
+    const before = at();
+    await sleep(400);
+    stopIfCancelled(token);
+    const now = at();
+    if (!before || !now || Date.now() > end) break;
+    if (now.distanceTo(before) < 0.3 && now.distanceTo(bot.entity.position) < 3.5) break;
+  }
   report({ done: 2, total: 3, label: "drop" });
   const them = bot.players[player]?.entity;
+  if (them && Math.hypot(them.position.x - bot.entity.position.x, them.position.z - bot.entity.position.z) < TOO_NEAR) {
+    const back = stepBackFrom(bot, them.position);
+    if (back) await runGoto(inst, back.x, back.y, back.z, 0, token, () => {}, { nearOnly: true, timeoutMs: 5_000 }).catch(() => undefined);
+    stopIfCancelled(token);
+  }
   if (them) await easeLookAt(bot, entityLookPoint(them), 30, 10).catch(() => undefined);
   if (them) await aimThrow(bot, them.position).catch(() => undefined);
   let left = need;
