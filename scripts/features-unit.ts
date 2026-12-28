@@ -1,12 +1,14 @@
 /** Fishing, animals, villagers, enchanting, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
+import type { Bot } from "mineflayer";
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { pickTool } from "../server/src/core/toolChoice";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
+import { worldAround } from "../server/src/core/worldReady";
 import { clockDue, RuleEngine } from "../server/src/modules/automation/RuleEngine";
 import { cleanInput, driveInput, dropDriver, isInteractive, startDrive } from "../server/src/modules/drive";
 import { readEnchants } from "../server/src/modules/inventory/enchants";
-import { bandsOf, boxFrom } from "../server/src/modules/gather/area";
+import { bandsOf, boxFrom, unloadedPart } from "../server/src/modules/gather/area";
 import { nextPair } from "../server/src/modules/village/breed";
 import { isBaby } from "../server/src/modules/village/common";
 import { chooseOffer } from "../server/src/modules/village/enchant";
@@ -56,6 +58,20 @@ assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && 
     status = "online";
     tick([{ name: "stone", count: 9 }], false);
     assert("the first item in an empty inventory is gained, what comes with the login is not", gained.join() === "dirt2,diamond1", gained.join());
+  }
+  {
+    const timed = new RuleEngine({ bots: new Map() } as never) as unknown as { rules: object[]; intervals: Map<string, { ms: number; timer: NodeJS.Timeout }>; rewireIntervals(): void };
+    const hourly = { ...rule("interval"), id: "hourly", enabled: true, trigger: { type: "interval", everyMs: 3_600_000 } };
+    timed.rules = [hourly];
+    timed.rewireIntervals();
+    const before = new Map([...timed.intervals].map(([k, v]) => [k, v.timer]));
+    timed.rules = [{ ...hourly, name: "renamed" }, { ...hourly, id: "other" }];
+    timed.rewireIntervals();
+    assert("saving a rule leaves the timers of the others running", [...before].every(([k, t]) => timed.intervals.get(k)?.timer === t) && timed.intervals.has("other"));
+    timed.rules = [{ ...hourly, trigger: { type: "interval", everyMs: 60_000 } }, { ...hourly, id: "other", enabled: false }];
+    timed.rewireIntervals();
+    assert("another time or switching it off counts at once", timed.intervals.get("hourly")?.ms === 60_000 && !timed.intervals.has("other"));
+    for (const { timer } of timed.intervals.values()) clearInterval(timer);
   }
   assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
   assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
@@ -154,7 +170,32 @@ function fakeInst(id: string) {
   const inst = { config: { id, combat: {}, inventory: {} }, status: "online", bot: newBot(), tasks };
   return { inst: inst as unknown as Parameters<typeof startDrive>[0], raw: inst, controls, newBot };
 }
+/** A job waits for the world to come in, the bot's defence does not. */
+async function worldFirst() {
+  const columns = new Set<string>();
+  const bot = { entity: { position: { x: 8, y: 64, z: 8 } }, world: { getColumn: (x: number, z: number) => (columns.has(`${x},${z}`) ? {} : undefined) } } as unknown as Bot;
+  const q = new TaskQueue();
+  q.ready = (token) => worldAround(bot, token);
+  const ran: string[] = [];
+  const job = (label: string, priority: number) => q.enqueue({ type: "job", label, priority, params: {}, requeueOnPreempt: false }, () => async () => void ran.push(label));
+  job("fight", PRIORITY.DEFENSE);
+  await sleep(30);
+  job("till", PRIORITY.USER);
+  await sleep(150);
+  assert("a job waits until the world round the bot is there, a fight does not", ran.join() === "fight", ran.join());
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) columns.add(`${x},${z}`);
+  await sleep(150);
+  assert("and starts as soon as it is", ran.join() === "fight,till", ran.join());
+  columns.clear();
+  const stopped = job("dig", PRIORITY.USER);
+  await sleep(60);
+  q.cancel(stopped.id);
+  await sleep(150);
+  assert("a job stopped while it waits never starts", ran.join() === "fight,till", ran.join());
+}
+
 async function main() {
+  await worldFirst();
   {
     const { inst, raw, controls, newBot } = fakeInst("a");
     startDrive(inst, "page1");
@@ -283,6 +324,10 @@ async function main() {
     assert("area: it follows the look", show(boxFrom({ length: 2 }, { ...bot, yaw: Math.PI / 2 })) === "-2,64,0,-1,65,0" && show(boxFrom({ length: 2 }, { ...bot, yaw: -Math.PI / 2 })) === "1,64,0,2,65,0");
     assert("area: three wide and high, to the east", show(boxFrom({ length: 4, width: 3, height: 3, direction: "east" }, bot)) === "1,64,-1,4,66,1");
     assert("area: a tunnel needs the bot", refused({ length: 5 }));
+    const long = boxFrom({ x1: 0, y1: 60, z1: 0, x2: 100, y2: 61, z2: 2 });
+    const dark = unloadedPart(long, { x: 3.5, z: 1.5 }, (x) => x < 64);
+    assert("area: its nearest part that is not loaded", dark?.x === 64 && dark.z === 1, JSON.stringify(dark));
+    assert("area: none when all of it is", unloadedPart(long, { x: 3.5, z: 1.5 }, () => true) === null);
     assert("area: bands from the top, all layers once", bandsOf(boxFrom({ ...corners, y1: 57 })).join("|") === "62,64|59,61|57,58");
   }
 

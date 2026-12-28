@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import { BLOCK_COLORS } from "./colors";
 
 /**
@@ -105,7 +106,7 @@ class WorldMap {
         start = minY + (((start - minY) >> 4) << 4) - 1;
       }
     }
-    const p = { x: 0, y: 0, z: 0 };
+    const p = new Vec3(0, 0, 0); // the chunks of 1.8 want a real one
     for (p.z = 0; p.z < 16; p.z++) {
       for (p.x = 0; p.x < 16; p.x++) {
         const at = (p.z * 16 + p.x) * 5;

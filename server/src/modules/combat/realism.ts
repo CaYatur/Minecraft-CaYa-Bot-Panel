@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import type { CombatConfig } from "../../types";
 import type { TaskToken } from "../../core/TaskQueue";
 import { payForRunningBlow } from "../../core/protocolCompat";
-import { bestAim, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "./tactics";
+import { bestAim, isShooter, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "./tactics";
 import { isPlayerEntity } from "./mobs";
 import { cooldownMsForWeapon } from "./weapons";
 
@@ -182,6 +182,14 @@ export function strike(bot: Bot, entity: Entity): void {
   bot.attack(entity);
 }
 
+/** An archer walks backwards while it shoots and is thrown back by every blow: near ones are followed on foot, without a new way each time. */
+const FOLLOW_ARCHER = 5;
+export function canPress(bot: Bot, entity: Entity): boolean {
+  const me = bot.entity.position;
+  const e = entity.position;
+  return isShooter(entity) && Math.abs(e.y - me.y) < 0.6 && Math.hypot(e.x - me.x, e.z - me.z) < FOLLOW_ARCHER && hasLineOfSight(bot, entity);
+}
+
 /**
  * One blow (D1–D7). While the weapon recovers the bot keeps facing the enemy and keeps it at arm's
  * length, so that most mobs do not get to strike at all; then it hits, on the way down from a jump
@@ -197,7 +205,8 @@ export async function tryRealisticAttack(
 ): Promise<AttackResult> {
   if (!bot.entity || token?.cancelled) return { ok: false, reason: "cancelled" };
   const reach = cfg.reach ?? 3;
-  if (!inMeleeRange(bot, entity, reach)) return { ok: false, reason: "range" };
+  const press = canPress(bot, entity);
+  if (!press && !inMeleeRange(bot, entity, reach)) return { ok: false, reason: "range" };
   if (!hasLineOfSight(bot, entity)) return { ok: false, reason: "los", detail: "Line of sight blocked (wall/blocks)" };
 
   const modern = isModernCombat(bot);
@@ -207,7 +216,7 @@ export async function tryRealisticAttack(
   // a player reaches as far as the bot: a blow at a run throws them back, and the weapon is ready again when they return
   const duel = isPlayerEntity(entity);
   const hold = standOff(entity);
-  const patience = duel ? 2 * PATIENCE_MS : PATIENCE_MS;
+  const patience = duel || press ? 2 * PATIENCE_MS : PATIENCE_MS;
   // with a slow weapon there is time for a jump between two blows against a player too, and it counts for more than the push
   const slow = cooldown > 800;
   const wantCrit = (!duel || slow) && Boolean(cfg.jumpCrit) && modern && Math.random() < 0.85;
@@ -216,6 +225,8 @@ export async function tryRealisticAttack(
   let jumpedAt = 0;
   let lastY = bot.entity.position.y;
   let ranAt = 0;
+  let sprintedAt = 0;
+  let haltedAt = 0;
 
   try {
     for (;;) {
@@ -239,9 +250,9 @@ export async function tryRealisticAttack(
       // feet: back while the weapon recovers, up to the enemy when it is ready
       const facing = off < 0.9;
       const charge = duel && left <= 120;
-      const close = duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
+      const close = press ? false : duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
       const back = facing && close && (!grounded || safeStep(at, me, -ux, -uz));
-      const forward = facing && !back && (charge ? apart > 1 : duel ? apart > 4 : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
+      const forward = facing && !back && (press ? apart > 1.3 : charge ? apart > 1 : duel ? apart > 4 : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
       const others = duel ? [] : (crowd?.() ?? []);
       if (others.length) {
         // between several of them: out of their arms while the weapon recovers, whichever way that is
@@ -258,9 +269,14 @@ export async function tryRealisticAttack(
         bot.setControlState("left", false);
         bot.setControlState("right", false);
       }
-      bot.setControlState("sprint", duel && forward && !(wantCrit && (jumpedAt > 0 || apart < 4)));
+      const sprint = press ? forward && !others.length && apart > 3.2 : duel && forward && !(wantCrit && (jumpedAt > 0 || apart < 4));
+      bot.setControlState("sprint", sprint);
+      if (sprint) sprintedAt = now;
+      // a wall or a hole in between: that needs a way round
+      if (!press || inReach || forward || !facing || !grounded || others.length) haltedAt = 0;
+      else if (now - (haltedAt ||= now) > 150) return { ok: false, reason: "range" };
 
-      if (wantCrit && !jumpedAt && grounded && left <= CRIT_LEAD_MS && (left > 0 || !inReach) && apart < hold + 1 && !at(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z))?.boundingBox?.startsWith("block")) {
+      if (wantCrit && !jumpedAt && grounded && left <= CRIT_LEAD_MS && (left > 0 || !inReach) && apart < hold + 1 && (!press || !sprint) && !at(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z))?.boundingBox?.startsWith("block")) {
         jumpedAt = now;
         bot.setControlState("jump", true);
       } else if (jumpedAt && now - jumpedAt >= TICK_MS) bot.setControlState("jump", false);
@@ -272,13 +288,15 @@ export async function tryRealisticAttack(
       const falling = !grounded && me.y < lastY - 0.02;
       lastY = me.y;
       const rising = jumpedAt > 0 && !falling && now - jumpedAt < (grounded ? 150 : 550);
-      if (left <= 0 && !rising && !windup && inReach && off < 0.25 && hasLineOfSight(bot, entity)) {
+      // a blow at a run would throw the archer out of reach again
+      const settled = !press || now - sprintedAt > TICK_MS * 1.5;
+      if (left <= 0 && !rising && !windup && settled && inReach && off < 0.25 && hasLineOfSight(bot, entity)) {
         bot.setControlState("back", false);
         strike(bot, entity);
         lastSwingAt.t = Date.now();
         return { ok: true };
       }
-      if (-left > patience || (left <= 0 && !inReach && apart > hold + (duel ? 3 : 1.5))) return { ok: false, reason: hasLineOfSight(bot, entity) ? "range" : "los" };
+      if (-left > patience || (left <= 0 && !inReach && apart > hold + (duel || press ? 3 : 1.5))) return { ok: false, reason: hasLineOfSight(bot, entity) ? "range" : "los" };
       await sleep(TICK_MS);
     }
   } catch (e) {

@@ -29,7 +29,7 @@ import { ResumeJobs } from "../server/src/core/resumeJobs";
 import { isBurning, isSource, pointOnFluid } from "../server/src/modules/survival/fluids";
 import { wayOut } from "../server/src/modules/survival/hazardGuard";
 import { WaterGuardService } from "../server/src/modules/survival/waterGuard";
-import { aimThrow, dropFrom, throwDistance } from "../server/src/modules/inventory/drop";
+import { aimThrow, dropFrom, stepBackFrom, throwDistance } from "../server/src/modules/inventory/drop";
 import { avoidLavaCorners } from "../server/src/modules/movement/lavaCorners";
 import { alreadyTried, countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
@@ -715,10 +715,14 @@ console.log("dropping");
   const thrower = { entity: { position: new Vec3(0, 64, 0), yaw: 0 }, look: async (y: number, p: number) => void (look = [y, p]), waitForTicks: async () => {} };
   for (const [x, z, y] of [[2, 0, 64], [0, -1.3, 64], [-2.5, 1, 63]] as const) {
     await aimThrow(thrower as never, { x, y, z });
-    const off = Math.abs(throwDistance(look[1]!, 64 - y) - Math.hypot(x, z));
+    const off = Math.abs(throwDistance(look[1]!, 64 - y) - Math.max(1.9, Math.hypot(x, z)));
     const way = Math.abs(-Math.sin(look[0]!) * Math.hypot(x, z) - x) + Math.abs(-Math.cos(look[0]!) * Math.hypot(x, z) - z);
-    assert(`thrown to the feet at ${x} ${y} ${z}`, off < 0.15 && way < 1e-6, `${off} ${way}`);
+    assert(`thrown to the feet at ${x} ${y} ${z}, but never into the bot's own reach`, off < 0.15 && way < 1e-6, `${off} ${way}`);
   }
+  const wall = new Set(["3,64,0", "0,64,1"]);
+  const land = { entity: { position: new Vec3(0.6, 64, 0.5) }, blockAt: (p: Vec3) => (p.y < 64 || wall.has(`${p.x},${p.y},${p.z}`) ? { name: "stone", boundingBox: "block" } : { name: "air", boundingBox: "empty" }) };
+  const back = stepBackFrom(land as never, { x: 0.5, y: 64, z: 0.5 });
+  assert("too near to throw: two blocks back, not through the wall", back !== null && Math.hypot(back.x, back.z) === 2 && back.z !== 2, String(back));
   assert("with a chest open the slot has another number", clicks.join() === "54/1/4,told 54", clicks.join());
 }
 

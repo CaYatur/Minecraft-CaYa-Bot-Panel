@@ -144,6 +144,29 @@ ok("a guard goes to its player first, not after a zombie it would give up at onc
   assert.equal(pick(20), null, "40 blocks away");
 });
 
+ok("an archer that shoots at the bot is met from further away than one that does not", () => {
+  // looking along +x is a yaw of -90 degrees, so one at x = 14 has the bot in front of it at +90
+  const archer = (x: number, metadata: Record<number, unknown>, yaw = Math.PI / 2) => someone(5, x, 0, { name: "skeleton", yaw, pitch: 0, metadata });
+  const pick = (e: ReturnType<typeof archer>, hit = false) => {
+    const bot = { version: "1.21.11", entity: someone(1, 0, 0), entities: { 5: e }, registry: { entitiesByName: {} }, blockAt: () => null, world: { raycast: () => null } };
+    const one = Object.assign(Object.create(CombatService.prototype), {
+      bot,
+      instance: { bot, config: { combat: {} } },
+      companion: { protectPlayers: [], protectSettings: {} },
+      threats: { has: () => hit },
+      dying: new Set(),
+      unreachableTargets: new Map()
+    });
+    return one.pickSelfGuardTarget("mob", 12);
+  };
+  assert.ok(pick(archer(10, {})), "near enough anyway");
+  assert.equal(pick(archer(14, {})), null, "its bow is not drawn");
+  assert.ok(pick(archer(14, { 8: 1 })), "it aims at the bot");
+  assert.equal(pick(archer(14, { 8: 1 }, -Math.PI / 2)), null, "it aims at somebody else");
+  assert.ok(pick(archer(14, {}), true), "it has just hit the bot");
+  assert.equal(pick(archer(18, { 8: 1 }), true), null, "out of its range");
+});
+
 ok("an enderman is left alone until it is provoked, old names are known", () => {
   const keys = ["a", "b", "creepy"];
   assert.equal(isCalm(mob("enderman", { 2: false }), keys), true);

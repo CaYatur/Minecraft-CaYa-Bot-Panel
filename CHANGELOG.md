@@ -31,12 +31,12 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 
 ### Changed
 - **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
-- **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run. Against a group it backs out of the ring, hits the nearest one and steps aside from arrows. Critical hits, which never landed before, now do.
+- **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run. Against a group it backs out of the ring, hits the nearest one and steps aside from arrows. An archer is met from as far as it shoots and followed on foot while it backs away, so it gets fewer shots. Critical hits, which never landed before, now do.
 - **Protecting a player.** The bot knows who hit whom and goes for the attacker that is the greatest danger, player, monster or angered animal, also round a corner, and moves on to the next one without a pause. When the player has run ahead it catches up first instead of standing there for an enemy it could not reach. It leaves alone who did nothing: a friend standing by when you fall, a calm enderman, a monster in a cave below.
 - **The game's own movement rules** from 1.13 on: water, soul sand, honey, slime, bushes, vines, ladders and sneaking move the bot exactly as they move a player.
 
 ### Fixes
-- **Bots that stood still for a while and then went on.** Three causes. After any hiccup of the computer the bot made up for the missed steps at four times the speed, and a server with an anti-cheat pulled it back until it had caught up, or threw it out. A search for blocks could hold up every bot of the panel for half a second, many times a minute. And a bot waited up to ten seconds in front of a tree or a stone it had no way to.
+- **Bots that stood still for a while and then went on.** Four causes. After any hiccup of the computer the bot made up for the missed steps at four times the speed, and a server with an anti-cheat pulled it back until it had caught up, or threw it out. A search for blocks could hold up every bot of the panel for half a second, many times a minute. And a bot waited up to ten seconds in front of a tree or a stone it had no way to. And one bot that worked out a hard jump held up all the others for up to half a second at a time, also in a fight.
 - **Servers with an anti-cheat.** Movement, digging, placing, clicks and blows are sent in the order and at the moment the game sends them, blocks are dug from a side the bot can see, and there is the game's pause between two blocks. The bot notices when a server pulls it back or puts a dug block back, and is more careful from then on; other servers keep the full speed. Before, gathering and building on such a server mostly failed.
 - **Gathering** left many drops lying, went to farther blocks first and gave up early. It takes the nearest block, picks up what it dug, makes a tool when it needs one, empties a full inventory into a chest, and gets out of the hole it dug.
 - **Mining** brought too little home: raw ore, ore next to lava, ore in the wall of a cave and drops in low holes are all dealt with.
@@ -54,12 +54,15 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
-- **Dropping and handing over items.** Of 20 items one could stay behind, and what the bot threw to a player often flew past. The exact number is dropped now, and it lands at the player's feet.
+- **Dropping and handing over items.** Of 20 items one could stay behind, what the bot threw to a player often flew past, and standing right beside the player it picked its own things up again. The exact number is dropped now, it lands at the player's feet and out of the bot's reach, and the bot waits a moment for somebody who is walking.
+- **Jobs right after joining, a death or a teleport** looked round before the world had come in and ended with nothing done. They wait for it now. Tilling, planting and harvesting that got nothing done count as failed and say why.
+- **Digging out a long area** ended at the edge of what was loaded at the start. The bot goes on to the rest.
 - **Digging under water.** The bot swam up between two blocks and dug the next one afloat, which takes five times as long, or gave it up. It stays at work while it has air.
 - **Doorways.** Bots pass beside the open leaf instead of brushing it, get out again when they are stuck in a door, and open a shut door that a jump leads into.
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
 - **Rules with an advanced flow** were listed with nothing after THEN, and two hints in the English panel were in Turkish.
 - **Stopped bots** kept their memory, about 20 MB each, and their movement timer went on running until the panel was closed. Both end with the bot now.
+- **Rules on a timer or on an item count** started their wait again each time any rule was saved, so an hourly rule could be put off for a whole evening.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
 ## 3.0.10 — 2026-12-22

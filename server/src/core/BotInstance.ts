@@ -80,6 +80,7 @@ import { createLogger, type BotLogger } from "../utils/logger";
 import { ChatRateLimiter } from "./ChatRateLimiter";
 import { ResumeJobs } from "./resumeJobs";
 import { PRIORITY, TaskQueue } from "./TaskQueue";
+import { worldAround } from "./worldReady";
 
 const RECONNECT_DELAYS_MS = [5_000, 10_000, 30_000, 60_000];
 const CHAT_RING_CAP = 500;
@@ -180,6 +181,7 @@ export class BotInstance extends EventEmitter {
     this.craft = new CraftService(this);
     this.build = new BuildService(this);
     this.farm = new FarmService(this);
+    this.tasks.ready = (token) => worldAround(this.bot, token);
     this.tasks.setBlocked(() => (this.config.alwaysOn?.antiAfk.enabled ? ANTI_AFK_LOCK : null));
     this.tasks.on("taskAbort", (_summary, reason) => {
       this.invalidateControl(String(reason ?? "task abort"));
