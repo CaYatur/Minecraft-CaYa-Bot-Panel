@@ -1,4 +1,5 @@
 /** Fishing, animals, villagers, enchanting, driving by hand, the map and clock rules: the parts that need no Minecraft server. */
+import type { Bot } from "mineflayer";
 import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { pickTool } from "../server/src/core/toolChoice";
