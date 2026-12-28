@@ -716,6 +716,20 @@ export interface SolveOptions {
 }
 
 /**
+ * Steps of flight one search may look at. The hardest jump known to work took 330 thousand; where there is
+ * none, a search in natural country went on for two minutes.
+ */
+const MOST_WORK = 3_000_000;
+
+/** Runs work in slices to its end in one go. */
+function atOnce<T>(work: Generator<void, T, void>): T {
+  for (;;) {
+    const r = work.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
  * Plans one jump from the platform around `from` to the platform around `to`
  * (feet cells). Yields now and then so the caller can let other work run.
  */
@@ -936,7 +950,7 @@ export class JumpSolver {
     for (const strict of [true, false]) {
       this.begin(run, run.start);
       this.st.yaw = from.yaw;
-      const plan = this.bestOf(this.flight(aim, strict, effort, !from.onGround), run, from.yaw, [], from.yaw, aim, strict);
+      const plan = this.bestOf(atOnce(this.flight(aim, strict, effort, !from.onGround)), run, from.yaw, [], from.yaw, aim, strict);
       if (plan) return plan;
     }
     return null;
@@ -966,7 +980,7 @@ export class JumpSolver {
   }
 
   /** From how many of four spots 4 mm around the start does the jump still work? */
-  private holdsAround(plan: JumpPlan, yaw: number, t: NonNullable<JumpSolver["target"]>, effort: number): number {
+  private *holdsAround(plan: JumpPlan, yaw: number, t: NonNullable<JumpSolver["target"]>, effort: number): Generator<void, number, void> {
     let held = 0;
     for (const [dx, dz] of [[0.004, 0], [-0.004, 0], [0, 0.004], [0, -0.004]] as const) {
       const at = { x: plan.start.x + dx, y: plan.start.y, z: plan.start.z + dz };
@@ -974,7 +988,7 @@ export class JumpSolver {
         if (t.run.hanging) held++; // pressed against the ladder there is no such spot
         continue;
       }
-      if (this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t) || this.tryRun({ ...t.run, start: at }, yaw, t.aim, t.strict, effort)) held++;
+      if (this.confirm(at, yaw, plan.inputs.slice(0, plan.landTick + 1), t) || (yield* this.tryRunInSlices({ ...t.run, start: at }, yaw, t.aim, t.strict, effort))) held++;
     }
     return held;
   }
@@ -1222,11 +1236,12 @@ export class JumpSolver {
     for (const strict of [true, false]) {
       for (const run of runs) {
         if (tried++ >= tries) break;
-        const plan = this.tryRun(run, yaw0, aim, strict, effort);
+        if (this.work > MOST_WORK) return best;
+        const plan = yield* this.tryRunInSlices(run, yaw0, aim, strict, effort);
         if (plan) {
           solved++;
           // the bot stands a few millimetres off in the end: a plan that only works from one exact spot is a last resort
-          const held = this.holdsAround(plan, yaw0, { aim, strict, run }, effort);
+          const held = yield* this.holdsAround(plan, yaw0, { aim, strict, run }, effort);
           if (held < 4) plan.margin = Math.min(plan.margin, 0.004 + held * 0.002);
           if (!best || plan.margin > best.margin + 0.02) {
             best = plan;
@@ -1501,6 +1516,11 @@ export class JumpSolver {
 
   /** Run, fly and stop for one run-up. Returns a plan the real engine has confirmed. */
   private tryRun(run: RunUp, yaw0: number, aim: Aim, strict: boolean, effort: number): JumpPlan | null {
+    return atOnce(this.tryRunInSlices(run, yaw0, aim, strict, effort));
+  }
+
+  /** One hard try takes a fifth of a second, and in that time no bot of the panel moves or strikes: it has to pause inside. */
+  private *tryRunInSlices(run: RunUp, yaw0: number, aim: Aim, strict: boolean, effort: number): Generator<void, JumpPlan | null, void> {
     const s = this.st;
     const inputs: JumpInput[] = [];
     let yaw = snapYaw(yaw0, run.yaw + ((run.stride.lead ?? 0) * Math.PI) / 180);
@@ -1514,7 +1534,7 @@ export class JumpSolver {
     };
     if (run.hanging) {
       for (let t = 0; this.terrain.hangs(s.pos.x, s.pos.y, s.pos.z); t++) if (t > 24 || !press(true) || s.onGround) return null;
-      return this.bestOf(this.flight(aim, strict, effort, true), run, yaw0, inputs, yaw, aim, strict);
+      return this.bestOf(yield* this.flight(aim, strict, effort, true), run, yaw0, inputs, yaw, aim, strict);
     }
     for (let i = 0; i < run.stride.ticks; i++) {
       if (!press(false) || (!s.onGround && !this.bouncing())) return null;
@@ -1525,7 +1545,7 @@ export class JumpSolver {
       for (let t = 0; !s.onGround; t++) if (t > 30 || !press(false)) return null;
     }
     if (!s.onGround || (!this.gripsAtEdge && this.onIceEdge())) return null;
-    return this.bestOf(this.flight(aim, strict, effort), run, yaw0, inputs, yaw, aim, strict);
+    return this.bestOf(yield* this.flight(aim, strict, effort), run, yaw0, inputs, yaw, aim, strict);
   }
 
   /** The first good one of these flights that the engine confirms. */
@@ -1597,7 +1617,7 @@ export class JumpSolver {
   }
 
   /** Best ways through the air from the shared state (on the ground at the lip). */
-  private flight(aim: Aim, strict: boolean, effort: number, airborne = false): number[] {
+  private *flight(aim: Aim, strict: boolean, effort: number, airborne = false): Generator<void, number[], void> {
     const { way, box, h } = aim;
     const s = this.st;
     this.count = 0;
@@ -1649,6 +1669,7 @@ export class JumpSolver {
     for (let t = 1; t < maxTicks && level.length; t++) {
       const next: number[] = [];
       for (const i of level) {
+        yield;
         N = this.nodes;
         const walk = N[i + 7]! & FLAG_WALK;
         const push = walk ? WALK_AIR : SPRINT_AIR;
