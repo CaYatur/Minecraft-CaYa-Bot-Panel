@@ -624,7 +624,7 @@ interface Walk {
   /** without temporary blocks, they were cleaned up already */
   clean?: boolean;
 }
-const NO_TRACES: EnsureMovementOpts = { allowPlace: false, canDig: false };
+export const NO_TRACES: EnsureMovementOpts = { allowPlace: false, canDig: false };
 
 /**
  * What a server takes or refuses, learnt while building. Some check that the bot looks at the block it clicks:

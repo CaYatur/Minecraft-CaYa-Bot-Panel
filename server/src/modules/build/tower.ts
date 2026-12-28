@@ -193,6 +193,25 @@ export function findStand(world: TowerWorld, target: Cell, from: Cell, avoid?: R
   return best ?? (open ? "unknown" : "none");
 }
 
+/**
+ * The nearest place on foot, at most `far` steps away, that `fits`; null when there is none. A pit does not count:
+ * the bot would have to build its way out again.
+ */
+export function nearestOnFoot(world: TowerWorld, from: Cell, far: number, fits: (feet: Cell) => boolean): Cell | null {
+  const queue = [{ at: from, steps: 0, down: false }];
+  const seen = new Set([cellKey(from)]);
+  for (const { at, steps, down } of queue) {
+    if (fits(at) && !(down && isShutIn(world, at, 6))) return at;
+    if (steps >= far) continue;
+    for (const next of walkSteps(world, at)) {
+      if (!next || seen.has(cellKey(next))) continue;
+      seen.add(cellKey(next));
+      queue.push({ at: next, steps: steps + 1, down: down || at.y - next.y > 1 });
+    }
+  }
+  return null;
+}
+
 /** Places around the target that can be stood on, whether or not the bot gets there; the nearest first. */
 export function standsAround(world: TowerWorld, target: Cell, from: Cell, avoid: ReadonlySet<string>, sees: Sees): Cell[] {
   const found: Array<Cell & { far: number }> = [];
