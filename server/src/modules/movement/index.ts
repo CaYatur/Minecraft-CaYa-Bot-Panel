@@ -1,6 +1,7 @@
 import { installPathToolChoice } from "../../core/toolChoice";
 import type { Bot } from "mineflayer";
 import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
+import type { Block } from "prismarine-block";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
@@ -41,6 +42,7 @@ import { lookedFor } from "./locator";
 import { travelByJumps, type TravelHooks } from "./jumpRunner";
 import { installStepGuard, keepGoal, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
+import { Patience } from "./patience";
 import { cutPathAtDrop, PlayerTrail, type Vec as TrailVec } from "./trail";
 
 export { tryOpenNearbyDoor, tryPassNearbyDoor } from "./doors";
@@ -1124,6 +1126,12 @@ export async function runFollow(
   let lastGoalRefreshAt = 0;
   let lastPathStatus = "";
 
+  const patience = new Patience();
+  /** How far from the player the best way of the last search ends. */
+  let guess = Infinity;
+  const onBlock = (was: Block | null, now: Block | null) =>
+    patience.blockChanged(was, now, [instance.bot?.entity?.position, instance.bot?.players[playerName]?.entity?.position]);
+
   let lostAt = 0;
   /** Out of sight: go where somebody says they are, else where they were last. False: nothing to do but wait. */
   const goAfter = async (bot: Bot): Promise<boolean> => {
@@ -1240,6 +1248,7 @@ export async function runFollow(
    * repeated from the same spot to the same spot for a while, it would end the same way.
    */
   let routeMiss: { bot: Vec3; player: Vec3; at: number } | null = null;
+  let lastRouteAt = 0;
   let wantRoute: "no" | "first" | "last" = "no";
   /** In the middle of a jump too: the search starts where the bot lands. */
   const mayJumpRoute = (ent: Entity): boolean => {
@@ -1251,6 +1260,7 @@ export async function runFollow(
   };
   const tryJumpRoute = async (ent: Entity): Promise<boolean> => {
     if (!mayJumpRoute(ent)) return false;
+    lastRouteAt = Date.now();
     const bot = requireBot(instance);
     const aim = ent.position.clone();
     trailActive = true; // the follow goal keeps quiet meanwhile, a teleport ends it
@@ -1303,11 +1313,13 @@ export async function runFollow(
     wantRoute = "no";
     routeMiss = null;
     lastTrailAt = 0;
+    patience.wake();
     budget = 0;
     if (instance.bot) setSearchBudget(instance.bot, 0);
   };
   const tpBot = instance.bot;
   tpBot?.on(TELEPORT_EVENT as never, onTeleport as never);
+  tpBot?.on("blockUpdate", onBlock);
 
   try {
     while (!token.cancelled) {
@@ -1325,6 +1337,7 @@ export async function runFollow(
 
       restoreFollowMovement();
 
+      patience.wake();
       let lastPos = bot.entity.position.clone();
       let lastMoveAt = Date.now();
       let consecutiveStucks = 0;
@@ -1347,6 +1360,7 @@ export async function runFollow(
         applyFollowGoalNow(ent, forceApproach);
       };
       const setFollowGoal = (ent: Entity) => {
+        patience.aim(ent.position, budget === 0);
         const goal = followGoal(ent, holdDist, bot);
         // the narrowest search never gets a leg across a lake, see pathfinderGoal
         const start = () => {
@@ -1379,6 +1393,7 @@ export async function runFollow(
               setFollowGoal(ent);
               return;
             }
+            patience.aim(ent.position, budget === 0);
             bot.pathfinder.setGoal(new goals.GoalNear(approach.x, approach.y, approach.z, 1), false);
             return;
           }
@@ -1398,6 +1413,7 @@ export async function runFollow(
       const onPath = (result: { status: string; path?: unknown[]; time?: number; visitedNodes?: number }) => {
         lastPathStatus = result.status;
         if (trailActive) return;
+        if (result.status === "success") patience.wake();
         if (result.status !== "success" && result.path && bot.entity) {
           // no full route: never walk a best-effort path down into a place we cannot leave
           const live0 = bot.players[playerName]?.entity;
@@ -1417,6 +1433,13 @@ export async function runFollow(
           instance.getLogger().debug("Follow path", `${result.status} nodes=${result.visitedNodes ?? "?"} t=${Math.round(result.time ?? 0)}ms len=${result.path?.length ?? 0}`);
         }
         if (result.status !== "noPath" && result.status !== "timeout") return;
+        if (patience.resting) {
+          // the quick look after a small step of the player: it stays at that, but for a way with jumps
+          dropPath(bot, result);
+          const live = bot.players[playerName]?.entity;
+          if (live && Date.now() - lastRouteAt > 7000 && mayJumpRoute(live)) wantRoute = "first";
+          return;
+        }
         if (budget < SEARCH_BUDGETS.length - 1) {
           // nothing within this detour budget: widen and plan the same goal again;
           // do not walk the best-effort path meanwhile (it stepped off a beam)
@@ -1450,19 +1473,34 @@ export async function runFollow(
           wantTrail = true; // best option first: the route the player used
           return;
         }
-        if (Date.now() - lastNoPathAt < 4000) return;
-        lastNoPathAt = Date.now();
         const live = bot.players[playerName]?.entity;
         if (!live || !bot.entity) return;
+        const end = result.path?.at(-1) as { x: number; y: number; z: number } | undefined;
+        guess = end ? live.position.distanceTo(new Vec3(end.x, end.y, end.z)) : Infinity;
+        if (Date.now() - lastNoPathAt < 4000) {
+          rest(live);
+          return;
+        }
+        lastNoPathAt = Date.now();
         if (mayJumpRoute(live)) {
           wantRoute = "last"; // the loop below looks for a way with jumps first
           return;
         }
         void noWay(live);
       };
+      /** Nothing leads there: the next round of searches waits, see Patience. */
+      const rest = (live: Entity): boolean => {
+        const pause = bot.entity.onGround && !onLadderNow(bot) ? patience.rest(bot.entity.position, live.position, guess) : 0;
+        if (!pause) return false;
+        budget = 0;
+        setSearchBudget(bot, 0);
+        instance.getLogger().debug("Follow path", `no way, next look in ${pause} s`);
+        return true;
+      };
       /** Neither walking nor planned jumps lead there: a door, a copied jump, one straight jump, a bridge. */
+      let lastTry: Promise<void> | null = null;
       const noWay = (live: Entity): Promise<void> =>
-        (async () => {
+        (lastTry = (async () => {
           await landed(bot);
           if (isParkourLocked(bot)) return;
           if (await tryPassNearbyDoor(instance)) {
@@ -1503,14 +1541,16 @@ export async function runFollow(
             applyFollowGoal(live);
             return;
           }
+          const bridged = scaffoldOn;
           if (enableScaffoldForStuck(bot)) {
             throttledReport(`follow: ${playerName} · no path — bridging…`);
             scaffoldUntil = Date.now() + 20_000;
           } else {
             throttledReport(`follow: ${playerName} · no reachable natural path`);
           }
-          applyFollowGoal(live, true);
-        })();
+          // with bridges allowed only now there is something new to try
+          if ((scaffoldOn && !bridged) || !rest(live)) applyFollowGoal(live, true);
+        })().finally(() => (lastTry = null)));
       bot.on("path_update", onPath);
 
       try {
@@ -1561,6 +1601,11 @@ export async function runFollow(
             lastPos = bot.entity.position.clone();
             lastPathStatus = "";
             applyFollowGoal(cur, true);
+          }
+
+          if (patience.resting) {
+            lastMoveAt = Date.now(); // it is not stuck, there is no way
+            if (patience.next(bot.entity.position, cur.position) !== "wait") applyFollowGoal(cur, true);
           }
 
           if (wantTrail && !trailActive) {
@@ -1658,9 +1703,11 @@ export async function runFollow(
           // The follow goal only moves when the player moved 4+ blocks (so long detours
           // are not restarted). Standing still short of a player who stopped 3 blocks
           // further on waited for the 10 s stuck watchdog: re-aim at where they are now.
-          // The same when a guard took the goal away, see keepGoal.
+          // The same when a guard took the goal away, see keepGoal, and at the end of the best guess
+          // of a search that found no way: from there it may look different.
+          const guessed = (lastPathStatus === "noPath" || lastPathStatus === "timeout") && !patience.resting && !lastTry;
           if (
-            (bot.pathfinder.goal ? bot.entity.onGround && lastPathStatus === "success" : !isAirborne(bot)) &&
+            (bot.pathfinder.goal ? bot.entity.onGround && (lastPathStatus === "success" || guessed) : !isAirborne(bot)) &&
             !pfIsMoving(bot) &&
             d > holdDist + 1 &&
             Date.now() - lastGoalRefreshAt > 1000 &&
@@ -1736,7 +1783,7 @@ export async function runFollow(
             applyFollowGoal(cur, consecutiveStucks >= 2);
           }
 
-          throttledReport(`follow: ${playerName} · ${Math.round(d)}m (target ${holdDist}m)`);
+          throttledReport(`follow: ${playerName} · ${patience.resting ? "no reachable natural path" : `${Math.round(d)}m (target ${holdDist}m)`}`);
           await sleep(FOLLOW_TICK_MS);
         }
       } finally {
@@ -1748,6 +1795,7 @@ export async function runFollow(
     }
   } finally {
     tpBot?.removeListener(TELEPORT_EVENT as never, onTeleport as never);
+    tpBot?.removeListener("blockUpdate", onBlock);
     const b = instance.bot;
     if (b) {
       clearGoal(b);
