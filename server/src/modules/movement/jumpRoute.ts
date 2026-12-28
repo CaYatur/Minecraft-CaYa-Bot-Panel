@@ -142,8 +142,10 @@ export function leapKey(from: Floor, to: Floor): string {
 const REFUSED_MS = 60_000;
 /** One of a search that gave up holds this long, and twice as long each time it gives up again. */
 const GAVE_UP_MS = 10_000;
-const MOST_REFUSALS = 400;
+const MOST_REFUSALS = 200;
 interface Refusal {
+  from: Floor;
+  to: Floor;
   effort: number;
   /** what the answer hung on */
   given: string;
@@ -151,8 +153,13 @@ interface Refusal {
   gaveUp: number;
   until: number;
 }
-const refusals = new WeakMap<Bot, Map<string, Refusal>>();
-const refusalKey = (from: Floor, to: Floor) => `${leapKey(from, to)}${from.rungs ? "^" : ""}${to.rungs ? "*" : ""}`;
+/** the newest one last */
+const refusals = new WeakMap<Bot, Refusal[]>();
+/** The same place, or one that the planner has looked at as well: it takes in the ground round both ends of a jump. */
+const alike = (a: Floor, b: Floor) => {
+  const d = Math.max(Math.abs(a.cx - b.cx), Math.abs(a.cz - b.cz));
+  return a.h === b.h && Boolean(a.rungs) === Boolean(b.rungs) && d <= (a.rungs ? 0 : 1);
+};
 
 /** Everything the planner's answer hangs on: the blocks round run-up, flight and landing, and how fast and high the bot is. */
 function givenFor(bot: Bot, terrain: Terrain, from: Floor, to: Floor): string {
@@ -178,21 +185,30 @@ function givenFor(bot: Bot, terrain: Terrain, from: Floor, to: Floor): string {
  * again every second while the player stands somewhere out of its reach, and each answer takes long.
  */
 export function refuse(bot: Bot, terrain: Terrain, from: Floor, to: Floor, effort: number, gaveUp = false): void {
-  let known = refusals.get(bot);
-  if (!known) refusals.set(bot, (known = new Map()));
-  const key = refusalKey(from, to);
-  const before = known.get(key);
+  const known = refusals.get(bot) ?? [];
+  refusals.set(bot, known);
   const given = givenFor(bot, terrain, from, to);
+  const at = known.findIndex((r) => leapKey(r.from, r.to) === leapKey(from, to));
+  const before = at < 0 ? null : known.splice(at, 1)[0]!;
   const times = gaveUp ? (before?.given === given ? before.gaveUp : 0) + 1 : 0;
-  known.delete(key);
-  known.set(key, { effort, given, gaveUp: times, until: Date.now() + (gaveUp ? Math.min(REFUSED_MS, GAVE_UP_MS * 2 ** (times - 1)) : REFUSED_MS) });
-  if (known.size > MOST_REFUSALS) known.delete(known.keys().next().value!);
+  known.push({ from, to, effort, given, gaveUp: times, until: Date.now() + (gaveUp ? Math.min(REFUSED_MS, GAVE_UP_MS * 2 ** (times - 1)) : REFUSED_MS) });
+  if (known.length > MOST_REFUSALS) known.shift();
 }
+
+/** Terrain reads each block once: what holds for a refusal holds as long as it is used. */
+const looked = new WeakMap<Terrain, Map<Refusal, boolean>>();
 
 /** Did the planner find no such jump a moment ago, with everything as it is now? */
 export function isRefused(bot: Bot, terrain: Terrain, from: Floor, to: Floor, effort: number): boolean {
-  const r = refusals.get(bot)?.get(refusalKey(from, to));
-  return r !== undefined && r.effort >= effort && Date.now() < r.until && r.given === givenFor(bot, terrain, from, to);
+  const now = Date.now();
+  return (refusals.get(bot) ?? []).some((r) => {
+    if (r.effort < effort || now >= r.until || !alike(r.from, from) || !alike(r.to, to)) return false;
+    let seen = looked.get(terrain);
+    if (!seen) looked.set(terrain, (seen = new Map()));
+    let holds = seen.get(r);
+    if (holds === undefined) seen.set(r, (holds = r.given === givenFor(bot, terrain, r.from, r.to)));
+    return holds;
+  });
 }
 
 /** Ground to stand on around the bot. */
@@ -416,11 +432,7 @@ export class JumpRouter extends Floors {
       const way = ways[(dz + REACH) * SPAN + dx + REACH]!;
       if (way - 1.75 > most) return false;
       const key = leapKey(from, to);
-      if (this.struck.has(key) || this.options.avoid?.has(key)) return false;
-      if (isRefused(this.bot, this.terrain, from, to, this.effort)) {
-        this.strike(from, to);
-        return false;
-      }
+      if (this.struck.has(key) || this.options.avoid?.has(key) || isRefused(this.bot, this.terrain, from, to, this.effort)) return false;
       const straight = Math.hypot(dx, dz);
       const travel = Math.max(need, way > straight + 0.9 ? way - 1.3 : 0);
       const hard = travel / most;

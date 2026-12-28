@@ -691,10 +691,10 @@ async function main() {
       atStart();
       return solve.apply(this, a);
     };
-    const ask = async (token = { cancelled: false }) => {
+    const ask = async (token = { cancelled: false }, x = 6) => {
       const before = searches;
       let answer: unknown;
-      const work = takePlannedJump(instance, { x: 6, y: 64, z: 0 }, token as never).then((r) => (answer = r));
+      const work = takePlannedJump(instance, { x, y: 64, z: 0 }, token as never).then((r) => (answer = r));
       for (let t = 0; t < 400 && answer === undefined; t++) {
         step();
         asker.emit("physicsTick");
@@ -714,6 +714,9 @@ async function main() {
     assert("a jump whose search was called off is no jump that does not exist", calledOff.answer === false && first.answer === "none" && first.searches === 3, JSON.stringify([calledOff, first]));
     const again = await ask();
     assert("a jump that does not exist is not searched for again", again.answer === "none" && again.searches === 0, JSON.stringify(again));
+    const beside = await ask(undefined, 7);
+    const beyondThat = await ask(undefined, 9);
+    assert("nor one to the block beside it, only one farther on", beside.answer === "none" && beside.searches === 0 && beyondThat.searches === 3, JSON.stringify([beside, beyondThat]));
     Object.assign(bot.entity, { effects: { "2": { id: 2, amplifier: 0, duration: 600 } } });
     const slower = await ask();
     Object.assign(bot.entity, { effects: {} });
