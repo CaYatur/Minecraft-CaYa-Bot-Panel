@@ -27,6 +27,7 @@ import {
   brake,
   dropPath,
   isAirborne,
+  landed,
   runParkourGoto as parkourGoto,
   tryGapJumpTowardPoint,
   tryJumpAcrossToPlayer,
@@ -850,6 +851,8 @@ async function travel(
       const canJump = options?.parkour !== false && moveCfg(instance).allowParkour !== false;
       const searchFailed = /noPath|No progress|timed out/.test(msg);
       if (isTokenAborted(token) || !searchFailed || options?.nearOnly) throw err;
+      // the best guess pathfinder still follows may be in the middle of a jump
+      await landed(bot);
       if (jumps >= 3 || !canJump) {
         if (!bounded) throw err;
         bounded = false;
@@ -1053,6 +1056,18 @@ export async function runFollow(
     }
   };
 
+  /** The same once a jump under way has landed: without its keys it falls short. */
+  const clearGoalOnGround = (bot: Bot): Promise<void> =>
+    new Promise((done) => {
+      // in the very step it lands: in the next one the route finder may have jumped again
+      const clear = () => {
+        clearGoal(bot);
+        done();
+      };
+      if (isAirborne(bot) || isParkourLocked(bot)) whenGrounded(bot, clear);
+      else clear();
+    });
+
   let followMovesOn = false;
   let scaffoldOn = false;
 
@@ -1152,7 +1167,11 @@ export async function runFollow(
     if (!bot.entity || trail.size === 0) return false;
     trailActive = true;
     trailAbort = false;
-    clearGoal(bot);
+    await clearGoalOnGround(bot);
+    if (!bot.entity) {
+      trailActive = false;
+      return false;
+    }
     throttledReport(`follow: ${playerName} · following your route`);
     instance.getLogger().info("Follow trail", `${trail.size} points`);
     const go = async (c: TrailVec, exact = false): Promise<boolean> => {
@@ -1222,23 +1241,27 @@ export async function runFollow(
    */
   let routeMiss: { bot: Vec3; player: Vec3; at: number } | null = null;
   let wantRoute: "no" | "first" | "last" = "no";
+  /** In the middle of a jump too: the search starts where the bot lands. */
   const mayJumpRoute = (ent: Entity): boolean => {
-    const here = instance.bot?.entity;
-    if (moveCfg(instance).allowParkour === false || !here || isParkourLocked(instance.bot)) return false;
-    if (!here.onGround && !onLadderNow(instance.bot!)) return false;
+    const bot = instance.bot;
+    const here = bot?.entity;
+    if (moveCfg(instance).allowParkour === false || !here) return false;
+    if (!here.onGround && !isAirborne(bot) && !onLadderNow(bot)) return false;
     return !(routeMiss && Date.now() - routeMiss.at < 20_000 && routeMiss.bot.distanceTo(here.position) < 1.5 && routeMiss.player.distanceTo(ent.position) < 1.5);
   };
   const tryJumpRoute = async (ent: Entity): Promise<boolean> => {
     if (!mayJumpRoute(ent)) return false;
     const bot = requireBot(instance);
     const aim = ent.position.clone();
-    const from = bot.entity.position.clone();
     trailActive = true; // the follow goal keeps quiet meanwhile, a teleport ends it
     trailAbort = false;
-    // without its keys a jump that is under way falls short
-    if (isAirborne(bot)) await new Promise<void>((done) => whenGrounded(bot, done));
-    clearGoal(bot);
-    if (bot.entity) brake(bot);
+    await clearGoalOnGround(bot);
+    if (!bot.entity) {
+      trailActive = false;
+      return false;
+    }
+    brake(bot);
+    const from = bot.entity.position.clone();
     const goal = inLegs(bot, new GoalFollowAtHeight(ent, holdDist));
     guardGoalAgainstLadderEnd(bot, goal);
     let there = false;
@@ -1405,6 +1428,8 @@ export async function runFollow(
           const live = bot.players[playerName]?.entity;
           if (budget === SEARCH_BUDGETS.length - 1 && live && mayJumpRoute(live)) {
             wantRoute = "first";
+            // nobody steers any more until the loop below gets there: no running on after the landing
+            if (isAirborne(bot)) whenGrounded(bot, () => !isParkourLocked(bot) && !pfIsMoving(bot) && brake(bot));
             return;
           }
           setImmediate(() =>
@@ -1438,6 +1463,7 @@ export async function runFollow(
       /** Neither walking nor planned jumps lead there: a door, a copied jump, one straight jump, a bridge. */
       const noWay = (live: Entity): Promise<void> =>
         (async () => {
+          await landed(bot);
           if (isParkourLocked(bot)) return;
           if (await tryPassNearbyDoor(instance)) {
             throttledReport(`follow: ${playerName} · door passed`);
@@ -1505,6 +1531,7 @@ export async function runFollow(
           }
           const cur = bot.players[playerName]?.entity ?? null;
           if (!cur || cur !== tracked) {
+            await clearGoalOnGround(bot);
             tracked = cur;
             break;
           }
@@ -1545,6 +1572,7 @@ export async function runFollow(
             else lastTrailAt = Date.now() + 24_000;
             budget = 0;
             setSearchBudget(bot, 0);
+            await landed(bot);
             ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
             applyFollowGoal(cur, true);
             lastMoveAt = Date.now();
@@ -1646,7 +1674,7 @@ export async function runFollow(
             lastPos = pos.clone();
             lastMoveAt = Date.now();
             consecutiveStucks = 0;
-            if (scaffoldUntil > 0 && Date.now() > scaffoldUntil) {
+            if (scaffoldUntil > 0 && Date.now() > scaffoldUntil && !isAirborne(bot)) {
               scaffoldUntil = 0;
               restoreFollowMovement();
               applyFollowGoal(cur);

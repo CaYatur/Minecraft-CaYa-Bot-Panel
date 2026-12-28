@@ -502,12 +502,20 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
   try {
     for (let round = 0; round < 5; round++) {
       const ground = new Floors(bot).terrain;
-      await onTicks(bot, { cancelled }, 30, () => bot.entity.onGround || hangs(bot, ground));
+      // Pathfinder goes on along its best guess after it said there is no way, and jumps. It is stopped
+      // in the very step the bot stands: on a busy computer the next steps come before this goes on.
+      const stop = () => {
+        clearPath(bot);
+        if (hangs(bot, ground)) cling(bot);
+        else brake(bot);
+      };
+      const stood = await onTicks(bot, { cancelled }, 30, () => {
+        if (!bot.entity.onGround && !hangs(bot, ground)) return false;
+        stop();
+        return true;
+      });
       if (cancelled()) return false;
-      // pathfinder goes on along its best guess after it said there is no way, and jumps
-      clearPath(bot);
-      if (hangs(bot, ground)) cling(bot);
-      else brake(bot);
+      if (stood !== "done") stop();
       await finishMeal(bot, cancelled);
       if (cancelled() || !canSprint(bot)) return false;
       const walk = hooks.walkingMoves();

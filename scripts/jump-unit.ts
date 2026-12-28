@@ -4,12 +4,14 @@
  */
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
+import { mock } from "node:test";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
+import { runFollow } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -375,7 +377,7 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
 
 /** Gives the bot keys, and a step of the game with them. */
 function alive(bot: ReturnType<typeof botIn>) {
-  const keys: Record<string, boolean> = {};
+  const keys: Record<string, boolean> = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
   const live = bot as unknown as EventEmitter & {
     entity: { position: Vec3; yaw: number; onGround: boolean; velocity: Vec3 };
     jumpQueued: boolean;
@@ -385,6 +387,7 @@ function alive(bot: ReturnType<typeof botIn>) {
     clearControlStates(): void;
   };
   Object.assign(bot, {
+    controlState: keys,
     getControlState: (k: string) => keys[k] ?? false,
     setControlState: (k: string, v: boolean) => {
       if (k === "jump" && v && !keys[k]) live.jumpQueued = true;
@@ -513,6 +516,7 @@ async function main() {
   {
     const bot = botIn(row(-2, 2), [0.5, 0, 0.5]);
     const { live, tick } = alive(bot);
+    pathfinder(bot as never);
     installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
     for (let i = 0; i < 3; i++) tick();
     live.setControlState("jump", true);
@@ -530,6 +534,7 @@ async function main() {
     const letGo = (cells: Cell[]) => {
       const bot = botIn(cells, [0.15, 0.9, 0.5]);
       const { live, tick } = alive(bot);
+      pathfinder(bot as never);
       installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
       Object.assign(live.entity, { onGround: false, velocity: new Vec3(0.26, -0.15, 0) });
       live.clearControlStates();
@@ -657,6 +662,86 @@ async function main() {
     assert("not tried by a bot too hungry to sprint", weak.result === false && weak.y === 0 && weak.x < 1.3, JSON.stringify(weak));
     const shut = await jump({}, "straight", [...gap, ...wall(2, 5, -5, 5)]);
     assert("nor through a wall", shut.result === false && shut.y === 0 && shut.x < 1.3, JSON.stringify(shut));
+  }
+
+  {
+    // The route finder walks along its best guess while it still searches, and jumps. When the search
+    // ends without a way in the middle of such a jump, whatever follow does next has to wait for the landing.
+    const { prototype: search } = require("mineflayer-pathfinder/lib/astar") as { prototype: { compute(): { status: string } } };
+    const compute = search.compute;
+    const pad = [-1, 0, 1].flatMap((z) => row(-1, 1, -1, z));
+    const beyond: Cell[] = [...pad, [4, -1, 0], [7, -1, 0], [11, -1, 0]];
+    const upwards: Cell[] = [...pad, [4, -1, 0], [7, 0, 0], [10, 1, 0]];
+    /** `endsInAir`: the step of a jump in which a search ends; the first `early` ones end before the bot moves. */
+    const follow = async (cells: Cell[], to: Vec3, endsInAir: number, early: number, gone = false) => {
+      const bot = botIn(cells, [0.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      const quiet = () => {};
+      const player = { position: to, velocity: new Vec3(0, 0, 0), onGround: true, height: 1.8 };
+      const players: Record<string, { entity?: typeof player }> = { runner: { entity: player } };
+      Object.assign(bot, { players });
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      const token = { cancelled: false };
+      let flying = 0;
+      let jumps = 0;
+      const searches = new Map<object, number>();
+      search.compute = function (this: object) {
+        const r = compute.call(this);
+        if (r.status !== "noPath") return r;
+        const asked = (searches.get(this) ?? 0) + 1;
+        searches.set(this, asked);
+        return searches.size > early && flying !== endsInAir && asked < 25 ? { ...r, status: "partial" } : r;
+      };
+      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      let ended = false;
+      const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet).finally(() => (ended = true));
+      let low = 64;
+      let there = 0;
+      for (let t = 0; t < 400 && !ended; t++) {
+        tick();
+        flying = live.entity.onGround ? 0 : flying + 1;
+        if (flying === 1) jumps++;
+        low = Math.min(low, live.entity.position.y);
+        if (gone && flying === endsInAir) delete players.runner!.entity;
+        there = live.entity.position.x > to.x - 0.5 && live.entity.onGround ? there + 1 : 0;
+        if (there > 10 || low < 60 || (gone && jumps && t > 200)) token.cancelled = true;
+        live.emit("physicsTick");
+        mock.timers.tick(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      mock.timers.reset();
+      search.compute = compute;
+      return { low: low - 64, x: +live.entity.position.x.toFixed(2), jumps, there: there > 10 };
+    };
+    const floor = [-4, -3, -2, -1, 0, 1, 2, 3, 4].flatMap((z) => row(-6, 20, -7, z));
+    const level = new Vec3(11.5, 64, 0.5);
+    for (const [name, cells, to] of [
+      ["single blocks with nothing", beyond, level],
+      ["single blocks with a floor six lower", [...beyond, ...floor], level],
+      ["a stair of single blocks with a floor six lower", [...upwards, ...floor], new Vec3(10.5, 66, 0.5)]
+    ] as const) {
+      const runs = [];
+      for (const early of [1, 2]) for (const step of [1, 3, 5]) runs.push(await follow(cells, to, step, early));
+      assert(`follow over ${name} below, the search ends in mid-jump`, runs.every((r) => r.low === 0 && r.there), JSON.stringify(runs));
+    }
+    const lost = [];
+    for (const step of [2, 6]) lost.push(await follow([...row(-5, 1), ...row(4, 14)], level, step, 0, true));
+    assert("a player who goes out of sight in the middle of a jump does not end the jump", lost.every((r) => r.low === 0 && r.x > 4), JSON.stringify(lost));
+
+    // the end of a walk moves the bot to the middle of the cell its feet are in
+    const stopAt = (cells: Cell[]) => {
+      const bot = botIn(cells, [1.2, 0, 0.5]);
+      alive(bot);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      const pf = (bot as unknown as { pathfinder: { stop(): void; setGoal(g: null): void } }).pathfinder;
+      pf.stop();
+      pf.setGoal(null);
+      return bot.entity.position.x;
+    };
+    assert("a stop at the edge of a block does not push the bot off it", stopAt([[0, -1, 0]]) === 1.2 && stopAt([[0, -1, 0], [1, -1, 0]]) === 1.5);
   }
 
   {
