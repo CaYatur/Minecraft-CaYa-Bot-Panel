@@ -89,6 +89,9 @@ export class TaskQueue extends EventEmitter {
   /** When set, a non-null string refuses every new task. */
   private blocked: (() => string | null) | null = null;
 
+  /** What a job waits for before it starts; defence and survival never wait. */
+  ready: ((token: TaskToken) => Promise<void>) | null = null;
+
   setBlocked(check: (() => string | null) | null) {
     this.blocked = check;
   }
@@ -282,6 +285,10 @@ export class TaskQueue extends EventEmitter {
         // Runner, iptali yutan bir await'te ASILI kalabilir (issue #4) —
         // detach yarışıyla kuyruk asla rehin kalmaz; zombi arkada söner.
         const runPromise = (async () => {
+          if (this.ready && task.def.priority < PRIORITY.DEFENSE) {
+            await this.ready(task.token);
+            if (task.token.cancelled) throw new Error(task.token.reason ?? "cancelled");
+          }
           const runner = task.makeRunner();
           await runner(task.token, (p) => {
             task.progress = p;

@@ -442,6 +442,16 @@ async function main() {
   plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true });
   plans("1.21.11", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: true, gripsAtEdge: true });
 
+  {
+    // one bot that thinks about a hard jump must not hold up the steps and blows of all the others
+    const bot = botIn([...row(-9, 0), ...row(5, 10, 0)], [0.5, 0, 0.5]);
+    const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 });
+    let longest = 0;
+    let last = 0;
+    for (const work = solver.solve({ x: 0, y: 64, z: 0 }, { x: 5, y: 65, z: 0 }, { effort: 4 }); !work.next().done; last = solver.work) longest = Math.max(longest, solver.work - last);
+    assert("a search for a jump that is none pauses all the time", solver.work > 50_000 && longest < 4_000, `${longest} of ${solver.work} steps in one go`);
+  }
+
   // whole ways
   const run = row(-4, 0);
   const far = (x: number, y = -1) => row(x, x + 5, y);
