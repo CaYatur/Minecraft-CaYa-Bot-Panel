@@ -7,7 +7,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
-import { canSprint } from "./jumpSolver";
+import { canSprint, Terrain } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
 import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
@@ -144,6 +144,11 @@ export function whenGrounded(bot: Bot, fn: () => void, maxTicks = 40): void {
     }
   };
   bot.on("physicsTick", onTick);
+}
+
+/** Resolves when a jump under way has landed, at once when there is none. */
+export function landed(bot: Bot): Promise<void> {
+  return new Promise((done) => (isAirborne(bot) ? whenGrounded(bot, done) : done()));
 }
 
 const isSteered = (bot: Bot) => parkourLocks.has(bot) || (["forward", "back", "left", "right", "jump"] as const).some((k) => bot.getControlState(k));
@@ -2812,6 +2817,9 @@ async function runPathOnce(
 
 const parkourKicked = new WeakSet<Bot>();
 
+/** Is there something under the feet of a bot at this place? */
+const carriedAt = (bot: Bot, p: Vec3) => new Terrain((q) => bot.blockAt(q as never, false), p).carries(p.x, p.y, p.z);
+
 /**
  * Pathfinder plans 2–3 block parkour moves but cannot back up for a run-up. When the
  * bot already stands on the lip (follow brought it there), its own physics check says
@@ -2832,6 +2840,15 @@ export function installParkourKick(instance: BotInstance): void {
     release();
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     rolling = 60;
+  };
+  // Ending a walk, pathfinder moves the bot to the middle of the cell its feet are in. Where it stands
+  // at the edge of a block, that is the air beside the block.
+  const setGoal = bot.pathfinder.setGoal.bind(bot.pathfinder);
+  bot.pathfinder.setGoal = (goal, dynamic) => {
+    const was = bot.entity?.position?.clone();
+    setGoal(goal, dynamic);
+    const p = bot.entity?.position;
+    if (was && p && (p.x !== was.x || p.z !== was.z) && carriedAt(bot, was) && !carriedAt(bot, p)) p.update(was);
   };
   /**
    * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every

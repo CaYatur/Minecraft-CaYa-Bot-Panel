@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import type { goals, Movements } from "mineflayer-pathfinder";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
-import { fallOf, Floors, FREE_FALL, JumpRouter, leapKey, safeFall, type Floor } from "./jumpRoute";
+import { fallOf, Floors, FREE_FALL, isRefused, JumpRouter, leapKey, refuse, safeFall, type Floor } from "./jumpRoute";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
 import { brake, handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
@@ -262,7 +262,9 @@ async function leap(
   const onTeleport = () => {
     teleported = true;
   };
-  const cancelled = () => isTokenAborted(token) || teleported || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;
+  let over = false;
+  // once called off it stays so: no plan then does not mean that there is none
+  const cancelled = () => (over ||= isTokenAborted(token) || teleported || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity);
   const owns = lockParkour(bot); // the caller may hold the keys already
   bot.on("caya_teleported" as never, onTeleport as never);
   let moved = false;
@@ -283,12 +285,14 @@ async function leap(
       // straight from here when that works well enough, else from the best spot of the platform;
       // after standing on that spot went wrong once, any way from here will do
       let solver = new JumpSolver(bot, a, terrain);
+      let gaveUp = false;
       let plan = await think(solver.solve(a, b, { from: { ...bot.entity.position }, yaw: bot.entity.yaw, effort: attempt ? 4 : 1, hanging, grab }), cancelled);
       if (!plan || (plan.margin < 0.08 && !hanging && !attempt)) {
         for (const effort of hanging ? [4] : [1, 4]) {
           const other = new JumpSolver(bot, a, terrain);
           const start = hanging ? { from: { ...bot.entity.position }, hanging } : { near: { ...bot.entity.position } };
           const better = await think(other.solve(a, b, { ...start, yaw: bot.entity.yaw, effort, grab }), cancelled);
+          gaveUp = other.gaveUp;
           if (better && (!plan || better.margin > plan.margin + 0.02 || (plan.margin < STEADY && better.margin >= STEADY))) {
             plan = better;
             solver = other;
@@ -299,7 +303,9 @@ async function leap(
       if (cancelled()) return "missed";
       if (!plan) {
         log.debug("Planned jump", `no way from ${a.x},${a.y},${a.z} to ${b.x},${b.y},${b.z}`);
-        return moved ? "stuck" : "none";
+        if (moved) return "stuck";
+        refuse(bot, terrain, from, to, 4, gaveUp);
+        return "none";
       }
       moved = true;
       const t1 = performance.now();
@@ -413,6 +419,7 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   // from a ladder also onto the next one; pathfinder means the cell above its top rung at times
   const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
   if (!from || !to || fallOf(from, to) > safeFall(bot.health)) return null;
+  if (isRefused(bot, floors.terrain, from, to, 4)) return "none";
   const r = await leap(instance, from, to, floors.terrain, token, null);
   if (r === "none") return r;
   if (r === "landed" && !to.rungs) await stepOntoFloor(bot, floors.terrain, to, () => isTokenAborted(token) || instance.status !== "online" || !bot.entity);
@@ -502,12 +509,20 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
   try {
     for (let round = 0; round < 5; round++) {
       const ground = new Floors(bot).terrain;
-      await onTicks(bot, { cancelled }, 30, () => bot.entity.onGround || hangs(bot, ground));
+      // Pathfinder goes on along its best guess after it said there is no way, and jumps. It is stopped
+      // in the very step the bot stands: on a busy computer the next steps come before this goes on.
+      const stop = () => {
+        clearPath(bot);
+        if (hangs(bot, ground)) cling(bot);
+        else brake(bot);
+      };
+      const stood = await onTicks(bot, { cancelled }, 30, () => {
+        if (!bot.entity.onGround && !hangs(bot, ground)) return false;
+        stop();
+        return true;
+      });
       if (cancelled()) return false;
-      // pathfinder goes on along its best guess after it said there is no way, and jumps
-      clearPath(bot);
-      if (hangs(bot, ground)) cling(bot);
-      else brake(bot);
+      if (stood !== "done") stop();
       await finishMeal(bot, cancelled);
       if (cancelled() || !canSprint(bot)) return false;
       const walk = hooks.walkingMoves();
