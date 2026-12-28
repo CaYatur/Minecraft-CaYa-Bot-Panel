@@ -284,7 +284,8 @@ const ACTIONS = new Set(["held_item_slot", "block_dig", "block_place", "use_item
 const AIMED = new Set(["block_place", "use_item", "use_entity", "attack"]);
 /**
  * Blows and the use of an item wait for the tick on every server: a check on the order of packets sees them at
- * once, and it costs them no reach. Digging and placing do so only for a careful bot, they would get slower.
+ * once, and it costs them no reach. So does the use of a block: chest, door, furnace, hoe, seeds. Placing does
+ * so only for a careful bot, builds would get slower.
  */
 const AT_TICK = new Set(["use_item", "use_entity", "attack"]);
 interface Waiting {
@@ -489,6 +490,21 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     clicks.clear();
   });
 
+  /** calls under way that use a block; a block that is placed goes another way */
+  let using = 0;
+  bot.once("inject_allowed", () => {
+    const activate = bot.activateBlock?.bind(bot);
+    if (!activate) return;
+    bot.activateBlock = async (...args) => {
+      using++;
+      try {
+        await activate(...args);
+      } finally {
+        using--;
+      }
+    };
+  });
+
   client.write = (name: string, params: Params) => {
     if (name === "window_click" && params) awaitConfirm(params);
     if (own || !info) return rawWrite(name, params);
@@ -532,7 +548,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       }
     }
     // what comes after something that waits has to wait too, or the hand would change before the blow
-    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig";
+    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig" || (using > 0 && name === "block_place");
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();

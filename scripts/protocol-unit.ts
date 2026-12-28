@@ -383,6 +383,32 @@ async function main() {
     assert("a block that breaks at once takes one packet, on a side in view", digs.length === 1 && digs[0]?.params.face === 2, JSON.stringify(digs));
   }
 
+  // a chest, door or furnace is used at the start of a step, a block that is placed goes out at once
+  {
+    const { bot, client, sent, tick } = fakeBot("1.21.11");
+    const still = { control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false };
+    const b = bot as unknown as { activateBlock(at: unknown): Promise<void>; emit(name: string): void };
+    b.activateBlock = async (at) => {
+      await Promise.resolve(); // the look
+      client.write("block_place", { location: at, sequence: 0 });
+      client.write("arm_animation", { hand: 0 });
+    };
+    b.emit("inject_allowed");
+    tick(still);
+    await flush();
+    sent.length = 0;
+    client.write("block_place", { location: { x: 1, y: 64, z: 0 }, sequence: 1 });
+    assert("a block of a build is placed at once", sent.length === 1);
+    sent.length = 0;
+    await b.activateBlock({ x: 2, y: 64, z: 0 });
+    assert("the use of a block waits for the step", sent.length === 0, JSON.stringify(sent));
+    tick(still);
+    await flush();
+    assert("and comes before it, with the swing", sent.map((q) => q.name).join() === "block_place,arm_animation,look,tick_end" || sent.map((q) => q.name).join() === "block_place,arm_animation,tick_end", JSON.stringify(sent));
+    client.write("block_place", { location: { x: 1, y: 64, z: 0 }, sequence: 2 });
+    assert("then blocks are placed at once again", sent.at(-1)?.name === "block_place");
+  }
+
   // digging from below: the side in view, and a server that puts the block back
   {
     const { bot, client, sent, handle, tick } = fakeBot("1.21.11");
