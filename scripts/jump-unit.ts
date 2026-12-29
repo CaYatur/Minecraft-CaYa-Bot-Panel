@@ -1218,7 +1218,7 @@ async function main() {
 
   {
     // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
-    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number] } = {}) => {
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean } = {}) => {
       const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
       const { live, tick } = alive(bot);
       const world = bot.scene as Blocks;
@@ -1263,6 +1263,19 @@ async function main() {
           change(on.position.plus(face), "dirt");
         }
       });
+      if (opts.checked) {
+        // where the server checks every step, a stop does not take the speed away
+        const clear = live.clearControlStates.bind(live);
+        live.clearControlStates = () => {
+          clear();
+          const { position: p, velocity: v } = live.entity;
+          const was = [p.x, p.z, v.x, v.z] as const;
+          queueMicrotask(() => {
+            if (v.x || v.z || Math.hypot(p.x - was[0], p.z - was[1]) > 0.75) return;
+            [p.x, p.z, v.x, v.z] = was;
+          });
+        };
+      }
       pathfinder(bot as never);
       const quiet = () => {};
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
@@ -1282,8 +1295,12 @@ async function main() {
         await new Promise((next) => setImmediate(next));
       }
       await work;
+      for (let t = 0; t < 50 && opts.checked; t++) {
+        tick();
+        live.emit("physicsTick");
+      }
       time.end();
-      return end;
+      return { ...end, after: live.entity.position.y - 64 };
     };
     const quiet = () => {};
     const token = () => ({ cancelled: false }) as never;
@@ -1300,6 +1317,13 @@ async function main() {
     assert("over a gap too wide for a jump it still builds", bridge.put.length > 0, JSON.stringify(bridge));
     const off = await across(course, neo, goal, { movement: { allowParkour: false } });
     assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
+    // it runs to the edge to have a look from there, finds no jump and gives up
+    const touchNothing = { canDig: false, allowPlace: false };
+    const ends = [];
+    for (const ice of ["packed_ice", "blue_ice"])
+      for (const from of [-11.5, -11.4, -11.3, -11.2])
+        ends.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-13, 0, -1, 0, ice), ...far(6)], new Vec3(7, 64, 0), { movement: touchNothing, at: [from, 0, 0.5], checked: true }));
+    assert("in front of a gap too wide for it a bot stays on the ice", ends.every((r) => r.there === false && r.x > 0 && r.after === 0), ends.map((r) => `${r.there} ${r.x} ${r.after}`).join(" | "));
 
     // A walk somebody asked for, and the same one as part of a job.
     const walk = (options?: GotoOptions) => (instance: never, to: Vec3) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, options);

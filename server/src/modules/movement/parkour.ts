@@ -164,6 +164,8 @@ export function landed(bot: Bot): Promise<void> {
 
 const isSteered = (bot: Bot) => parkourLocks.has(bot) || (["forward", "back", "left", "right", "jump"] as const).some((k) => bot.getControlState(k));
 const braking = new WeakSet<Bot>();
+/** On its way to a stand, crouched: it lets go of that key by itself. */
+export const isBraking = (bot: Bot): boolean => braking.has(bot);
 /**
  * Let go of the keys and come to a stand. A bot that has just landed on a small block would slide on
  * over its far edge: crouched it stays on it, like any player.
@@ -3017,7 +3019,7 @@ export function installParkourKick(instance: BotInstance): void {
         busy = false;
         path = null;
         try {
-          if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
+          if (bot.entity && !braking.has(bot) && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
           // a stop or a teleport meanwhile: the old goal is not ours to restore
           if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
             bot.pathfinder.setGoal(goal, dynamic);

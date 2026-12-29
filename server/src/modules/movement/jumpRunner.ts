@@ -5,7 +5,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { fallOf, Floors, FREE_FALL, isRefused, JumpRouter, leapKey, refuse, safeFall, type Floor } from "./jumpRoute";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, Terrain, type JumpInput, type JumpPlan, type Moving, type Point } from "./jumpSolver";
-import { brake, handoffToManualControl, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
+import { brake, handoffToManualControl, isBraking, lockParkour, parkourFromMovement, unlockParkour, yieldFallToMlg } from "./parkour";
 
 /**
  * Takes the jumps planned by jumpSolver.ts with the real bot: walk to the exact start spot,
@@ -534,7 +534,8 @@ export async function travelByJumps(instance: BotInstance, goal: goals.Goal, tok
   const cancelled = () => isTokenAborted(token) || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;
   /** On a ladder: hold on while thinking, let go before pathfinder climbs. */
   const letGo = () => {
-    if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false);
+    // (one that is still coming to a stand on ice lets go by itself, in time)
+    if (bot.entity && !isBraking(bot) && bot.getControlState("sneak")) bot.setControlState("sneak", false);
   };
   let moved = false;
   // a jump that cannot be started, or that went wrong twice, is not planned into the next route
