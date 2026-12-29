@@ -40,6 +40,7 @@ import {
 import { inLegs, LegGoal, towardsUnseen } from "./far";
 import { lookedFor } from "./locator";
 import { travelByJumps, type TravelHooks } from "./jumpRunner";
+import { canSprint } from "./jumpSolver";
 import { installStepGuard, keepGoal, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { Patience } from "./patience";
@@ -1083,17 +1084,26 @@ export async function runFollow(
   followMovesOn = true;
   if (instance.bot) setSearchBudget(instance.bot, 0);
 
+  /** Blocks in the bag the bot may build a bridge with. */
+  const bridgeBlocks = (bot: Bot): number => {
+    if (movementPolicy?.allowPlace === false || moveCfg(instance).allowPlace === false) return 0;
+    const known = (moveCfg(instance).scaffoldBlocks ?? []).filter((name) => bot.registry.itemsByName[name]);
+    const names = known.length ? known : ["dirt", "cobblestone"]; // the route finder's own choice
+    return bot.inventory.items().reduce((n, item) => n + (names.includes(item.name) ? item.count : 0), 0);
+  };
+
   /** Takılınca / noPath: pathfinder'a geçici scaffold ver (config scaffoldBlocks) */
   const enableScaffoldForStuck = (bot: Bot) => {
+    // without a block to place, the search for a bridge is the same one once more
+    if (!bridgeBlocks(bot)) return false;
     ensureMovement(instance, {
       mode: "follow",
       canDig: movementPolicy?.canDig ?? false,
       canOpenDoors: true,
-      allowPlace: movementPolicy?.allowPlace === false ? false : true,
+      allowPlace: true,
       parkour: moveCfg(instance).allowParkour !== false
     });
     followMovesOn = true;
-    if (movementPolicy?.allowPlace === false) return false;
     scaffoldOn = true;
     // sadece sıkışınca: basamak/kule koyabilsin (sürekli açık değil)
     try {
@@ -1120,6 +1130,8 @@ export async function runFollow(
   // The player's own route: walked in short legs when no route to them is found.
   const trail = new PlayerTrail();
   let wantTrail = false;
+  /** Where the bot and the player stood when a round of searches found no way and asked for the trail. */
+  let hopeless = null as { bot: Vec3; player: Vec3 } | null;
   let trailActive = false;
   let lastTrailAt = 0;
   let lastCutLogAt = 0;
@@ -1131,6 +1143,9 @@ export async function runFollow(
   let guess = Infinity;
   const onBlock = (was: Block | null, now: Block | null) =>
     patience.blockChanged(was, now, [instance.bot?.entity?.position, instance.bot?.players[playerName]?.entity?.position]);
+  const onChunk = () => patience.worldGrew();
+  /** With other settings, more health, food or blocks another way may open. */
+  const able = (bot: Bot) => () => `${JSON.stringify(moveCfg(instance))} ${smartMaxDropDown(bot, moveCfg(instance))} ${canSprint(bot)} ${bridgeBlocks(bot)}`;
 
   let lostAt = 0;
   /** Out of sight: go where somebody says they are, else where they were last. False: nothing to do but wait. */
@@ -1246,8 +1261,9 @@ export async function runFollow(
   /**
    * No walking route to the player: look for one with jumps in it. The search is not
    * repeated from the same spot to the same spot for a while, it would end the same way.
+   * `all`: it had time enough to look at every jump there is.
    */
-  let routeMiss: { bot: Vec3; player: Vec3; at: number } | null = null;
+  let routeMiss: { bot: Vec3; player: Vec3; at: number; all: boolean; able: string } | null = null;
   let lastRouteAt = 0;
   let wantRoute: "no" | "first" | "last" = "no";
   /** In the middle of a jump too: the search starts where the bot lands. */
@@ -1256,7 +1272,9 @@ export async function runFollow(
     const here = bot?.entity;
     if (moveCfg(instance).allowParkour === false || !here) return false;
     if (!here.onGround && !isAirborne(bot) && !onLadderNow(bot)) return false;
-    return !(routeMiss && Date.now() - routeMiss.at < 20_000 && routeMiss.bot.distanceTo(here.position) < 1.5 && routeMiss.player.distanceTo(ent.position) < 1.5);
+    if (!routeMiss || routeMiss.bot.distanceTo(here.position) >= 1.5 || routeMiss.player.distanceTo(ent.position) >= 1.5) return true;
+    const age = Date.now() - routeMiss.at;
+    return age > 60_000 || (age > 20_000 && !(routeMiss.all && patience.quietSince(routeMiss.at) && routeMiss.able === able(bot)()));
   };
   const tryJumpRoute = async (ent: Entity): Promise<boolean> => {
     if (!mayJumpRoute(ent)) return false;
@@ -1292,10 +1310,13 @@ export async function runFollow(
       trailActive = false;
     }
     // called off because the player went on: that says nothing about the way
-    routeMiss = there || !near() ? null : { bot: from, player: aim, at: Date.now() };
-    // walking between the jumps changed the moves: back to the follow ones
-    ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
-    scaffoldOn = false;
+    const now = Date.now();
+    routeMiss = there || !near() ? null : { bot: from, player: aim, at: now, all: now - lastRouteAt < 2000, able: able(bot)() };
+    // walking between the jumps changed the moves: back to the ones from before
+    if (there || !scaffoldOn || !enableScaffoldForStuck(bot)) {
+      ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
+      scaffoldOn = false;
+    }
     if (there) {
       budget = 0;
       setSearchBudget(bot, 0);
@@ -1310,16 +1331,18 @@ export async function runFollow(
     teleportedAt = Date.now();
     if (trailActive) trailAbort = true;
     wantTrail = false;
+    hopeless = null;
     wantRoute = "no";
     routeMiss = null;
     lastTrailAt = 0;
-    patience.wake();
+    patience.wake(true);
     budget = 0;
     if (instance.bot) setSearchBudget(instance.bot, 0);
   };
   const tpBot = instance.bot;
   tpBot?.on(TELEPORT_EVENT as never, onTeleport as never);
   tpBot?.on("blockUpdate", onBlock);
+  tpBot?.on("chunkColumnLoad", onChunk);
 
   try {
     while (!token.cancelled) {
@@ -1360,7 +1383,7 @@ export async function runFollow(
         applyFollowGoalNow(ent, forceApproach);
       };
       const setFollowGoal = (ent: Entity) => {
-        patience.aim(ent.position, budget === 0);
+        patience.aim(ent.position, budget === 0, able(bot)());
         const goal = followGoal(ent, holdDist, bot);
         // the narrowest search never gets a leg across a lake, see pathfinderGoal
         const start = () => {
@@ -1376,7 +1399,8 @@ export async function runFollow(
         const botY = botPos?.y ?? 0;
         const dy = ent.position.y - botY;
         const xz = botPos ? Math.hypot(ent.position.x - botPos.x, ent.position.z - botPos.z) : 99;
-        if (dy >= 2.5 && xz < 14) {
+        // a quick look is for the player's own place: no walk to somewhere near it
+        if (dy >= 2.5 && xz < 14 && !patience.resting) {
           if (forceApproach || !approach || Date.now() - lastApproachScan > 10_000) {
             lastApproachScan = Date.now();
             approach = findElevatedApproach(bot, ent.position);
@@ -1393,7 +1417,7 @@ export async function runFollow(
               setFollowGoal(ent);
               return;
             }
-            patience.aim(ent.position, budget === 0);
+            patience.aim(ent.position, budget === 0, able(bot)());
             bot.pathfinder.setGoal(new goals.GoalNear(approach.x, approach.y, approach.z, 1), false);
             return;
           }
@@ -1434,7 +1458,7 @@ export async function runFollow(
         }
         if (result.status !== "noPath" && result.status !== "timeout") return;
         if (patience.resting) {
-          // the quick look after a small step of the player: it stays at that, but for a way with jumps
+          // a quick look: it stays at that, but for a way with jumps
           dropPath(bot, result);
           const live = bot.players[playerName]?.entity;
           if (live && Date.now() - lastRouteAt > 7000 && mayJumpRoute(live)) wantRoute = "first";
@@ -1469,14 +1493,15 @@ export async function runFollow(
           return;
         }
         if (isParkourLocked(bot)) return;
+        const live = bot.players[playerName]?.entity;
+        const end = result.path?.at(-1) as { x: number; y: number; z: number } | undefined;
+        guess = end && live ? live.position.distanceTo(new Vec3(end.x, end.y, end.z)) : Infinity;
         if (trail.size > 0 && Date.now() - lastTrailAt > 6000) {
           wantTrail = true; // best option first: the route the player used
+          hopeless = live && bot.entity ? { bot: bot.entity.position.clone(), player: live.position.clone() } : null;
           return;
         }
-        const live = bot.players[playerName]?.entity;
         if (!live || !bot.entity) return;
-        const end = result.path?.at(-1) as { x: number; y: number; z: number } | undefined;
-        guess = end ? live.position.distanceTo(new Vec3(end.x, end.y, end.z)) : Infinity;
         if (Date.now() - lastNoPathAt < 4000) {
           rest(live);
           return;
@@ -1488,9 +1513,12 @@ export async function runFollow(
         }
         void noWay(live);
       };
+      /** From where to where the last means were tried, see noWay. */
+      let tried = null as { bot: Vec3; player: Vec3 } | null;
       /** Nothing leads there: the next round of searches waits, see Patience. */
       const rest = (live: Entity): boolean => {
-        const pause = bot.entity.onGround && !onLadderNow(bot) ? patience.rest(bot.entity.position, live.position, guess) : 0;
+        const all = tried !== null && tried.bot.distanceTo(bot.entity.position) < 1.5 && tried.player.distanceTo(live.position) < 1.5;
+        const pause = bot.entity.onGround && !onLadderNow(bot) ? patience.rest(bot.entity.position, live.position, guess, all) : 0;
         if (!pause) return false;
         budget = 0;
         setSearchBudget(bot, 0);
@@ -1503,6 +1531,7 @@ export async function runFollow(
         (lastTry = (async () => {
           await landed(bot);
           if (isParkourLocked(bot)) return;
+          tried = { bot: bot.entity.position.clone(), player: live.position.clone() };
           if (await tryPassNearbyDoor(instance)) {
             throttledReport(`follow: ${playerName} · door passed`);
             restoreFollowMovement();
@@ -1605,16 +1634,29 @@ export async function runFollow(
 
           if (patience.resting) {
             lastMoveAt = Date.now(); // it is not stuck, there is no way
-            if (patience.next(bot.entity.position, cur.position) !== "wait") applyFollowGoal(cur, true);
+            if (patience.next(bot.entity.position, cur.position, able(bot)) !== "wait") applyFollowGoal(cur, true);
           }
 
           if (wantTrail && !trailActive) {
             wantTrail = false;
             lastTrailAt = Date.now();
             const walked = await walkTrail();
+            const failed = hopeless;
+            hopeless = null;
             if (walked) consecutiveStucks = 0;
             // a route that did not work: let the other fallbacks have a turn first
             else lastTrailAt = Date.now() + 24_000;
+            if (!walked && failed && !isTokenAborted(trailToken) && bot.entity && failed.bot.distanceTo(bot.entity.position) < 0.5 && failed.player.distanceTo(cur.position) < 1.5) {
+              // Nobody has moved: the same searches once more would find no way either.
+              ensureMovement(instance, { mode: "follow", canDig: movementPolicy?.canDig ?? false, canOpenDoors: true, allowPlace: movementPolicy?.allowPlace ?? false });
+              scaffoldOn = false;
+              lastNoPathAt = Date.now();
+              if (mayJumpRoute(cur)) wantRoute = "last";
+              else await noWay(cur);
+              lastMoveAt = Date.now();
+              await sleep(FOLLOW_TICK_MS);
+              continue;
+            }
             budget = 0;
             setSearchBudget(bot, 0);
             await landed(bot);
@@ -1796,6 +1838,7 @@ export async function runFollow(
   } finally {
     tpBot?.removeListener(TELEPORT_EVENT as never, onTeleport as never);
     tpBot?.removeListener("blockUpdate", onBlock);
+    tpBot?.removeListener("chunkColumnLoad", onChunk);
     const b = instance.bot;
     if (b) {
       clearGoal(b);
