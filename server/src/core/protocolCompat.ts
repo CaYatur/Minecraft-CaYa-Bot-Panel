@@ -585,6 +585,8 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
     }
     // what comes after something that waits has to wait too, or the hand would change before the blow
     const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig" || (name === "block_place" && (using > 0 || unseen()));
+    // inside a step the server knows the look of that step, the library still has its own
+    if (name === "use_item" && inTick && sim && params.rotation) params = { ...params, rotation: { x: sim.yaw, y: sim.pitch } };
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();

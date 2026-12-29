@@ -1416,6 +1416,24 @@ async function main() {
     assert("bots that think at the same time take turns", ends.every(Boolean) && later.length === 16 && new Set(later).size === 16, slices.join());
   }
 
+  {
+    const drop = (from: number) => {
+      const bot = botIn([[0, -1, 0], [0, 0, 0, "powder_snow"]], [0.5, from, 0.5]);
+      const s = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
+      s.onGround = false;
+      let caught = false;
+      let fastest = 0;
+      for (let t = 0; t < 120 && !s.onGround; t++) {
+        fastest = s.vel.y;
+        (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+        caught ||= s.onGround && s.pos.y > 64.8;
+      }
+      return { caught, fastest };
+    };
+    const [low, ...high] = [2, 12, 25, 60].map(drop);
+    assert("powder snow catches who falls far, and swallows who steps in", !low!.caught && high.every((h) => h.caught), JSON.stringify([low, ...high]));
+  }
+
   const step = (0.15 * Math.PI) / 180;
   assert("headings turn in mouse steps", Math.abs((snapYaw(1, 2) - 1) / step - Math.round((snapYaw(1, 2) - 1) / step)) < 1e-9 && Math.abs(snapYaw(3.1, -3.1) - 3.183) < 0.01);
 

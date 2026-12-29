@@ -176,6 +176,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
 
   /** Scaffolding carries only somebody standing on it who does not sneak. */
   const PLATE: Shape[] = [[0, 0.875, 0, 1, 1, 1]];
+  /** Powder snow catches who comes down from more than 2.5 blocks; slower ones sink in. */
+  const CATCHES: Shape[] = [[0, 0, 0, 1, 0.9, 1]];
   const collisions = (s: PhysState, world: PhysWorld, q: Box): Box[] => {
     const out: Box[] = [];
     for (let y = Math.floor(q.minY) - 1; y <= Math.floor(q.maxY); y++)
@@ -183,7 +185,9 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
         for (let x = Math.floor(q.minX); x <= Math.floor(q.maxX); x++) {
           const b = blockAt(world, x, y, z);
           if (!b) continue;
-          const shapes = b.name !== "scaffolding" ? b.shapes : s.pos.y > y + 1 - 1e-5 && !s.control.sneak ? PLATE : [];
+          let shapes = b.shapes;
+          if (b.name === "scaffolding") shapes = s.pos.y > y + 1 - 1e-5 && !s.control.sneak ? PLATE : [];
+          else if (b.name === "powder_snow" && s.vel.y < -0.62) shapes = CATCHES;
           for (const c of shapes) out.push({ minX: x + c[0], minY: y + c[1], minZ: z + c[2], maxX: x + c[3], maxY: y + c[4], maxZ: z + c[5] });
         }
     return out;
