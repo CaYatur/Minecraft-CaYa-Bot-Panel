@@ -92,6 +92,8 @@ interface MlgRecoverJob {
 
 /** Blok etkileşim menzili (su koyabilmek for katı bloğa bakış) */
 const BLOCK_REACH = 4.45;
+/** The game lets a bucket reach 4.5 blocks from the eye. A click from further away is lost. */
+const BUCKET_REACH = 4.495;
 // caya-combat-mlg-stability-v2: MLG hazırlık kilidi + tahmini iniş doğrulaması.
 const caya_combat_mlg_stability_v2_fall_guard = true;
 
@@ -576,7 +578,7 @@ export class FallGuardService {
     // yaprağın üstüne toz kar / ağ / saman. Ot bu yola girmez: altındaki toprak seçilir.
     type PlaceMethod = Exclude<FallMethod, "none">;
     let chosen: PlaceMethod = method as PlaceMethod;
-    if (chosen === "water" && !hasWaterPlaceableNearby(bot, remaining + 1) && !findLeafEscapeTarget(bot)) {
+    if (chosen === "water" && groundInfo && !groundInfo.waterPlaceable && !hasWaterPlaceableNearby(bot, remaining + 1) && !findLeafEscapeTarget(bot)) {
       const altOrder: PlaceMethod[] = ["powder_snow", "cobweb", "hay", "slime", "boat", "scaffolding", "ladder"];
       const alt = altOrder.find((m) => options.includes(m));
       if (alt) {
@@ -849,8 +851,8 @@ private async tryEquipTotem(bot: Bot) {
 
   /**
    * Su / powder snow kovası MLG.
-   * Kritik: suyu havaya koyamazsın — raycast katı bloğa değmeli (reach ~4.5).
-   * Çok yüksekte activateItem sessizce failed olur.
+   * Out of a long fall the ground is in reach of the eye for two steps, from 60 blocks for one. So the bot goes by
+   * its steps, not by the clock. And it clicks once: the next click would scoop up what the first one poured.
    */
   private async placeBucketMlg(bot: Bot, item: Item, method: FallMethod): Promise<boolean> {
     const filledName = method === "powder_snow" ? "powder_snow_bucket" : "water_bucket";
@@ -879,142 +881,80 @@ private async tryEquipTotem(bot: Bot) {
       return true;
     };
 
+    const equip = async () => {
+      const now = bot.inventory.items().find((i) => i.name === item.name);
+      if (now && bot.heldItem?.name !== item.name) await bot.equip(now, "hand");
+      return bot.heldItem?.name === item.name;
+    };
     try {
-      if (bot.heldItem?.name !== item.name) await bot.equip(item, "hand");
+      if (!(await equip())) return false;
     } catch {
       return false;
     }
 
-    const deadline = Date.now() + 850;
-    let lastTarget: { x: number; y: number; z: number } | null = null;
-
-    for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt++) {
-      if (!bot.entity || this.instance.status !== "online") return false;
-
-      if (inventorySaysPlaced()) {
-        const p = bot.entity.position;
-        const t = lastTarget ?? findBestWaterPlaceTarget(bot, 4);
-        return markSuccess(
-          t?.x ?? Math.floor(p.x),
-          t ? t.y + 1 : Math.floor(p.y),
-          t?.z ?? Math.floor(p.z),
-          "inventory"
-        );
-      }
-
-      if (isInLiquid(bot) || isEffectivelyGrounded(bot) || (method === "powder_snow" && hasPowderSnowNear(bot))) {
-        await sleep(120);
-        if (inventorySaysPlaced()) {
-          const p = bot.entity.position;
-          const t = lastTarget ?? findBestWaterPlaceTarget(bot, 4);
-          return markSuccess(
-            t?.x ?? Math.floor(p.x),
-            t ? t.y + 1 : Math.floor(p.y),
-            t?.z ?? Math.floor(p.z),
-            "landed"
-          );
-        }
-        if (lastTarget && hasWaterNear(bot, lastTarget.x, lastTarget.y + 1, lastTarget.z)) {
-          return markSuccess(lastTarget.x, lastTarget.y + 1, lastTarget.z, "water-at-target");
-        }
-        return false;
-      }
-
+    type Cell = { x: number; y: number; z: number };
+    const down = () => isInLiquid(bot) || isEffectivelyGrounded(bot) || (method === "powder_snow" && hasPowderSnowNear(bot));
+    let due: Cell | null = null;
+    let clicked: (Cell & { at: number }) | null = null;
+    let soft = false;
+    const click = () => {
+      if (!due || !bot.entity) return;
+      clicked = { ...due, at: Date.now() };
+      due = null;
+      emptyBucket(bot, method, clicked);
+    };
+    const step = () => {
+      // two steps in one go: there was no moment for the click in between, it goes out before the server hears of this one
+      click();
+      if (soft || !bot.entity || down() || (clicked && Date.now() - clicked.at < answerMs(bot))) return;
       const land = findLandingBelow(bot);
       const rem = land ? bot.entity.position.y - land.standY : estimateRemainingBlind(bot);
-      if (rem > BLOCK_REACH + 0.2) {
-        await snapLookDown(bot);
-        await sleep(12);
-        continue;
-      }
-
-      const target = findBestWaterPlaceTarget(bot, rem);
-      if (!target) {
-        this.state.lastAction = "MLG: no solid block under predicted landing";
-        await snapLookDown(bot);
-        await sleep(12);
-        continue;
-      }
-      lastTarget = target;
-
-      const solid = bot.blockAt(v3(target.x, target.y, target.z));
+      const target = rem > BUCKET_REACH || bot.heldItem?.name !== item.name ? null : findBestWaterPlaceTarget(bot, rem, method === "powder_snow");
+      if (!target) return void snapLookDown(bot, this.steerYaw);
       const above = bot.blockAt(v3(target.x, target.y + 1, target.z));
       if (above && (above.name.includes("water") || above.name === "powder_snow")) {
         // Önceden var olan suyu kendimiz placemiş gibi reclaim kuyruğuna ekleme.
-        this.state.lastAction = "MLG: landing surface already soft";
-        return true;
+        soft = !clicked;
+        return;
       }
-      const powderOnLeaf =
-        method === "powder_snow" &&
-        Boolean(solid && isWaterloggableLanding(solid.name) && above && (isAirName(above.name) || isReplaceablePlantName(above.name)));
-      if (!solid || (!isWaterPlaceableBlock(solid) && !powderOnLeaf)) {
-        await sleep(10);
-        continue;
-      }
-
-      const held = bot.heldItem;
-      if (held?.name !== item.name) {
-        const again = bot.inventory.items().find((candidate) => candidate.name === item.name);
-        if (!again) {
-          if (inventorySaysPlaced()) return markSuccess(target.x, target.y + 1, target.z, "bucket-used");
-          return false;
-        }
-        try {
-          await bot.equip(again, "hand");
-        } catch {
-          return false;
-        }
-      }
-
-      // Hedef her denemede güncellenir; karmaşık zeminde komşu yüksek bloğa değil,
+      // Hedef her adımda güncellenir; karmaşık zeminde komşu yüksek bloğa değil,
       // tahmini ayak izinin altındaki tam yüzeye nişan alınır.
-      await snapLookAt(bot, target.x + 0.5, target.y + 0.995, target.z + 0.5);
+      const { x, y, z } = nearestOnTop(bot, target);
+      const { x: px, z: pz } = bot.entity.position;
+      // straight down there is no direction to turn to
+      if (Math.hypot(x - px, z - pz) < 0.01) void snapLookDown(bot, this.steerYaw);
+      else void snapLookAt(bot, x, y, z);
+      due = target;
+      // after the step the server knows where the bot is and where it looks
+      queueMicrotask(click);
+    };
 
-      try {
-        bot.activateItem(false);
-      } catch {
-        try {
-          await bot.activateItem();
-        } catch {
-          /* paket yedeği aşağıda */
+    bot.on("physicsTick", step);
+    try {
+      step();
+      for (const until = Date.now() + 4_000; Date.now() < until; await sleep(10)) {
+        // the bag of a dead bot is empty too
+        if (!bot.entity || bot.health <= 0 || this.instance.status !== "online") return false;
+        const at = clicked as (Cell & { at: number }) | null;
+        if (inventorySaysPlaced()) {
+          const p = bot.entity.position;
+          return markSuccess(at?.x ?? Math.floor(p.x), at ? at.y + 1 : Math.floor(p.y), at?.z ?? Math.floor(p.z), "inventory");
         }
-      }
-
-      await sleep(18);
-      if (!inventorySaysPlaced()) {
-        try {
-          await bot.activateBlock(solid);
-        } catch {
-          /* bazı sürümlerde activateItem yeterli */
+        if (soft) {
+          this.state.lastAction = "MLG: landing surface already soft";
+          return true;
         }
+        // on the ground there is time to hear what became of the click
+        if (down() && (!at || Date.now() - at.at > Math.max(1_000, answerMs(bot)))) break;
+        if (!at && bot.heldItem?.name !== item.name && !(await equip().catch(() => false))) return false;
       }
-      if (!inventorySaysPlaced() && attempt % 2 === 1) tryUseItemPacket(bot);
-      await sleep(24);
-
-      try {
-        bot.deactivateItem();
-      } catch {
-        /* */
-      }
-
-      if (inventorySaysPlaced()) {
-        return markSuccess(target.x, target.y + 1, target.z, "inventory-sonra");
-      }
-      if (
-        isInLiquid(bot) ||
-        hasWaterNear(bot, target.x, target.y + 1, target.z) ||
-        (method === "powder_snow" && hasPowderSnowNear(bot))
-      ) {
-        return markSuccess(target.x, target.y + 1, target.z, "world");
-      }
-
-      await sleep(10);
+    } finally {
+      bot.removeListener("physicsTick", step);
     }
 
-    if (inventorySaysPlaced() && bot.entity) {
-      const p = bot.entity.position;
-      const t = lastTarget;
-      return markSuccess(t?.x ?? Math.floor(p.x), t ? t.y + 1 : Math.floor(p.y), t?.z ?? Math.floor(p.z), "final");
+    const at = clicked as (Cell & { at: number }) | null;
+    if (at && (hasWaterNear(bot, at.x, at.y + 1, at.z) || (method === "powder_snow" && hasPowderSnowNear(bot)))) {
+      return markSuccess(at.x, at.y + 1, at.z, "world");
     }
 
     this.log().warn(
@@ -1329,6 +1269,8 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
       ordered.push(c);
     }
 
+    // the bag says that it was poured out there; the bot may not have heard of the block
+    if (!ordered.length && job.tries <= 3) ordered.push({ x: job.x, y: job.y, z: job.z, name: "water", dist: 0 });
     if (!ordered.length) {
       // Kaynak gerçekten yoksa dolu kova sayısı artmadan başarılı sayma.
       return filledNow >= want;
@@ -1389,54 +1331,25 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
     const by = block.position.y;
     const bz = block.position.z;
 
-    const tryScoop = () => {
-      try {
-        bot.activateItem(false);
-      } catch {
-        void bot.activateItem();
-      }
-    };
+    const full = () => countItemName(bot, filledName) > before || countItemName(bot, "bucket") < emptyBefore || bot.heldItem?.name === filledName;
 
     // Farm su toplama ile aynı: kaynağın içine gir, lookAt(y+0.4), activateItem.
     // activateBlock kovada işe yaramaz (Prismarine #3428 / #3731).
-    await stepIntoWaterSource(bot, bx, bz);
-    try {
-      await bot.lookAt(v3(bx + 0.5, by + 0.4, bz + 0.5), true);
-    } catch {
-      lookStraightDown(bot);
-    }
-    tryScoop();
-    await sleep(160);
-    let after = countItemName(bot, filledName);
-    let emptyAfter = countItemName(bot, "bucket");
-    if (after > before || emptyAfter < emptyBefore || bot.heldItem?.name === filledName) {
+    for (let i = 0; i < 2 && !full(); i++) {
+      await stepIntoWaterSource(bot, bx, bz);
       try {
-        bot.deactivateItem();
+        await bot.lookAt(v3(bx + 0.5, by + 0.4, bz + 0.5), true);
       } catch {
-        /* */
+        lookStraightDown(bot);
       }
-      return true;
+      // servers before 1.21 go by the look they were told of last
+      await nextStep(bot);
+      bot.activateItem(false);
+      bot.usingHeldItem = false;
+      // a second click before the answer would pour it out again
+      for (const until = Date.now() + answerMs(bot); Date.now() < until && !full(); ) await sleep(10);
     }
-
-    await stepIntoWaterSource(bot, bx, bz);
-    try {
-      await bot.lookAt(v3(bx + 0.5, by + 0.4, bz + 0.5), true);
-    } catch {
-      lookStraightDown(bot);
-    }
-    tryScoop();
-    await sleep(160);
-    try {
-      bot.deactivateItem();
-    } catch {
-      /* */
-    }
-
-    after = countItemName(bot, filledName);
-    emptyAfter = countItemName(bot, "bucket");
-    if (after > before || emptyAfter < emptyBefore) return true;
-    if (bot.heldItem?.name === filledName) return true;
-    return false;
+    return full();
   }
 
   private async reclaimBoat(bot: Bot, job: MlgRecoverJob): Promise<boolean> {
@@ -1637,9 +1550,10 @@ function mlgWindows(
   const lead = motionLead + pingLead;
 
   if (method === "water" || method === "powder_snow") {
-    const placeMax = Math.min(BLOCK_REACH - 0.08, Math.max(cfgBase - 1.25, 2.35) + lead);
+    // the bucket waits by itself for the step in which the ground is in reach; it has to be at it some steps before
+    const placeMax = Math.max(Math.min(BLOCK_REACH - 0.08, Math.max(cfgBase - 1.25, 2.35) + lead), speed * 5);
     return {
-      prepareFrom: Math.max(placeMax + 4.5, 11.5 + pingLead),
+      prepareFrom: Math.max(placeMax + 4.5, 11.5 + pingLead, speed * 14),
       placeMax,
       placeMin: 0.18
     };
@@ -1766,8 +1680,8 @@ function isEffectivelyGrounded(bot: Bot): boolean {
   if (!land) return false;
   const rem = pos.y - land.standY;
 
-  // neredeyse durmuş + yere çok yakın
-  if (rem <= 0.35) return true;
+  // neredeyse durmuş + yere çok yakın (out of a long fall this can be the only step with the ground in reach)
+  if (rem <= 0.35 && vy > -0.6) return true;
   if (rem <= 0.85 && vy > -0.45) return true;
   // yavaşça iniyor ve 1 bloktan az
   if (rem <= 1.05 && vy > -0.35 && Math.abs(vy) < 0.55) return true;
@@ -2210,9 +2124,18 @@ function canSeeMlgBlock(bot: Bot, block: unknown): boolean {
   }
 }
 
+/** The point on top of a block that is nearest to the eye, a little inside of its edge. */
+function nearestOnTop(bot: Bot, block: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+  const { x, z } = bot.entity.position;
+  const within = (v: number, low: number) => Math.min(low + 0.9, Math.max(low + 0.1, v));
+  return { x: within(x, block.x), y: block.y + 1, z: within(z, block.z) };
+}
+
 function findBestWaterPlaceTarget(
   bot: Bot,
-  maxDown: number
+  maxDown: number,
+  /** leaves take in water, but carry powder snow */
+  leavesToo = false
 ): { x: number; y: number; z: number } | null {
   if (!bot.entity) return null;
   const pos = bot.entity.position;
@@ -2247,17 +2170,15 @@ function findBestWaterPlaceTarget(
 
     for (let y = startY; y >= minY; y--) {
       const block = bot.blockAt(v3(x, y, z));
-      if (!isWaterPlaceableBlock(block)) continue;
+      if (!isWaterPlaceableBlock(block) && !(leavesToo && block && isWaterloggableLanding(block.name))) continue;
       if (!widen && !canSeeMlgBlock(bot, block)) continue;
 
       const above = bot.blockAt(v3(x, y + 1, z));
       if (above && !isReplaceableAboveForMlg(above.name)) continue;
 
-      const tx = x + 0.5;
-      const ty = y + 1;
-      const tz = z + 0.5;
-      const reach = Math.hypot(tx - pos.x, ty - eyeY, tz - pos.z);
-      if (reach > BLOCK_REACH + 0.08) continue;
+      const to = nearestOnTop(bot, { x, y, z });
+      const reach = Math.hypot(to.x - pos.x, to.y - eyeY, to.z - pos.z);
+      if (reach > BUCKET_REACH) continue;
 
       const heightPenalty = !widen && desiredSolidY != null ? Math.abs(y - desiredSolidY) * 1.4 : 0;
       const score = impactDistance * 4 + heightPenalty + reach * 0.12;
@@ -2389,31 +2310,36 @@ async function lookDown(bot: Bot) {
   return snapLookDown(bot);
 }
 
-/** 1.19+ use_item — bazı sunucularda activateItem kovada yetmez */
-function tryUseItemPacket(bot: Bot) {
+/** Pours out what is in the bucket. Water goes where the bot looks, powder snow is put down like a block. */
+function emptyBucket(bot: Bot, method: FallMethod, on: { x: number; y: number; z: number }) {
   try {
-    const client = (bot as unknown as { _client?: { write: (n: string, d: unknown) => void } })._client;
-    if (!client) return;
-    // sequence alanı 1.19+; eski protokol yok sayar / hata yutar
-    try {
-      client.write("use_item", { hand: 0, sequence: 1, rotation: { x: 0, y: 0, z: 0 } });
-    } catch {
-      try {
-        client.write("block_place", {
-          location: bot.entity.position.offset(0, -1, 0).floored?.() ?? bot.entity.position,
-          direction: 1,
-          hand: 0,
-          cursorX: 0.5,
-          cursorY: 1,
-          cursorZ: 0.5
-        });
-      } catch {
-        /* */
-      }
+    const block = method === "powder_snow" ? bot.blockAt(v3(on.x, on.y, on.z)) : null;
+    if (block) {
+      const placing = bot as unknown as { _genericPlace(block: unknown, face: unknown, how: object): Promise<unknown> };
+      void placing._genericPlace(block, v3(0, 1, 0), { delta: v3(0.5, 1, 0.5), forceLook: "ignore", swingArm: "right" }).catch(() => {});
+      return;
     }
+    bot.activateItem(false);
+    bot.usingHeldItem = false; // nobody holds the button for that, so nothing is let go
   } catch {
     /* */
   }
+}
+
+/** How long the server may take to say what became of a click: the way there and back, a step of the bot and two of its own. */
+const answerMs = (bot: Bot) => Math.max(350, getBotPingMs(bot) * 1.5 + 200);
+
+/** After the next step of the bot, when the server has been told of it. */
+function nextStep(bot: Bot): Promise<void> {
+  return new Promise((r) => {
+    const go = () => {
+      clearTimeout(late);
+      bot.removeListener("physicsTick", go);
+      r();
+    };
+    const late = setTimeout(go, 100);
+    bot.once("physicsTick", go);
+  });
 }
 
 function sleep(ms: number) {
