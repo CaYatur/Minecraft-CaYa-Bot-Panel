@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { digsSettled, dugBefore } from "../../core/digAnswer";
 import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue";
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { makeRoomFor } from "../inventory/makeRoom";
@@ -132,6 +133,7 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
   const left = new Map<string, Why>();
   const tries = new Map<string, number>();
   const hopeless = new Set<number>();
+  const begun = Date.now();
   let dug = 0;
   let full = false;
   let noTool = false;
@@ -211,9 +213,11 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
         const eye = bot.entity.position.offset(0, 1.62, 0);
         if (eye.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > REACH + 0.3) return false; // down here something else is nearer
       }
+      // gone by now: somebody else took it, or the server was late to say so
+      if (empty(at(b.position.x, b.position.y, b.position.z))) return false;
       const wait = bot.digTime(b) * (wet() && bot.entity.onGround ? 5 : 1);
       await boundedOp(digCancelable(bot, b, token), token, Math.max(3_000, (Number.isFinite(wait) ? wait : 1_000) * 1.3 + 2_500), `dig ${b.name}`, () => bot.stopDigging());
-      dug++;
+      if (!dugBefore(bot, b.position, begun)) dug++;
       tell();
       return true;
     } catch (e) {
@@ -327,6 +331,13 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
         if (!target) {
           await pickUp(true);
           stop();
+          // a server that lags may still say that the last ones stand
+          if (await digsSettled(bot, token)) {
+            stop();
+            open = scan(lo, highest);
+            scannedAt = Date.now();
+            if ([...open.keys()].some((k) => !left.has(k))) continue;
+          }
           if (!beyond() || !(await toBeyond())) break;
           open = scan(lo, highest);
           scannedAt = Date.now();

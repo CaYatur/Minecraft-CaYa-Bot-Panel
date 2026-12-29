@@ -3,6 +3,7 @@ import type { Block } from "prismarine-block";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { dugBefore } from "../../core/digAnswer";
 import { quickLook } from "../../core/nearestBlocks";
 import type { TaskToken } from "../../core/TaskQueue";
 import { boundedOp, digCancelable } from "../build/place";
@@ -170,6 +171,7 @@ export async function dive(instance: BotInstance, spot: { block: Block; surface:
     letGo(bot);
 
     // what the bot digs comes in later, count the blocks
+    const begun = Date.now();
     let dug = 0;
     const each = job.item === "clay_ball" ? 4 : 1;
     let missed = 0;
@@ -187,7 +189,7 @@ export async function dive(instance: BotInstance, spot: { block: Block; surface:
       try {
         const ms = Math.max(2_500, Math.min(9_000, bot.digTime(next) + 2_000));
         await boundedOp(digCancelable(bot, next, token), token, ms, `dig ${next.name}`, () => bot.stopDigging());
-        dug++;
+        if (!dugBefore(bot, next.position, begun)) dug++;
       } catch (e) {
         if (token.cancelled) throw e;
         missed++;
