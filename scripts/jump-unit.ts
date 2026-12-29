@@ -1331,7 +1331,7 @@ async function main() {
 
   {
     // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
-    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number; burst?: number } = {}) => {
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number; burst?: number; land?: (cell: Vec3) => boolean; cow?: [x: number, y: number, z: number, secs: number] } = {}) => {
       const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
       const { live, tick } = alive(bot);
       const world = bot.scene as Blocks;
@@ -1381,7 +1381,8 @@ async function main() {
           const cell = on.position.plus(face);
           await new Promise((end) => setTimeout(end, 200));
           const { x, y, z } = live.entity.position;
-          if (x + 0.3 > cell.x && x - 0.3 < cell.x + 1 && z + 0.3 > cell.z && z - 0.3 < cell.z + 1 && y < cell.y + 1 && y + 1.8 > cell.y) throw new Error("Server refused to place dirt");
+          const inIt = x + 0.3 > cell.x && x - 0.3 < cell.x + 1 && z + 0.3 > cell.z && z - 0.3 < cell.z + 1 && y < cell.y + 1 && y + 1.8 > cell.y;
+          if (inIt || opts.land?.(cell) || Object.values(live.entities).some((e) => e.position.floored().equals(cell))) throw new Error("Server refused to place dirt");
           dirt.count--;
           put.push(`${cell}`);
           change(cell, "dirt");
@@ -1393,8 +1394,10 @@ async function main() {
       const instance = { bot, status: "online", controlEpoch: 0, protocolCompat: { stats: { careful: Boolean(opts.checked) } }, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
       const time = ownClock();
       let there: boolean | undefined;
+      if (opts.cow) live.entities[7] = { name: "cow", width: 0.9, height: 1.4, position: new Vec3(opts.cow[0] + 0.5, opts.cow[1] + 64, opts.cow[2] + 0.5) } as never;
       const work = task(instance, to).then(() => (there = true), () => (there = false));
       for (; ticks < (opts.secs ?? 60) * 20 && there === undefined; ticks++) {
+        if (opts.cow && ticks === opts.cow[3] * 20) delete live.entities[7];
         tick();
         live.emit("physicsTick");
         if (live.entity.position.y < 40) break; // it fell
@@ -1446,6 +1449,19 @@ async function main() {
     ] as [Cell[], Vec3, boolean][])
       for (const [refused, burst] of [[2, 0], [3, 5]] as const) lost.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), cells, to, { dirt: 64, refused, checked, burst, at: [cells[0]![0] + 0.5, 0, 0.5] }));
     assert("nor does it fall when more of them are lost, on ice and on a busy computer either", lost.every((r) => r.there === true), lost.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
+    // protected land: the server answers, and every block is gone again
+    const asked1 = (instance: never, to: Vec3) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR);
+    const land = { dirt: 64, land: () => true };
+    const jumps = [await across(asked1, neo, goal, land), await across(asked1, [...row(-6, 0), ...far(4)], new Vec3(6, 64, 0), land)];
+    assert("on protected land it soon stops putting blocks down and jumps", jumps.every((r) => r.there === true && r.secs < 7), JSON.stringify(jumps));
+    const none = [await across(asked1, wide, new Vec3(11, 64, 0), land), await across(course, wide, new Vec3(11, 64, 0), land), await across(asked1, [...row(-9, 0, -1, 0, "packed_ice"), ...far(6)], new Vec3(8, 64, 0), { ...land, checked: true, at: [-8.5, 0, 0.5] })];
+    assert("and gives up where no jump leads on, without a fall", none.every((r) => r.there === false && r.secs < 30 && r.after === 0), JSON.stringify(none));
+    const cow = await across(asked1, wide, new Vec3(11, 64, 0), { dirt: 64, cow: [2, -1, 0, 8] });
+    assert("nor does somebody in the way of a block make it give up the bridge", cow.there === true && cow.put.length > 3, JSON.stringify(cow));
+    const shores = [...row(-6, 0), ...far(8)];
+    for (let z = 1; z < 12; z++) shores.push(...row(0, 0, -1, z), ...row(8, 10, -1, z));
+    const partly = await across(asked1, shores, new Vec3(11, 64, 0), { dirt: 64, land: (c) => c.z < 10 });
+    assert("where only part of the land is protected it builds the bridge beside that", partly.there === true && partly.put.length > 3 && partly.secs < 40, JSON.stringify(partly));
     // more than 20 seconds of jumps: the action looks for the rest of the way anew then
     const long = [];
     for (const [back, gap, len] of [[4, 2, 3], [6, 3, 4]] as const) {

@@ -477,6 +477,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
     swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
+    if (m.bot) pruneRefusedBlocks(m.bot, neighbors);
     return neighbors;
   };
 }
@@ -572,6 +573,53 @@ export function pruneBridgesFromThinTops(
     const top = Math.max(...shapes.map((s) => s[4]!));
     const ends = shapes.filter((s) => s[4]! > top - 0.6).map((s) => (side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!));
     if (Math.hypot(Math.max(0, 1.5 - Math.max(...ends) - 0.3), top - 1) > 0.38) neighbors.splice(i, 1);
+  }
+}
+
+/** Places where the server took three blocks in a row back again, and until when that is taken for granted. */
+const protectedLand = new WeakMap<Bot, { places: Vec3[]; until: number; close?: boolean }>();
+
+/** How many blocks of the route finder the server has refused one after the other, with nobody in the way. */
+const refusedBlocks = new WeakMap<Bot, number>();
+
+/** The server has refused a block the route finder put down there: the third time in a row tells protected land. */
+function noteRefusal(instance: BotInstance, bot: Bot, cell: Vec3, refusal: unknown): void {
+  // (no block goes where somebody stands, and the bot itself has to be above it)
+  const inTheWay = Object.values(bot.entities).some(({ position: p, width = 0.6, height = 1.8, name }) => {
+    const w = width / 2;
+    return !/^(item|experience_orb|.*arrow)$/.test(name ?? "") && p.x + w > cell.x && p.x - w < cell.x + 1 && p.z + w > cell.z && p.z - w < cell.z + 1 && p.y < cell.y + 1 && p.y + height > cell.y;
+  });
+  if (!bot.entity || inTheWay || bot.entity.position.y < cell.y + 0.9 || !/refused to place/.test(String((refusal as Error)?.message))) return;
+  const n = (refusedBlocks.get(bot) ?? 0) + 1;
+  refusedBlocks.set(bot, n % 3);
+  if (n < 3) return;
+  const now = Date.now();
+  const land = protectedLand.get(bot);
+  const known = land && now < land.until ? land : { places: [] };
+  protectedLand.set(bot, { ...known, places: [...known.places, cell], until: now + 60_000 });
+  instance.getLogger().info("Path", `the server takes every block back at ${cell}, looking for a way without them`);
+}
+
+/** Neither a way without blocks nor a jump was found: only part of the land may be protected, so they are tried away from those places. */
+export function blocksElsewhere(bot: Bot, may: boolean): void {
+  const land = protectedLand.get(bot);
+  if (land) land.close = may;
+}
+
+/** No way leads over blocks of the bot's own there: it clicked for minutes in front of a jump it can make. */
+function pruneRefusedBlocks(bot: Bot, neighbors: unknown[]): void {
+  const land = protectedLand.get(bot);
+  if (!land) return;
+  if (Date.now() > land.until) {
+    protectedLand.delete(bot);
+    return;
+  }
+  // each further place shows that there is more of it
+  const reach = land.close ? 3 : 4 * 2 ** land.places.length;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    // (a door is opened with a step of that kind too)
+    const { toPlace } = neighbors[i] as { toPlace?: Array<PathNode & { useOne?: boolean }> };
+    if (toPlace?.some((p) => !p.useOne && land.places.some((at) => Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z) < reach))) neighbors.splice(i, 1);
   }
 }
 
@@ -3083,7 +3131,15 @@ export function installParkourKick(instance: BotInstance): void {
         if (!bot.pathfinder.isBuilding() && !braking.has(bot) && !parkourLocks.has(bot)) bot.setControlState("sneak", false);
       };
       return new Promise((done, fail) => {
-        put(on, face).then(() => (way === ways ? done() : late()), (e) => (way === ways ? fail(e) : late()));
+        put(on, face).then(() => {
+          refusedBlocks.delete(bot);
+          if (way === ways) done();
+          else late();
+        }, (e) => {
+          noteRefusal(instance, bot, on.position.plus(face), e);
+          if (way === ways) fail(e);
+          else late();
+        });
       });
     };
   }

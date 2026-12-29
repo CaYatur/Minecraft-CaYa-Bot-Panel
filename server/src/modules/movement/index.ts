@@ -15,6 +15,7 @@ import {
 } from "./doors";
 import { easeLookAt, entityLookPoint, stepLookAtEntity } from "./look";
 import {
+  blocksElsewhere,
   findElevatedApproach,
   findReplayJump,
   GoalFollowAtHeight,
@@ -916,6 +917,11 @@ async function travel(
   // comes before an unbounded search (that timed out in a big build and the jump
   // was never tried). Only then search everything.
   let bounded = true;
+  const search = (everything: boolean) => {
+    bounded = !everything;
+    blocksElsewhere(bot, everything);
+  };
+  search(false);
   let routes = 0;
   let legs = 0;
   for (let jumps = 0; ; jumps++) {
@@ -926,7 +932,7 @@ async function travel(
       legs = goal.legs;
       jumps = 0;
       routes = 0;
-      bounded = true;
+      search(false);
     }
     try {
       await walk({
@@ -944,7 +950,7 @@ async function travel(
       await landed(bot);
       if (jumps >= 3 || !canJump) {
         if (!bounded) throw err;
-        bounded = false;
+        search(true);
         continue;
       }
       report({ done: 0, total: dist, label: "no walking path — trying a parkour jump" });
@@ -966,7 +972,7 @@ async function travel(
       );
       if (!jumped) {
         if (!bounded) throw err;
-        bounded = false; // no jump to make: now search the whole area
+        search(true); // no jump to make
         continue;
       }
       rules();
