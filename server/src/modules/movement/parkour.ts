@@ -641,18 +641,26 @@ function pruneImpossibleLadderMoves(
 ) {
   let onRung = false;
   let aboveTop = false;
+  let edge = false;
   try {
     const here = m.getBlock(node, 0, 0, 0);
     const below = m.getBlock(node, 0, -1, 0);
     onRung = Boolean(here?.climbable);
     // a ladder counts as "physical" (thin collision box), but nobody stands on it
     aboveTop = !onRung && Boolean(below?.climbable) && Boolean(here?.safe);
+    edge = Boolean(below?.physical) && !(onRung && below?.climbable);
   } catch {
     return;
   }
   if (!onRung && !aboveTop) return;
   for (let i = neighbors.length - 1; i >= 0; i--) {
-    const mv = neighbors[i] as PathNode & { parkour?: boolean };
+    const mv = neighbors[i] as PathNode & { parkour?: boolean; toPlace?: Array<{ x: number; y: number; z: number; dy: number }> };
+    // A block goes down beside the feet by leaning out over the edge of the floor. Rungs have no
+    // edge: the bot fell past the place, was in the way of its own block, and climbed up again.
+    if (!edge && mv.toPlace?.some((p) => p.dy === 0 && p.x === node.x && p.y === node.y - 1 && p.z === node.z)) {
+      neighbors.splice(i, 1);
+      continue;
+    }
     if (!mv.parkour) continue;
     // A 1-block hop off a ladder onto a wall top works (a player does it all the
     // time); longer jumps need ground to sprint from. Spiral rungs and step-offs stay.
