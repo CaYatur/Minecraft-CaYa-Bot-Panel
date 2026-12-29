@@ -20,7 +20,7 @@ export interface ScaffoldRecord {
  */
 export class ScaffoldTracker {
   private stack: ScaffoldRecord[] = [];
-  /** every temporary block of this build, also the removed ones */
+  /** every temporary block of this build, also the removed ones and those that were only clicked */
   private history = new Map<string, ScaffoldRecord>();
   /** structure landed here → never dig */
   private protectedCells = new Set<string>();
@@ -56,7 +56,12 @@ export class ScaffoldTracker {
     this.history.set(k, rec);
   }
 
-  /** Blocks counted as removed that are still there (the server took a dig back). Returns how many. */
+  /** A click is about to put one there. When a fight or a lost connection comes between, nobody hears of the block: recheck() looks. */
+  expect(x: number, y: number, z: number, name: string) {
+    this.history.set(this.key(x, y, z), { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name });
+  }
+
+  /** Blocks nobody has on the list that stand there all the same: the server took a dig back, or see expect(). Returns how many. */
   recheck(nameAt: (x: number, y: number, z: number) => string | undefined): number {
     const before = this.stack.length;
     for (const r of [...this.history.values()]) {

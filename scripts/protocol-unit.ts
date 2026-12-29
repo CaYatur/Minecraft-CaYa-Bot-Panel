@@ -413,6 +413,16 @@ async function main() {
     await b.placeBlock(0);
     assert("nor in a deep fall, where every moment counts", sent[0]?.name === "block_place", JSON.stringify(sent));
   }
+  // two steps in one go: a bucket is emptied from within the step, the server knows the look of that step
+  {
+    const { bot, client, sent, tick } = fakeBot("1.21.11");
+    (bot.entity as { yaw: number }).yaw = 7;
+    tick({ control: control(), yaw: 0, pitch: -1, onGround: false, isCollidedHorizontally: false });
+    client.write("use_item", { hand: 0, rotation: { x: 999, y: 1 } });
+    await flush();
+    const turn = sent.find((q) => q.name === "use_item")?.params.rotation as { x: number; y: number };
+    assert("an item used within a step has the look of that step", Math.abs(turn?.x) <= 180.01 && turn.y > 50, JSON.stringify(sent));
+  }
   // on the edge of a bridge the bot slides on while it turns its head
   {
     const { bot, tick } = fakeBot("1.21.11");
