@@ -2930,9 +2930,15 @@ async function runPathOnce(
       }
     }, 200);
     const deadline = setTimeout(() => {
-      cleanup();
-      stop();
-      reject(new Error("parkour path timeout"));
+      const over = () => {
+        if (done) return;
+        cleanup();
+        stop();
+        reject(new Error("parkour path timeout"));
+      };
+      // a long course: not in the middle of a jump
+      if (isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     }, timeoutMs);
     bot.on("goal_reached", onReached);
     bot.on("path_update", onPath);

@@ -1259,7 +1259,7 @@ async function main() {
 
   {
     // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
-    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number } = {}) => {
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number; burst?: number } = {}) => {
       const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
       const { live, tick } = alive(bot);
       const world = bot.scene as Blocks;
@@ -1305,31 +1305,41 @@ async function main() {
             await new Promise((end) => setTimeout(end, 5_000));
             throw new Error("Server did not answer the placement");
           }
+          // the turn of the head, the way there and back; and no block goes where the bot is
+          const cell = on.position.plus(face);
+          await new Promise((end) => setTimeout(end, 200));
+          const { x, y, z } = live.entity.position;
+          if (x + 0.3 > cell.x && x - 0.3 < cell.x + 1 && z + 0.3 > cell.z && z - 0.3 < cell.z + 1 && y < cell.y + 1 && y + 1.8 > cell.y) throw new Error("Server refused to place dirt");
           dirt.count--;
-          put.push(`${on.position.plus(face)}`);
-          change(on.position.plus(face), "dirt");
+          put.push(`${cell}`);
+          change(cell, "dirt");
         }
       });
       if (opts.checked) keepSpeed(live);
       pathfinder(bot as never);
       const quiet = () => {};
-      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      const instance = { bot, status: "online", controlEpoch: 0, protocolCompat: { stats: { careful: Boolean(opts.checked) } }, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
       const time = ownClock();
       let there: boolean | undefined;
       const work = task(instance, to).then(() => (there = true), () => (there = false));
       for (; ticks < (opts.secs ?? 60) * 20 && there === undefined; ticks++) {
         tick();
         live.emit("physicsTick");
-        time.pass(50);
+        if (live.entity.position.y < 40) break; // it fell
+        // a busy computer makes up for up to three steps at once, with nothing in between
+        if (opts.burst && ticks % opts.burst < 2) continue;
+        await new Promise((next) => setImmediate(next)); // what waits for this step goes on before the server answers
+        time.pass(opts.burst && ticks % opts.burst === 2 ? 150 : 50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       const end = { there, secs: ticks / 20, first: first / 1000, dug, put, x: +live.entity.position.x.toFixed(1), y: +(live.entity.position.y - 64).toFixed(1) };
       Object.assign(instance, { controlEpoch: 1 });
       for (let i = 0; i < 100 && there === undefined; i++) {
+        if (live.entity.position.y < 40) live.emit("physicsTick");
         time.pass(50);
         await new Promise((next) => setImmediate(next));
       }
-      await work;
+      if (there !== undefined) await work; // (a bot that fell may wait for the ground for ever)
       for (let t = 0; t < 50 && opts.checked; t++) {
         tick();
         live.emit("physicsTick");
@@ -1354,6 +1364,13 @@ async function main() {
     const leans = [];
     for (const refused of [1, 2, 3]) leans.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-6, 0), ...row(5, 9, -1, 0, "stone_slab[type=bottom]")], new Vec3(6, 63, 0), { dirt: 64, refused, movement: { canDig: false } }));
     assert("where the server refuses its block it does not jump from the edge it leans over", leans.every((r) => r.there === true && r.y === -0.5), leans.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
+    // more than 20 seconds of jumps: the action looks for the rest of the way anew then
+    const long = [];
+    for (const [back, gap, len] of [[4, 2, 3], [6, 3, 4]] as const) {
+      const pads = Array.from({ length: Math.ceil(130 / (gap + len)) }, (_, i) => row(1 + gap + i * (gap + len), gap + i * (gap + len) + len)).flat();
+      long.push(await across(course, [...row(-back, 0), ...pads], new Vec3(pads.at(-1)![0] - 1, 64, 0), { movement: { canDig: false, allowPlace: false }, at: [-back + 0.5, 0, 0.5] }));
+    }
+    assert("the time limit of the parkour action does not end a jump in the air", long.every((r) => r.there === true && r.y === 0), JSON.stringify(long.map((r) => [r.there, r.x, r.y, r.secs])));
     const off = await across(course, neo, goal, { movement: { allowParkour: false } });
     assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
     // it runs to the edge to have a look from there, finds no jump and gives up
