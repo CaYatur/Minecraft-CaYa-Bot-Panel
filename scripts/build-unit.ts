@@ -1254,6 +1254,77 @@ function oldDoors() {
   assert("from 1.13 on blocks are read as before", bot.blockAt === before);
 }
 
+/** Up to 1.11 every ladder, all stairs and all trapdoors had the shape of the first state of their kind. */
+function oldShapes() {
+  const today = require("prismarine-block")("1.16.5");
+  const { Physics, PlayerState } = require("prismarine-physics");
+  // the same body can be cut into boxes in more than one way
+  const body = (shapes: number[][]) => {
+    let out = "";
+    for (let x = 1; x < 32; x += 2)
+      for (let y = 1; y < 32; y += 2) for (let z = 1; z < 32; z += 2) out += shapes.some((s) => x > s[0]! * 32 && x < s[3]! * 32 && y > s[1]! * 32 && y < s[4]! * 32 && z > s[2]! * 32 && z < s[5]! * 32) ? 1 : 0;
+    return out;
+  };
+  const by = ["north", "south", "west", "east"];
+  const up = ["east", "west", "south", "north"];
+  for (const v of ["1.8.8", "1.9.4", "1.11.2", "1.12.2"]) {
+    const registry = require("prismarine-registry")(v);
+    const Block = require("prismarine-block")(registry);
+    const world = new (require("prismarine-world")(v))(null, null).sync;
+    world.setColumn(0, 0, new (require("prismarine-chunk")(v))(null));
+    const put = (x: number, y: number, z: number, id: number, data = 0) => {
+      world.setBlockType(new Vec3(x, y, z), id);
+      world.setBlockData(new Vec3(x, y, z), data);
+    };
+    const bot = { registry, world, blockAt: (p: Vec3) => world.getBlock(p) } as unknown as Bot;
+    installOldDoors(bot);
+    const { ladder, trapdoor, oak_stairs: stairs, purpur_slab: slab } = registry.blocksByName as Record<string, { id: number } | undefined>;
+    const states: Array<[number, number, string, Record<string, unknown>]> = [
+      ...[2, 3, 4, 5].map((m): [number, number, string, Record<string, unknown>] => [ladder!.id, m, "ladder", { facing: by[m - 2], waterlogged: false }]),
+      ...Array.from({ length: 16 }, (_, m): [number, number, string, Record<string, unknown>] => [trapdoor!.id, m, "oak_trapdoor", { facing: by[m & 3], open: (m & 4) > 0, half: m & 8 ? "top" : "bottom", powered: false, waterlogged: false }]),
+      ...Array.from({ length: 8 }, (_, m): [number, number, string, Record<string, unknown>] => [stairs!.id, m, "oak_stairs", { facing: up[m & 3], half: m & 4 ? "top" : "bottom", shape: "straight", waterlogged: false }]),
+      ...(slab ? [0, 8].map((m): [number, number, string, Record<string, unknown>] => [slab.id, m, "purpur_slab", { type: m ? "top" : "bottom", waterlogged: false }]) : [])
+    ];
+    const off = states.filter(([id, m, name, props]) => {
+      put(4, 5, 4, id, m);
+      return body(bot.blockAt(new Vec3(4, 5, 4), false)!.shapes) !== body(today.fromProperties(name, props, 0).shapes);
+    });
+    assert(`${v}: ladders, stairs and trapdoors have the shape of their own state`, off.length === 0, off.map(([, m, name]) => `${name} ${m}`).join(", "));
+    const lost = Object.values(registry.blocks as Record<string, { id: number; name: string }>).filter(({ id }) => Array.from({ length: 16 }, (_, m) => m).some((m) => !Array.isArray(Block.fromStateId((id << 4) + m, 0).shapes)));
+    assert(`${v}: and no block is without one`, lost.length === 0, lost.map((b) => b.name).join(" "));
+
+    // to each side: a ladder on a wall, and stairs
+    const steps = { getBlock: (p: Vec3) => bot.blockAt(p, false) };
+    const physics = Physics(registry, steps);
+    const walk = (dx: number, dz: number, lay: (at: (far: number, y: number) => [number, number, number]) => void) => {
+      for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 4; y < 12; y++) put(x, y, z, y === 4 ? 1 : 0);
+      lay((far, y) => [8 + dx * far, y, 8 + dz * far]);
+      const entity = { position: new Vec3(8.5 - dx, 5, 8.5 - dz), velocity: new Vec3(0, 0, 0), onGround: true, yaw: Math.atan2(-dx, -dz), pitch: 0, effects: {}, attributes: {} };
+      const walker = { entity, jumpTicks: 0, jumpQueued: false, inventory: { slots: [] }, version: v, registry, game: { gameMode: "survival" }, fireworkRocketDuration: 0 };
+      const keys = { forward: true, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+      let top = 0;
+      for (let i = 0; i < 60; i++) {
+        physics.simulatePlayer(new PlayerState(walker, keys), steps).apply(walker);
+        top = Math.max(top, entity.position.y);
+      }
+      return top - 5;
+    };
+    const climbs = ([[0, 1, 2], [0, -1, 3], [1, 0, 4], [-1, 0, 5]] as const).map(([dx, dz, m]) =>
+      walk(dx, dz, (at) => {
+        for (let y = 5; y < 10; y++) put(...at(2, y), 1), put(...at(1, y), ladder!.id, m);
+      })
+    );
+    assert(`${v}: a bot climbs a ladder on every side of a wall`, climbs.every((h) => h > 3), climbs.map((h) => h.toFixed(1)).join(" "));
+    const goes = ([[1, 0, 0], [-1, 0, 1], [0, 1, 2], [0, -1, 3]] as const).map(([dx, dz, m]) =>
+      walk(dx, dz, (at) => {
+        for (let i = 0; i < 3; i++) put(...at(1 + i, 5 + i), stairs!.id, m);
+        for (let y = 5; y < 8; y++) put(...at(4, y), 1);
+      })
+    );
+    assert(`${v}: and walks up stairs in every direction`, goes.every((h) => h > 2.9), goes.map((h) => h.toFixed(1)).join(" "));
+  }
+}
+
 /** Before 1.13 the game knew blocks by a number and a data value. The build sees them under the names of today. */
 async function oldServers() {
   type Entry = { name: string; id: number; metadata: number };
@@ -1509,6 +1580,7 @@ async function main() {
   assert("no weapon means a bare hand", pickBestWeaponName(["dirt", "bread"], []) === null);
 
   oldDoors();
+  oldShapes();
   await oldServers();
   await schematicFiles();
   towers();
