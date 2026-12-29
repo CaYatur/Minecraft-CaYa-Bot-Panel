@@ -3193,9 +3193,7 @@ export function installParkourKick(instance: BotInstance): void {
   let declined: { key: string; until: number } | null = null;
   // a full route, or only pathfinder's best guess (still searching / no route found)
   let pathComplete = false;
-  let searching = false;
   bot.on("path_update", (r: { status?: string; path?: Node[] }) => {
-    searching = r.status === "partial";
     path = r.path ?? null;
     pathComplete = r.status === "success";
     still = 0;
@@ -3286,8 +3284,8 @@ export function installParkourKick(instance: BotInstance): void {
     if (!led) return;
     if (!bot.pathfinder.goal || !bot.getControlState("forward") || busy || parkourLocks.has(bot)) return void (led = false);
     if (!bot.entity?.onGround || (bot.entity as { isInWater?: boolean }).isInWater) return;
-    // while it still thinks the bot goes on, as far as there is ground
-    if (path && !searching ? path.length > 0 : !slidesOff(bot)) return;
+    // where there is ground the bot goes on: mostly the next way follows at once
+    if (!slidesOff(bot)) return;
     led = false;
     brake(bot);
   };
