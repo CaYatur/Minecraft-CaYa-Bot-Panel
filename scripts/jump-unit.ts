@@ -1439,6 +1439,9 @@ async function main() {
     const leans = [];
     for (const refused of [1, 2, 3]) leans.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-6, 0), ...row(5, 9, -1, 0, "stone_slab[type=bottom]")], new Vec3(6, 63, 0), { dirt: 64, refused, movement: { canDig: false } }));
     assert("where the server refuses its block it does not jump from the edge it leans over", leans.every((r) => r.there === true && r.y === -0.5), leans.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
+    // the block it leans over is near enough to the goal, the cell its middle is in is not
+    const over = await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet), row(-6, 0), new Vec3(-1, 64, 0), { at: [1.25, 0, 0.5] });
+    assert("a walk that ends on the block it leans over comes to its end", over.there === true && over.secs < 3 && over.x < 1, JSON.stringify(over));
     // two or three blocks lost one after the other: it stands there for a long time, and is on another way by then
     const lost = [];
     for (const [cells, to, checked] of [

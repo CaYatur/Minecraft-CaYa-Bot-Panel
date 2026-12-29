@@ -2028,6 +2028,18 @@ function ownBlock(bot: Bot): Vec3 | null {
   return f && new Vec3(f.cx + 0.5, f.y, f.cz + 0.5);
 }
 
+/**
+ * A goal counts as reached from the cell the middle of the bot is in. From the block it leans over the way
+ * there may be empty, and nothing moved the bot then: the step back onto that block is still to make.
+ */
+function* ontoBlock(search: ReturnType<Bot["pathfinder"]["getPathFromTo"]>, own: Vec3): ReturnType<Bot["pathfinder"]["getPathFromTo"]> {
+  for (const found of search) {
+    const { status, path } = found.result;
+    if (status === "success" && !path.length) path.push(Object.assign(own.clone(), { remainingBlocks: 0, cost: 0, toBreak: [], toPlace: [], parkour: false, hash: `${own.floored()}` }) as never);
+    yield found;
+  }
+}
+
 /** So far a hop takes the bot up from its block. */
 const HOP = 1.3;
 
@@ -3146,8 +3158,11 @@ export function installParkourKick(instance: BotInstance): void {
   // And it plans from that cell. The empty one beside the block, or above it in a hop, makes a gap look
   // shorter than it is, and a bridge begin with a block against nothing.
   const pathFrom = bot.pathfinder.getPathFromTo.bind(bot.pathfinder);
-  bot.pathfinder.getPathFromTo = (movements, from, goal, options) =>
-    pathFrom(movements, (from && from === bot.entity?.position ? (ownBlock(bot) ?? underHop(bot)) : null) ?? from, goal, options);
+  bot.pathfinder.getPathFromTo = (movements, from, goal, options) => {
+    const own = from && from === bot.entity?.position ? (ownBlock(bot) ?? underHop(bot)) : null;
+    const search = pathFrom(movements, own ?? from, goal, options);
+    return own && own.floored().xzDistanceTo(from!.floored()) > 0 ? ontoBlock(search, own) : search;
+  };
   /**
    * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every
    * step that is taken back, and the bot slid over the far edge of the small block it had jumped onto.
