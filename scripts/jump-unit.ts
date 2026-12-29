@@ -5,6 +5,7 @@
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import { mock } from "node:test";
+import { runInThisContext } from "node:vm";
 import { Vec3 } from "vec3";
 import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
@@ -840,6 +841,23 @@ async function main() {
   }
 
   {
+    // The route finder takes the block in hand in every step and clicks after that, also when its way is gone by then.
+    const bot = botIn(run, [0.5, 0, 0.5]);
+    const { live } = alive(bot);
+    const clicks: string[] = [];
+    Object.assign(bot, { equip: async () => {}, placeBlock: async (_on: unknown, face: string) => void clicks.push(face) });
+    pathfinder(bot as never);
+    installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+    const click = runInThisContext("(bot, face) => bot.equip({}, 'hand').then(() => bot.placeBlock({}, face))", { filename: "node_modules/mineflayer-pathfinder/index.js" }) as (bot: unknown, face: string) => Promise<void>;
+    await click(bot, "first way");
+    const old = click(bot, "given up").catch(() => {});
+    live.pathfinder.setGoal(null);
+    live.emit("physicsTick"); // on a busy computer the next step comes before anything that waits
+    await Promise.all([old, click(bot, "second way")]);
+    assert("no block is put down for a way that was given up", clicks.join() === "first way,second way", clicks.join());
+  }
+
+  {
     // The player stands where no jump gets: a follower asks for the same few jumps every second.
     const near = [...row(-4, 0), ...row(6, 11)];
     const { live: asker, tick: step } = alive(botIn(near, [-1.5, 0, 0.5]));
@@ -1402,6 +1420,16 @@ async function main() {
     const leans = [];
     for (const refused of [1, 2, 3]) leans.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-6, 0), ...row(5, 9, -1, 0, "stone_slab[type=bottom]")], new Vec3(6, 63, 0), { dirt: 64, refused, movement: { canDig: false } }));
     assert("where the server refuses its block it does not jump from the edge it leans over", leans.every((r) => r.there === true && r.y === -0.5), leans.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
+    // two or three blocks lost one after the other: it stands there for a long time, and is on another way by then
+    const lost = [];
+    for (const [cells, to, checked] of [
+      [[...row(-7, 0), ...row(3, 7), ...row(13, 14, -4)], new Vec3(14, 61, 0), false],
+      [[...row(-7, 0), ...row(5, 6, -3)], new Vec3(6, 62, 0), false],
+      [[...row(-7, 0, -1, 0, "packed_ice"), ...row(5, 6, -3, 0, "ice")], new Vec3(6, 62, 0), true],
+      [[...row(-8, 0, -1, 0, "packed_ice"), ...row(4, 6, 0, -1)], new Vec3(6, 65, -1), false]
+    ] as [Cell[], Vec3, boolean][])
+      for (const [refused, burst] of [[2, 0], [3, 5]] as const) lost.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), cells, to, { dirt: 64, refused, checked, burst, at: [cells[0]![0] + 0.5, 0, 0.5] }));
+    assert("nor does it fall when more of them are lost, on ice and on a busy computer either", lost.every((r) => r.there === true), lost.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
     // more than 20 seconds of jumps: the action looks for the rest of the way anew then
     const long = [];
     for (const [back, gap, len] of [[4, 2, 3], [6, 3, 4]] as const) {

@@ -45,7 +45,7 @@ export interface JumpPlan {
 }
 
 /** The game's body width is 0.6 as a float, a hair more than 0.6 (protocolCompat.ts sets the physics to it). */
-const HALF = Math.fround(0.6) / 2;
+export const HALF = Math.fround(0.6) / 2;
 const BODY = 1.8;
 const GRAVITY = 0.08;
 const DRAG = Math.fround(1 - 0.02);
