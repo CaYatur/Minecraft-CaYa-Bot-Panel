@@ -59,7 +59,7 @@ import { snapshotInventory, usedMainSlots } from "../modules/inventory";
 import { depositToChest, withdrawFromChest } from "../modules/inventory/chestOps";
 import { runFetch } from "../modules/inventory/fetch";
 import { snapshotWindow, type WindowSnapshot } from "../modules/window";
-import { restoreDefaultMovement, runFollow, runGoto, runGotoPlayer, runParkourGoto, stopMovement } from "../modules/movement";
+import { ASKED_FOR, restoreDefaultMovement, runFollow, runGoto, runGotoPlayer, runParkourGoto, stopMovement } from "../modules/movement";
 import { installLocator } from "../modules/movement/locator";
 import { SurvivalService } from "../modules/survival";
 import type {
@@ -600,7 +600,7 @@ export class BotInstance extends EventEmitter {
         const label = (action.label as string) ?? `git: ${Math.round(x)} ${Math.round(y)} ${Math.round(z)}`;
         return this.tasks.enqueue(
           { type, label, priority: PRIORITY.USER, params: { x, y, z, range } },
-          () => (token, report) => runGoto(this, x, y, z, range, token, report)
+          () => (token, report) => runGoto(this, x, y, z, range, token, report, ASKED_FOR)
         );
       }
       case "parkour-goto": {
@@ -623,7 +623,7 @@ export class BotInstance extends EventEmitter {
         const range = clampRange(action.range ?? 2);
         return this.tasks.enqueue(
           { type, label: `goto player: ${player}`, priority: PRIORITY.USER, params: { player, range } },
-          () => (token, report) => runGotoPlayer(this, player, range, token, report)
+          () => (token, report) => runGotoPlayer(this, player, range, token, report, ASKED_FOR)
         );
       }
       case "follow": {

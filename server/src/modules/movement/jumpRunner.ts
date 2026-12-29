@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { goals, Movements } from "mineflayer-pathfinder";
+import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { fallOf, Floors, FREE_FALL, isRefused, JumpRouter, leapKey, refuse, safeFall, type Floor } from "./jumpRoute";
@@ -411,8 +412,8 @@ async function stepOntoFloor(bot: Bot, terrain: Terrain, f: Floor, cancelled: ()
 export async function takePlannedJump(instance: BotInstance, landing: Point, token: TaskToken): Promise<boolean | "none" | null> {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online") return null;
-  const cfg = parkourFromMovement(instance.config.movement);
-  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false || !canSprint(bot)) return null;
+  const cfg = jumpSettings(instance);
+  if (!cfg || !canSprint(bot)) return null;
   const floors = new Floors(bot);
   const from = stands(bot) ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
@@ -486,6 +487,39 @@ export function saveJump(instance: BotInstance, landing: Point, next: Point | un
   })();
 }
 
+/** The parkour settings, or null where no way with planned jumps is to be taken. */
+function jumpSettings(instance: BotInstance) {
+  const cfg = parkourFromMovement(instance.config.movement);
+  return cfg.enabled && cfg.sprintJumps && instance.config.movement.allowSprint !== false ? cfg : null;
+}
+
+/** How long the digging on a way takes with the tools the bot has, ms. */
+export function digMs(bot: Bot, way: ReadonlyArray<{ toBreak?: Point[] }>): number {
+  if (bot.game?.gameMode === "creative") return 0;
+  let ms = 0;
+  for (const p of way.flatMap((step) => step.toBreak ?? [])) {
+    const block = bot.blockAt(new Vec3(p.x, p.y, p.z), false);
+    if (!block) continue;
+    const tool = bot.pathfinder.bestHarvestTool(block) as { type: number; enchants?: never[] } | null | undefined;
+    ms += block.digTime(tool?.type ?? null, false, false, false, tool?.enchants ?? [], bot.entity.effects as never);
+  }
+  return ms;
+}
+
+/** Does a way with jumps lead on from a place further along? Nothing but the answer: the bot goes on meanwhile. */
+export async function jumpsLeadOn(instance: BotInstance, goal: goals.Goal, walk: Movements, from: Point, detour: number, cancelled: () => boolean): Promise<boolean> {
+  const bot = instance.bot;
+  const cfg = jumpSettings(instance);
+  if (!bot?.entity || !cfg || !canSprint(bot)) return false;
+  const maxFall = safeFall(bot.health);
+  walk.maxDropDown = Math.min(walk.maxDropDown, maxFall);
+  const router = new JumpRouter(bot, { walk, goal, from, detour, budgetMs: 1000, maxGap: cfg.maxGap, maxDrop: walk.maxDropDown, maxFall, cancelled });
+  const t0 = performance.now();
+  const route = await think(router.search(), cancelled);
+  instance.getLogger().debug("Jumps instead of digging", `${route ? route.cells : "none"} (${Math.round(performance.now() - t0)} ms)`);
+  return route?.legs.some((l) => l.kind === "leap") === true;
+}
+
 /**
  * Get to a goal by walking and planned jumps. False when there is no such way; the caller
  * then goes on with what it did before.
@@ -493,8 +527,8 @@ export function saveJump(instance: BotInstance, landing: Point, next: Point | un
 export async function travelByJumps(instance: BotInstance, goal: goals.Goal, token: TaskToken, hooks: TravelHooks, budgetMs = 2000): Promise<boolean> {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online") return false;
-  const cfg = parkourFromMovement(instance.config.movement);
-  if (!cfg.enabled || !cfg.sprintJumps || instance.config.movement.allowSprint === false) return false;
+  const cfg = jumpSettings(instance);
+  if (!cfg) return false;
   const log = instance.getLogger();
   const epoch = instance.controlEpoch;
   const cancelled = () => isTokenAborted(token) || instance.controlEpoch !== epoch || instance.status !== "online" || !bot.entity;

@@ -124,6 +124,10 @@ export interface RouteOptions {
   maxFall: number;
   /** jumps that failed before, by leapKey: leave them out */
   avoid?: ReadonlySet<string>;
+  /** where the way begins, when that is not where the bot is */
+  from?: Point;
+  /** how much longer than the straight line the way may be, blocks */
+  detour?: number;
   cancelled: () => boolean;
 }
 
@@ -132,6 +136,10 @@ const PLAN_MS = 25;
 const TICKS_PER_MS = 500;
 /** The longest search, ms, the waits included: the bot stands still meanwhile. */
 const LONGEST = 15_000;
+/** How much longer than the straight line a way may be, blocks. */
+const DETOUR = 160;
+/** How hard the planner tries when a quick look has found no way. */
+const THOROUGH = 4;
 
 /** Name of a jump between two floors. */
 export function leapKey(from: Floor, to: Floor): string {
@@ -332,6 +340,8 @@ export class JumpRouter extends Floors {
   private readonly plans = new Map<string, JumpPlan>();
   /** how hard the planner tries in this round of the search */
   private effort = 1;
+  /** a jump was left out that only a quick look has refused so far */
+  private unsure = false;
   /** the last plan was given up, not refused */
   private gaveUp = false;
   /** ms the plans took so far, and what they would have taken a quick computer */
@@ -435,7 +445,11 @@ export class JumpRouter extends Floors {
       const way = ways[(dz + REACH) * SPAN + dx + REACH]!;
       if (way - 1.75 > most) return false;
       const key = leapKey(from, to);
-      if (this.struck.has(key) || this.options.avoid?.has(key) || isRefused(this.bot, this.terrain, from, to, this.effort)) return false;
+      if (this.struck.has(key) || this.options.avoid?.has(key)) return false;
+      if (isRefused(this.bot, this.terrain, from, to, this.effort)) {
+        this.unsure ||= !isRefused(this.bot, this.terrain, from, to, THOROUGH);
+        return false;
+      }
       const straight = Math.hypot(dx, dz);
       const travel = Math.max(need, way > straight + 0.9 ? way - 1.3 : 0);
       const hard = travel / most;
@@ -519,7 +533,7 @@ export class JumpRouter extends Floors {
 
   /** The whole search. Yields between slices; ends with a route whose every jump is known to land, or null. */
   *search(): Generator<void, JumpRoute | null, void> {
-    const here = this.bot.entity.position;
+    const here = this.options.from ?? this.bot.entity.position;
     const under = this.placeUnder(here);
     const began = performance.now();
     let waited = 0;
@@ -539,14 +553,14 @@ export class JumpRouter extends Floors {
     };
     const start = under ? new Vec3(under.cx + 0.5, under.y, under.cz + 0.5) : inWorld(here);
     const m = this.movements();
-    for (const effort of [1, 4]) {
+    for (const effort of [1, THOROUGH]) {
       this.effort = effort;
       if (effort > 1) this.struck.clear();
       for (;;) {
         let path: Node[] | null = null;
         if (left() <= 0) return null;
         // its own time limit runs on during the waits: only ours counts
-        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: LONGEST, tickTimeout: 10, searchRadius: 160 })) {
+        for (const { result } of pf.getPathFromTo(m, start, this.options.goal, { optimizePath: false, timeout: LONGEST, tickTimeout: 10, searchRadius: Math.min(DETOUR, this.options.detour ?? DETOUR) })) {
           if (result.status === "success") path = result.path;
           if (result.status !== "partial") break;
           if (left() <= 0 || !(yield* pause())) return null;
@@ -585,7 +599,7 @@ export class JumpRouter extends Floors {
         }
         if (good) return this.route(path, under);
       }
-      if (!this.struck.size) return null; // no jump was even in question
+      if (!this.struck.size && !this.unsure) return null; // no jump was even in question
     }
     return null;
   }
