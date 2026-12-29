@@ -458,6 +458,10 @@ console.log("gather: a drop the bot can get");
   assert("behind a hole one block high: no", !dropWithinReach(of(7, 10), undercut));
   const cliff = (x: number, y: number) => (x < 3 && y < 10 ? solid : air);
   assert("over a cliff: no", !dropWithinReach(of(8, 9), cliff));
+  // the bot stands at 10; the block at 9 beside it is dug out below a lid at 11
+  const lid = (x: number, y: number) => (y < 10 || (x >= 5 && y >= 11) ? solid : air);
+  assert("one step down below a lid: not from above, but from the same height", !dropWithinReach(of(6, 9), lid, 10) && dropWithinReach(of(6, 9), lid, 9));
+  assert("one step down in the open: yes", dropWithinReach(of(2, 9), lid, 10));
 }
 
 console.log("mining: safe ore, the right tool, fuel");

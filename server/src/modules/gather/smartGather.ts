@@ -571,10 +571,12 @@ export function isWithinWalk(
 /**
  * What falls out of this block ends up where the bot can pick it up: beside or on a place it can
  * stand on. Dug out of the foot of a wall, the drop lies in a hole one block high, out of reach.
+ * From `feetY` one step up, the way down into a hole needs a third free block for the head.
  */
 export function dropWithinReach(
   block: GatherBlockLike | null | undefined,
-  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined,
+  feetY = -Infinity
 ): boolean {
   const p = block?.position;
   if (!p) return false;
@@ -588,7 +590,7 @@ export function dropWithinReach(
       // from one block above, a drop in the hole beside the feet is out of reach
       for (const dy of [0, -1]) {
         const [x, fy, z] = [p.x + dx, y + dy, p.z + dz];
-        if (stand(x, fy, z) && stand(x, fy + 1, z) && blockAt(x, fy - 1, z)?.boundingBox === "block" && !(x === p.x && fy - 1 === p.y && z === p.z)) return true;
+        if (stand(x, fy, z) && stand(x, fy + 1, z) && (fy >= feetY || open(x, fy + 2, z)) && blockAt(x, fy - 1, z)?.boundingBox === "block" && !(x === p.x && fy - 1 === p.y && z === p.z)) return true;
       }
   return false;
 }
@@ -659,7 +661,7 @@ async function runDirectWorldGather(
     });
     const all = near.length ? near : wet.sort((a, b) => a.d - b.d).slice(0, 48).map((w) => w.position);
     // nearest first; one whose drop the bot can get may lie a little farther away
-    const best = all.find((p) => dropWithinReach({ position: p }, look)) ?? all[0];
+    const best = all.find((p) => dropWithinReach({ position: p }, look, Math.floor(bot.entity.position.y + 0.01))) ?? all[0];
     return best ? bot.blockAt(best) : null;
   };
   const search = (maxDistance: number, count: number, cell: (x: number, y: number, z: number) => boolean) =>
@@ -703,7 +705,7 @@ async function runDirectWorldGather(
     if (!bot.entity?.onGround) return null;
     const next = walkable(5);
     if (!next || next.position.y < Math.floor(bot.entity.position.y + 0.01) - 1) return null;
-    return atArm(bot, next) && canGetDrop(bot, next) && bot.canDigBlock(next) && dropWithinReach(next, at) ? next : null;
+    return atArm(bot, next) && canGetDrop(bot, next) && bot.canDigBlock(next) && dropWithinReach(next, at, Math.floor(bot.entity.position.y + 0.01)) ? next : null;
   };
   let searched = false;
   let noWay = 0;
