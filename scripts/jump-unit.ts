@@ -12,7 +12,7 @@ import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { Patience } from "../server/src/modules/movement/patience";
-import { runFollow } from "../server/src/modules/movement";
+import { runFollow, runGoto } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -883,7 +883,8 @@ async function main() {
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug, info: quiet, warn: quiet }) } as never;
       const token = { cancelled: false };
       mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
-      const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet);
+      let ended = false;
+      const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet).finally(() => (ended = true));
       let rest = bot.entity.position;
       for (let t = 0; t < secs * 20; t++) {
         now = t / 20;
@@ -899,7 +900,10 @@ async function main() {
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       token.cancelled = true;
-      for (let t = 0; t < 20; t++) {
+      // in the middle of a jump it ends with the landing
+      for (let t = 0; t < 400 && !ended; t++) {
+        tick();
+        live.emit("physicsTick");
         mock.timers.tick(50);
         await new Promise((next) => setImmediate(next));
       }
@@ -1031,6 +1035,32 @@ async function main() {
     assert("the same in thin snow on an older version", winter.jumped === true && winter.low === 0 && winter.x > 3.7, JSON.stringify(winter));
     const short = await hop([...row(-5, 0), ...row(3, 4)], [4, 0, 0]);
     assert("and onto a landing two deep without running off its end", short.jumped === true && short.low === 0 && short.x > 2.7 && short.x < 5.3, JSON.stringify(short));
+
+    // Gathering or mining asks for jumps also when parkour is switched off in the settings.
+    const meadows: Cell[] = [...lawn(-6, 0), ...lawn(4, 9), [5, 0, 0, "short_grass"]];
+    const job = async (movement: Record<string, unknown>, parkour?: boolean, cells = meadows, to = new Vec3(4, 64, 0)) => {
+      const bot = botIn(cells, [-4.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      const quiet = () => {};
+      const says: string[] = [];
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { ...movement, allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: (what: string) => says.push(what), warn: quiet }) } as never;
+      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      let there: boolean | undefined;
+      const work = runGoto(instance, to.x, to.y, to.z, 0, { cancelled: false } as never, quiet, { parkour, canDig: false, allowPlace: false, timeoutMs: 20_000 }).then(() => (there = true), () => (there = false));
+      for (let t = 0; t < 900 && there === undefined; t++) {
+        tick();
+        live.emit("physicsTick");
+        mock.timers.tick(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      mock.timers.reset();
+      return { there, braked: says.includes("Parkour assist"), x: +live.entity.position.x.toFixed(2) };
+    };
+    const jobs = [await job({}), await job({ allowParkour: false }, true), await job({ allowParkour: false })];
+    assert("grass behind a landing is room to run out", jobs[0]!.there === true && !jobs[0]!.braked && jobs[0]!.x > 3.7, JSON.stringify(jobs));
+    assert("with parkour switched off a job that jumps keeps the older rule, and a walk makes no jump", jobs[1]!.there === true && jobs[1]!.braked && jobs[1]!.x > 3.7 && jobs[2]!.there === false && jobs[2]!.x < 1.3, JSON.stringify(jobs));
   }
 
   {
@@ -1072,4 +1102,6 @@ async function main() {
   process.exit(failures ? 1 : 0);
 }
 
+// waiting for something that never comes ends the program without a word
+process.exitCode = 1;
 void main();
