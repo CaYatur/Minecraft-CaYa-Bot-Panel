@@ -226,6 +226,27 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   console.log(`— jumps on ${VERSION}${library ? ", library rules" : ""} —`);
   const rules = rulesOfEngine(botIn([], [0.5, 0, 0.5]) as never);
   assert("the planner knows the rules of the physics", (Object.keys(want) as Array<keyof EngineRules>).every((k) => rules[k] === want[k]), JSON.stringify(rules));
+  // A step ends past the edge of its block, the next one is a jump. From 1.20 on the game remembers the block:
+  // its grip, its slowness and how high it lets a player jump still count. The numbers are the game's own formulas.
+  if (!library)
+    for (const [block, top, grip, slow, high] of [["stone", 0, 0.6, 1, 0.42], ["packed_ice", 0, 0.98, 1, 0.42], ["blue_ice", 0, 0.989, 1, 0.42], ["soul_sand", -0.125, 0.6, 0.4, 0.42], ["honey_block", -0.0625, 0.6, 0.4, 0.21]] as const) {
+      if (!registry.blocksByName[block]) continue;
+      const bot = botIn([[0, -1, 0, block]], [1.2, top, 0.5]);
+      const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+      s.vel = new Vec3(0.1, -0.0784, 0);
+      s.yaw = -Math.PI / 2;
+      const way = () => {
+        const { x, y } = s.pos;
+        (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+        return [s.pos.x - x, s.pos.y - y];
+      };
+      const push = (slip: number) => (0.13 * 0.98 * 0.216) / slip ** 3;
+      const first = 0.1 + push(grip);
+      const second = first * grip * 0.91 * (want.keepsGround ? slow : 1) + push(want.keepsGround ? grip : 0.6) + 0.2;
+      const got = [way(), ((s.control.jump = true), way())];
+      const off = [got[0]![0]! - first, got[1]![0]! - second, got[1]![1]! - (want.keepsGround ? high : 0.42)];
+      assert(`a jump from just past the edge of ${block} begins as in the game`, off.every((d) => Math.abs(d) < 1e-5), JSON.stringify({ got, first, second }));
+    }
   // the planner's own quick step against the engine, over random spots between random blocks
   {
     let seed = 7;
@@ -288,6 +309,10 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
     };
     let worst = 0;
     let checked = 0;
+    const off = (o: number, s: InstanceType<typeof PlayerState>) => {
+      const n = solver.nodes;
+      return Math.max(Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+    };
     for (let k = 0; k < 400; k++) {
       const [x, y, z] = [rnd() * 3.6 - 1.3, 64 + top, rnd() * 3.6 - 1.3];
       if (!solver.terrain.carries(x, y, z, 1e-6)) continue;
@@ -296,7 +321,7 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
       const jump = rnd() < 0.5;
       solver.count = 0;
       const i = solver.node();
-      solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!], i);
+      solver.nodes.set([x, y, z, v[0]!, v[1]!, v[2]!, 0, 0, -1], i);
       const o = solver.pushOff(i, dir, jump);
       const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: true, sneak: false });
       s.pos = new Vec3(x, y, z);
@@ -309,10 +334,39 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
         continue;
       }
       checked++;
-      const n = solver.nodes;
-      worst = Math.max(worst, Math.abs(n[o]! - s.pos.x), Math.abs(n[o + 1]! - s.pos.y), Math.abs(n[o + 2]! - s.pos.z), Math.abs(n[o + 3]! - s.vel.x), Math.abs(n[o + 4]! - s.vel.y), Math.abs(n[o + 5]! - s.vel.z));
+      worst = Math.max(worst, off(o, s));
     }
     assert(`the quick step on ${floor} is the engine's step`, checked > 150 && worst < 1e-6, `checked ${checked}, worst ${worst}`);
+    // a step that ends past the edge, and the jump the feet can still make there
+    worst = 0;
+    checked = 0;
+    for (let k = 0; k < 400; k++) {
+      const [z, dir, v] = [rnd() * 3.6 - 1.3, rnd() * 1.6 + 0.8, rnd() * 0.3];
+      solver.count = 0;
+      const i = solver.node();
+      solver.nodes.set([2.28, 64 + top, z, v, -0.08 * Math.fround(0.98), 0, 0, 0, -1], i);
+      const o = solver.pushOff(i, dir, false);
+      if (o < 0 || solver.terrain.carries(solver.nodes[o]!, 64 + top, solver.nodes[o + 2]!)) continue;
+      const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+      s.pos = new Vec3(2.28, 64 + top, z);
+      s.vel = new Vec3(v, -0.08 * Math.fround(0.98), 0);
+      s.onGround = true;
+      s.yaw = Math.atan2(-Math.sin(dir), -Math.cos(dir));
+      const step = () => (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+      step();
+      worst = Math.max(worst, off(o, s));
+      const first = solver.node(); // the same spot, reached before the plan begins
+      solver.nodes.copyWithin(first, o, o + 9);
+      solver.nodes[first + 8] = -1;
+      s.control.jump = true;
+      step();
+      for (const from of [o, first]) {
+        const j = solver.pushOff(from, dir, true);
+        worst = Math.max(worst, j < 0 ? 9 : off(j, s));
+      }
+      checked++;
+    }
+    assert(`and so is the one from ${floor} over the edge and the jump after it`, checked > 150 && worst < 1e-6, `checked ${checked}, worst ${worst}`);
   }
 
   const run = row(-4, 0);
@@ -373,6 +427,18 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
     const solver = new JumpSolver(botIn(steps, [2.5, 1, 0.5]) as never, calm.pos);
     const down = solver.comesDown(calm, at(2), { jump: true, sprint: true }, true);
     assert("one that lands is left alone", down !== null && Math.abs(down.y - 66) < 0.01, JSON.stringify(down));
+    // the way changed in the middle of the jump: the keys are up already, long before the landing
+    const middle: Moving = { pos: { x: 2.043, y: 65.001, z: 0.5 }, vel: { x: 0.216, y: 0.165, z: 0 }, yaw: -Math.PI / 2, onGround: false };
+    const ground: Cell[] = [...row(-4, 0), ...far(4, -2)];
+    const back = { x: 4.5, y: 63, z: 0.5 };
+    const flight = new JumpSolver(botIn(ground, [0.5, 0, 0.5]) as never, middle.pos);
+    assert(
+      "a jump whose keys were let go halfway does not count as one that lands",
+      flight.comesDown(middle, back, { jump: false, sprint: true }, false) !== null && flight.comesDown(middle, back, { jump: false, sprint: true }, true) === null
+    );
+    const rest = flight.solveMoving(middle, back);
+    const r = rest && replay(botIn(ground, [0.5, 0, 0.5]), rest, false, middle);
+    assert("and is flown to its end", r !== null && r.ground && Math.abs(r.y + 1) < 0.01 && r.x > 3.7 && r.fair && r.off < 1e-9, JSON.stringify(r));
   }
 
   // what no player can jump is not offered
@@ -466,10 +532,10 @@ async function take(cells: Cell[], from: [number, number, number], to: [number, 
 }
 
 async function main() {
-  plans("1.15.2", { slowsOnSoftGround: false, slowsPerBlock: false, jointStop: false, gripsAtEdge: false }, true);
-  plans("1.14.4", { slowsOnSoftGround: true, slowsPerBlock: true, jointStop: false, gripsAtEdge: true });
-  plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true });
-  plans("1.21.11", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: true, gripsAtEdge: true });
+  plans("1.15.2", { slowsOnSoftGround: false, slowsPerBlock: false, jointStop: false, gripsAtEdge: false, keepsGround: false }, true);
+  plans("1.14.4", { slowsOnSoftGround: true, slowsPerBlock: true, jointStop: false, gripsAtEdge: true, keepsGround: false });
+  plans("1.21.4", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: false, gripsAtEdge: true, keepsGround: true });
+  plans("1.21.11", { slowsOnSoftGround: true, slowsPerBlock: false, jointStop: true, gripsAtEdge: true, keepsGround: true });
 
   {
     // one bot that thinks about a hard jump must not hold up the steps and blows of all the others
