@@ -6,7 +6,7 @@ import { runSmartCollectDrops } from "../gather/smartGather";
 import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { nameOf, namesToday, nameThere, viewOf } from "./oldNames";
-import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
+import { JobBoard, nextInLayer, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
@@ -31,7 +31,7 @@ import {
   type SchematicBlock
 } from "./types";
 import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
-import { cellKey } from "./tower";
+import { cellKey, isShutIn, towerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 /**
@@ -124,6 +124,7 @@ const MAX_REPAIRS = 5;
  * or failed in ≤ ~40s wall time (18 + 10 + 10).
  */
 const NEIGHBORS = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
+const BESIDE = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 /** printer order: how many layers from the lowest open one are worked on */
 const LAYERS_AHEAD = 4;
 const STALL_MS = 18_000;
@@ -1915,6 +1916,36 @@ export class BuildService {
       this.emit();
     };
 
+    /** no way out of here on foot, as it was a moment ago */
+    let closed = { at: 0, room: false };
+    const inClosedRoom = (now: number): boolean => {
+      const p = instance.bot?.entity?.position;
+      if (!p || now - closed.at < 1_000) return closed.room;
+      const world = towerWorld(instance, this.scaffolds);
+      const feet = p.offset(0, 0.2, 0).floored();
+      // seen from the ground: from the top of its own tower a way leads over every wall
+      const own = (y: number) => this.scaffolds.records.some((r) => r.x === feet.x && r.y === y && r.z === feet.z);
+      for (let i = 0; i < 24 && (own(feet.y - 1) || !world.solid(feet.x, feet.y - 1, feet.z)); i++) feet.y--;
+      closed = { at: now, room: isShutIn(world, feet) };
+      return closed.room;
+    };
+
+    /**
+     * From below a block over a wall is seen past the open cells beside it only, so the last of those waits for it,
+     * also while it is tried again: once that was filled it took a tower to get to the block, or a hole in the wall.
+     */
+    const shutsIn = (job: BuildJob, now: number): boolean => {
+      const p = instance.bot?.entity?.position;
+      const seeThrough = (x: number, z: number) => !worldSolid(x, job.wy, z) && !worldSolid(x, job.wy - 1, z);
+      if (!p || p.y + 1.62 >= job.wy + 1 || !seeThrough(job.wx, job.wz)) return false;
+      return BESIDE.some(([x, z]) => {
+        const over = jobAt.get(keyOf(job.wx + x, job.wy, job.wz + z));
+        if (!over || over.done || over.attempts > 2 || over.retryAt > now + 1_000 || !worldSolid(over.wx, over.wy - 1, over.wz)) return false;
+        const other = BESIDE.some(([u, v]) => (u !== -x || v !== -z) && seeThrough(over.wx + u, over.wz + v));
+        return (!other || inClosedRoom(now)) && hasItemFor(over) && !waitsForNeighbor(over);
+      });
+    };
+
     /** Place all open jobs already within reach (spatial query, item-grouped). */
     const placeCluster = async (optsPlace?: { stopFirst?: boolean; maxCluster?: number }): Promise<number> => {
       const bot = instance.bot;
@@ -1931,7 +1962,7 @@ export class BuildService {
       // clicked on. Items change as little as that allows.
       const ring = (job: BuildJob) => Math.round(Math.hypot(job.wx + 0.5 - p.x, job.wz + 0.5 - p.z) / 1.5);
       cands.sort((a, b) => a.wy - b.wy || ring(b) - ring(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      const canPlace = (job: BuildJob) => canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
+      const canPlace = (job: BuildJob) => !shutsIn(job, now) && canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
       let processed = 0;
       // every block that goes in gives the next ones something to click on
       for (let more = true; more; ) {
@@ -1976,21 +2007,15 @@ export class BuildService {
       if (!bot?.entity || !jobs.length) return null;
       const p = bot.entity.position;
       const printer = placeOrder === "printer";
-      const lowest = printer ? jobs.reduce((y, j) => Math.min(y, j.wy), Infinity) : 0;
-      let best: BuildJob | null = null;
-      let bestScore = Infinity;
-      for (const job of jobs) {
-        if (printer && job.wy !== lowest) continue;
+      const rank = (job: BuildJob) => {
         const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
         // a roof in the air grows from the block that holds it
         const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
-        const score = supportPen + (printer ? job.ord * 10 : 0) + d * 2;
-        if (score < bestScore) {
-          bestScore = score;
-          best = job;
-        }
-      }
-      return best;
+        return supportPen + (printer ? job.ord * 10 : 0) + d * 2;
+      };
+      if (!printer) return jobs.map((job) => ({ job, r: rank(job) })).reduce((a, b) => (b.r < a.r ? b : a)).job;
+      const lowest = jobs.reduce((y, j) => Math.min(y, j.wy), Infinity);
+      return nextInLayer(jobs.filter((j) => j.wy === lowest), p, rank);
     };
 
     /** Choose the next target according to the placement mode. */
@@ -2002,7 +2027,7 @@ export class BuildService {
       const ready = (job: BuildJob) => hasItemFor(job) && !waitsForNeighbor(job);
       // blocks in the air wait for the ones that touch something, even while those wait to be retried
       const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
-      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job));
+      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job)) && !shutsIn(job, now);
 
       if (stickyJob && board.isOpen(stickyJob) && accept(stickyJob)) return stickyJob;
 
@@ -2027,15 +2052,16 @@ export class BuildService {
 
     /** Nothing can be placed the normal way: what to do instead. */
     const whatNow = () => {
+      const now = Date.now();
       const layers = placeOrder === "printer" ? new Set(board.openLayersFrom(LAYERS_AHEAD)) : null;
       const has = new Map<string, boolean>();
       const open = board.openJobs().map((job) => {
         const hasItem = job.begun || (has.get(job.name) ?? hasItemFor(job));
         if (!job.begun) has.set(job.name, hasItem);
-        return { job, hasItem, waits: hasItem && waitsForNeighbor(job), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
+        return { job, hasItem, waits: hasItem && (waitsForNeighbor(job) || shutsIn(job, now)), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
       });
       const first = !creative && acquireStalls === 0;
-      return nextMove(open, Date.now(), { first, again: first || (!creative && ctx.collectMissing && acquireStalls < 2 && acquirePasses < 8) });
+      return nextMove(open, now, { first, again: first || (!creative && ctx.collectMissing && acquireStalls < 2 && acquirePasses < 8) });
     };
 
     /** Rolling verify of completed cells near the bot — repairs mid-build damage. */

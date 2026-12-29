@@ -54,13 +54,13 @@ import { installOldDoors } from "../server/src/core/oldDoors";
 import { installDoorMovementAssist } from "../server/src/modules/movement/doors";
 import { PRIORITY, TaskQueue } from "../server/src/core/TaskQueue";
 import { SurvivalService } from "../server/src/modules/survival/index";
-import { nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
+import { nextInLayer, nextMove, type OpenBlock } from "../server/src/modules/build/jobs";
 import { assertSchematicId, resolveSchematicFile } from "../server/src/modules/build/pathSafe";
 import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } from "../server/src/modules/build/tools";
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, closeOpened, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, closeOpened, distToBlock, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt, PLACE_REACH, reachForCleanup } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -411,6 +411,37 @@ function moves() {
   assert("with all items there is always a block or a time", all.every((a) => all.every((b) => /^(place|wait)/.test(say([a, b], true)))));
 }
 
+/** Which block of a layer comes next, seen from where the bot is. */
+function rows() {
+  const cells = (list: Array<[number, number]>) => list.map(([wx, wz], ord) => ({ wx, wz, ord }));
+  /** how far the bot walks when it does everything within its reach and then goes to the next block */
+  const walk = (list: Array<[number, number]>, from: { x: number; z: number }) => {
+    let open = cells(list);
+    let at = from;
+    let far = 0;
+    let crossings = 0;
+    while (open.length) {
+      const next = nextInLayer(open, at, (c) => c.ord)!;
+      const d = Math.hypot(next.wx + 0.5 - at.x, next.wz + 0.5 - at.z);
+      if (d > 6) crossings++;
+      if (d > 3) at = { x: next.wx + 0.5 + ((at.x - next.wx - 0.5) / d) * 3, z: next.wz + 0.5 + ((at.z - next.wz - 0.5) / d) * 3 };
+      far += Math.max(0, d - 3);
+      open = open.filter((c) => Math.hypot(c.wx + 0.5 - at.x, c.wz + 0.5 - at.z) > 3.5);
+    }
+    return { far: Math.round(far), crossings };
+  };
+  const row = (z: number, xs: number[]) => (z % 2 ? [...xs].reverse() : xs).map((x): [number, number] => [x, z]);
+  const line = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const ends = walk(line(12).flatMap((z) => row(z, [0, 20])), { x: 0.5, z: 0.5 });
+  assert("one end of a roof is finished before the other", ends.crossings === 1, JSON.stringify(ends));
+  const ring = walk(line(10).flatMap((z) => row(z, z % 9 ? [0, 17] : line(18))), { x: 8.5, z: -1.5 });
+  assert("round a house without crossing it again and again", ring.crossings <= 2 && ring.far < 90, JSON.stringify(ring));
+  const floor = walk(line(25).flatMap((z) => row(z, line(25))), { x: -1.5, z: 0.5 });
+  assert("over a wide floor in rows", floor.crossings <= 3 && floor.far < 260, JSON.stringify(floor));
+  const small = cells([[0, 0], [1, 0], [2, 0], [2, 1], [1, 1], [0, 1]]);
+  assert("in a small layer the rows decide", nextInLayer(small, { x: 2.5, z: 2.5 }, (c) => c.ord)?.ord === 0 && nextInLayer([], { x: 0, z: 0 }, () => 0) === null);
+}
+
 function hinges() {
   const beside = (l: number, r: number, dl = false, dr = false) => hingeBeside({ walls: { left: l, right: r }, doors: { left: dl, right: dr } });
   assert("the hinge goes to the wall", beside(2, 0) === "left" && beside(0, 1) === "right" && beside(2, 2) === null && beside(0, 0) === null);
@@ -571,8 +602,43 @@ async function temporaryBlocks() {
       await w.finish(60_000);
       const { phase, placed, failed } = w.service.getRuntime();
       assert("a block that failed gets one more try at the end", phase === "done" && failed === 0 && placed === plan.length && busy < 0, say(w));
+    })(),
+    // to the place from where the block can be reached it is one step more
+    (async () => {
+      const w = fakeWorld();
+      const { bot } = w;
+      bot.entity.position = new Vec3(4.45, 64, 2);
+      bot.on("physicsTick", () => {
+        const { position: p, yaw } = bot.entity;
+        if (bot.controlState.forward) bot.entity.position = p.offset(0 - Math.sin(yaw) * 0.1, 0, 0 - Math.cos(yaw) * 0.1);
+      });
+      w.set(0, 67, 0, "dirt");
+      const far = () => distToBlock(w.instance as never, 0, 67, 0);
+      const before = far();
+      await reachForCleanup(w.instance as never, { x: 0, y: 67, z: 0 }, { cancelled: false } as never, new ScaffoldTracker(), 0);
+      assert("a walk to a temporary block goes on until it is in reach", before > PLACE_REACH && far() <= PLACE_REACH, `${before.toFixed(2)} ${far().toFixed(2)}`);
     })()
   ]);
+}
+
+/** A roof is built from below: what is over the walls goes in before the blocks beside it hide it. */
+async function roofs() {
+  const line = (n: number) => Array.from({ length: n }, (_, i) => i);
+  // the walls stand, there is no door, and the bot is inside
+  const rooms: Array<[number, number, number, number]> = [[5, 5, 2, 3], [6, 6, 4, 4], [7, 5, 2, 3], [8, 6, 6, 4]];
+  const left = await Promise.all(
+    rooms.map(async ([nx, nz, x, z]) => {
+      const w = fakeWorld({ strict: true, items: { oak_planks: nx * nz, dirt: 16 } });
+      const cells = line(nx).flatMap((dx) => line(nz).map((dz) => ({ dx, dz, walls: Number(dx % (nx - 1) === 0) + Number(dz % (nz - 1) === 0) })));
+      for (const c of cells) for (const y of [64, 65, 66]) if (c.walls) w.set(c.dx, y, c.dz, "stone_bricks");
+      const plan: PlannedBlock[] = cells.filter((c) => c.walls < 2).map(({ dx, dz }) => ({ dx, dy: 3, dz, name: "oak_planks" }));
+      w.bot.entity.position = new Vec3(x + 0.5, 64, z + 0.5);
+      w.order(plan);
+      await w.finish(40_000);
+      return `${w.wrong(plan).length} of ${plan.length}`;
+    })
+  );
+  assert("the roof of a room without a door is finished from inside", left.every((t) => t.startsWith("0 ")), `left over: ${left.join(", ")}`);
 }
 
 /** Where the server takes back what the bot does, and where the world ends. */
@@ -710,7 +776,7 @@ async function shown() {
 async function stock() {
   const planks = (...counts: number[]) => counts.map((count) => ({ name: "oak_planks", count }));
   const chest = (x: number, items: Array<{ name: string; count: number }>, more = {}) => ({ x, y: 64, z: 9, dimension: "overworld", items, updatedAt: 1, ...more });
-  const w = fakeWorld();
+  const w = fakeWorld({ items: { dirt: 8 } });
   const here = { dimension: "overworld", position: { x: 0, y: 64, z: 9 } };
   const seen = (rows: ReturnType<typeof chest>[], bot: { blockAt: unknown } | null = null) => {
     const index = new ChestStockIndex(() => here);
@@ -1424,6 +1490,7 @@ async function main() {
   towers();
   doors();
   moves();
+  rows();
   hinges();
   sight();
   chests();
@@ -1431,6 +1498,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await roofs();
   await pools();
   await notAllowed();
   await shown();
