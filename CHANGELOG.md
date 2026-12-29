@@ -49,7 +49,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Banned items** were still used for digging and could be put on as armour. They now stay unused in every job.
 - **The best tool** was not chosen on 1.20.5 and newer when it was enchanted.
 - **Builds.** Double doors, turned and mirrored schematics, neighbouring chests, flat log roofs, pools, fountains and old `.schem` files come out as planned. *Pause* really pauses, an interrupted build goes on with what is left, a hungry bot eats in between, few temporary blocks are enough, a build in a protected area stops and says why, and in creative mode blocks in the air are placed too.
-- **Old versions.** Up to 1.12 builds find birch planks, red wool and oak doors, and bots go through doors. Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
+- **Old versions.** Up to 1.12 builds find birch planks, red wool and oak doors, bots go through doors, and up to 1.11 they climb ladders and stairs in every direction. Fishing, trading, breeding, fights and digging were tried on 1.8.8, 1.12.2 and 1.15.2 and work there.
 - **Log.** The Logs tab was empty after the page was loaded again; it shows the last 1000 entries.
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
@@ -62,11 +62,17 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Adventure mode.** Ways led through blocks the bot is not allowed to break there, and it stood in front of them. They go round now.
 - **One bot builds faster.** It finishes one end of a layer before it goes to the other and walks on until a temporary block is in reach. The 447-block house takes one bot about two and a half minutes, also on a server with an anti-cheat, where most of its blocks used to be missing.
 - **Several mobs around a guarded player**: the bot beat one to death while the others went on hitting the player. It gives each of them one blow first, which turns them on the bot, and then finishes them. Three zombies do less than half the damage they did.
+- **Guarding against players.** An attacker who ran eight blocks between two blows was taken for one who had been teleported, and the bot stood next to them for eight seconds without a blow. It goes on now, and stays with an attacker who is after the guarded player.
+- **Running after a player.** The bot stopped for a moment at the end of each short way and never caught up. Over open ground it runs straight after them now, and hits somebody who runs to and fro about ten times in 20 seconds instead of once at most.
+- **Over the edge after somebody else.** When the player it followed or fought fell off an edge, the bot kept running and fell after them. It stops at the edge now.
+- **Jumps off ice, soul sand and honey** from the last bit of the block's edge (1.20 and later) fell short or were taken back by the server.
 - **Digging on a server that lags.** When the server or the line stood still for a moment, it dropped digs without a word, and the bot saw air where a block still stood. It hears what became of its digs now, and digs those blocks again.
 - **Protected land and refused blocks.** Where the server takes every block back, *Go to* clicked on for a minute and more in front of a jump it can make, or fell. After three refusals in a row it looks for a way without blocks.
 - **The parkour action** could end in the middle of a jump when its time ran out. It lands first.
 - **A temporary block** that landed just when a build was interrupted stayed behind.
 - **Falling with a bucket.** Out of some heights the ground is in reach of the bucket for a single step, and the bot missed it, or scooped the water up again at once. It pours in the right step and gets its water back, from 12 to 100 blocks up. Powder snow catches a falling bot as it does a player.
+- **Falling with something else.** Powder snow buckets, scaffolding, ladders, vines, cobwebs, slime and hay never saved a bot, though they were on the list. They do now, also in the Nether, where water does not help, and the bot takes them back afterwards (cobwebs and vines with shears). A boat is off the list: who lands on one is hurt like on stone.
+- **Soul sand, honey and ice next to other blocks.** Which block the bot stands on at an edge is now decided as the game does it. A server with an anti-cheat no longer pulls it back at every block of such a floor.
 - **Digging beside water**: the current carried the bot away while it dug, so blocks came back and it swam up to them again. It holds its place now, sinks to the ground before it digs, and gathers up what drifts about in one go. An area that fills with water is done in about two thirds of the time.
 - **Items handed to a player** could fly past them on servers with an anti-cheat: it had not taken notice of the bot looking down. The bot tilts its head step by step now.
 - **A temporary block stayed behind** when a player who does not take part in the build stood near it.

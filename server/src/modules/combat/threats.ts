@@ -4,7 +4,9 @@ import * as nbt from "prismarine-nbt";
 import { Vec3 } from "vec3";
 import { isHostileMob, isNeutralFighter, isPlayerEntity } from "./mobs";
 import { clearRay } from "./realism";
-import { isDrawing, isShooter } from "./tactics";
+import { eyeOf, isDrawing, isShooter, offAim } from "./tactics";
+
+export { offAim };
 
 /** Who hit whom. The game tells it from 1.19.4 on; before that it is read from who swung, and where they looked. */
 
@@ -20,17 +22,6 @@ const MOB_ARM = 2.6;
 const SHOT = 40;
 
 export const threatKey = (e: Pick<Entity, "id" | "username">): string => (e.username ? e.username.toLowerCase() : `#${e.id}`);
-
-const eyeOf = (e: Entity) => e.position.offset(0, (e.height ?? 1.8) * 0.85, 0);
-
-/** The angle between where it looks and the middle of the other one, in radians. */
-export function offAim(from: Entity, to: Entity): number {
-  const d = to.position.offset(0, (to.height ?? 1.8) / 2, 0).minus(eyeOf(from));
-  const n = d.norm();
-  if (n < 0.01) return 0;
-  const look = new Vec3(-Math.sin(from.yaw) * Math.cos(from.pitch), Math.sin(from.pitch), -Math.cos(from.yaw) * Math.cos(from.pitch));
-  return Math.acos(Math.max(-1, Math.min(1, look.dot(d) / n)));
-}
 
 /** From how far away the archers among the mobs shoot. */
 export const ARCHER_RANGE = 16;

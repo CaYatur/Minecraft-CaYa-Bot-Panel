@@ -3292,9 +3292,26 @@ export function installParkourKick(instance: BotInstance): void {
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     if (slidesOff(bot)) brake(bot);
   };
+  /** Pathfinder had a way in this step or an earlier one, and pressed the keys for it. */
+  let led = false;
+  /**
+   * It does not let go of them when its goal moves and there is no way on: the bot ran on as it was
+   * and followed somebody who had fallen over an edge.
+   */
+  const wayGone = () => {
+    if (bot.pathfinder.isMoving()) return void (led = true);
+    if (!led) return;
+    if (!bot.pathfinder.goal || !bot.getControlState("forward") || busy || parkourLocks.has(bot)) return void (led = false);
+    if (!bot.entity?.onGround || (bot.entity as { isInWater?: boolean }).isInWater) return;
+    // where there is ground the bot goes on: mostly the next way follows at once
+    if (!slidesOff(bot)) return;
+    led = false;
+    brake(bot);
+  };
   bot.on("physicsTick", () => {
     try {
       hopLater();
+      wayGone();
       if (rolling) stayOn();
       if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
         still = 0;

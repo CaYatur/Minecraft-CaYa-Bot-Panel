@@ -2,13 +2,13 @@ import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import type { BotInstance } from "../../core/BotInstance";
 import { isHostileMob } from "../combat/mobs";
+import { CLICKABLE, type Spot as Cell } from "../build/aim";
 import { v3 } from "../build/vec3util";
 import { isParkourLocked } from "../movement/parkour";
 
 /** Düşüş kurtarma yöntemi (öncelik skoru yüksek = tercih) */
 export type FallMethod =
   | "water"
-  | "boat"
   | "hay"
   | "slime"
   | "cobweb"
@@ -46,8 +46,6 @@ export interface FallGuardConfig {
   autoReclaim: boolean;
   /** Su/powder snow kovası — zor durum dışında kesin geri al */
   reclaimWater: boolean;
-  /** Tekne kır / al */
-  reclaimBoat: boolean;
   /** Hay/slime/cobweb/ladder/scaffolding kır-al */
   reclaimBlocks: boolean;
 }
@@ -61,7 +59,6 @@ export const DEFAULT_FALL_GUARD: FallGuardConfig = {
   onlyWhenDangerous: true,
   autoReclaim: true,
   reclaimWater: true,
-  reclaimBoat: true,
   reclaimBlocks: true
 };
 
@@ -82,9 +79,11 @@ interface MlgRecoverJob {
   priority: number;
   /** isteğe bağlı blok adı (kırılacak) */
   blockName?: string;
+  /** a ladder or a vine: the way out from its wall */
+  away?: Cell;
   /** peş peşe unsafe tick — vakit kaybını kes */
   unsafeStreak?: number;
-  /** MLG sonrası target dolu kova sayısı (geri alınca buna ulaş) */
+  /** MLG sonrası target dolu kova sayısı (geri alınca buna ulaş); for a block how many of it the bot had */
   wantFilledCount?: number;
   filledName?: string;
   usedBuckets?: number;
@@ -92,31 +91,33 @@ interface MlgRecoverJob {
 
 /** Blok etkileşim menzili (su koyabilmek for katı bloğa bakış) */
 const BLOCK_REACH = 4.45;
-/** The game lets a bucket reach 4.5 blocks from the eye. A click from further away is lost. */
-const BUCKET_REACH = 4.495;
+/** The game lets a hand reach 4.5 blocks from the eye. A click from further away is lost. */
+const REACH = 4.495;
+const EYE = 1.62;
 // caya-combat-mlg-stability-v2: MLG hazırlık kilidi + tahmini iniş doğrulaması.
 const caya_combat_mlg_stability_v2_fall_guard = true;
 
-const BOAT_NAMES = [
-  "oak_boat",
-  "spruce_boat",
-  "birch_boat",
-  "jungle_boat",
-  "acacia_boat",
-  "dark_oak_boat",
-  "mangrove_boat",
-  "cherry_boat",
-  "bamboo_raft",
-  "oak_chest_boat",
-  "spruce_chest_boat",
-  "birch_chest_boat",
-  "jungle_chest_boat",
-  "acacia_chest_boat",
-  "dark_oak_chest_boat",
-  "mangrove_chest_boat",
-  "cherry_chest_boat",
-  "bamboo_chest_raft"
+/** What breaks a fall and the items for it, old names too. A boat is not among them: who lands on one is hurt like on stone. */
+const ITEMS: Array<[FallMethod, RegExp]> = [
+  ["water", /^water_bucket$/],
+  ["powder_snow", /^powder_snow_bucket$/],
+  ["scaffolding", /^scaffolding$/],
+  ["ladder", /^(ladder|vine)$/],
+  ["hay", /^hay_block$/],
+  ["slime", /^slime(_block)?$/],
+  ["cobweb", /^(cob)?web$/]
 ];
+/** The game puts these down only where nobody is: the feet have to be above them. */
+const isSolid = (method: FallMethod) => method === "hay" || method === "slime";
+const isBucketed = (method: FallMethod) => method === "water" || method === "powder_snow";
+
+/** One click: the block that is clicked, the side, the cell that is filled by it, and where the bot looks. */
+interface Click {
+  on: Cell;
+  face: Cell;
+  cell: Cell;
+  look: Cell;
+}
 
 /** Yumuşak iniş / hasarsız yüzeyler */
 const SOFT_LANDING = new Set([
@@ -124,9 +125,11 @@ const SOFT_LANDING = new Set([
   "bubble_column",
   "lava",
   "cobweb",
+  "web",
   "powder_snow",
   "hay_block",
   "slime_block",
+  "slime",
   "honey_block",
   "scaffolding",
   "ladder",
@@ -176,11 +179,17 @@ function isBadWaterSurfaceName(n0: string): boolean {
   return false;
 }
 
+/** What the bot knows of a block; the boxes are what it is held up by. */
+type Seen = { name: string; boundingBox?: string; shapes?: unknown[] } | null | undefined;
+const isFullCube = (block: Seen) => String(block?.shapes) === "0,0,0,1,1,1";
+
 /** Tam blok yüzey mi? (su koyulabilir) */
-function isWaterPlaceableBlock(block: { name: string; boundingBox?: string } | null | undefined): boolean {
+function isWaterPlaceableBlock(block: Seen): boolean {
   if (!block) return false;
   const n = block.name.replace(/^minecraft:/, "");
   if (isAirName(n)) return false;
+  // before 1.13 these are the names of whole blocks, not of a plant and of a layer
+  if ((n === "grass" || n === "snow") && isFullCube(block)) return true;
   if (n.includes("water") || n === "lava" || n === "bubble_column") return false;
   if (isBadWaterSurfaceName(n)) return false;
   // mineflayer: full cube genelde "block"
@@ -272,6 +281,18 @@ function isFallThroughName(n0: string): boolean {
   return false;
 }
 
+/** Holds nobody up and does not break a fall: plants, a thin layer of snow, leaf litter. */
+function isPassable(block: NonNullable<Seen>): boolean {
+  const n = block.name.replace(/^minecraft:/, "");
+  if (SOFT_LANDING.has(n) || /water|lava/.test(n)) return false;
+  return block.shapes ? !block.shapes.length : isFallThroughName(n);
+}
+
+/** Gives way to a block that is put down in its place. A flower does not. */
+const GIVES_WAY =
+  /^((short_|tall_?)?grass|(large_)?fern|dead_?bush|bush|(short|tall)_dry_grass|leaf_litter|(tall_)?seagrass|nether_sprouts|(crimson|warped|hanging)_roots|snow(_layer)?|(soul_)?fire|(flowing_)?(water|lava)|bubble_column)$/;
+const isFree = (block: NonNullable<Seen>) => isAirName(block.name) || (GIVES_WAY.test(block.name) && !isFullCube(block) && !(/^snow/.test(block.name) && block.shapes?.length));
+
 /**
  * Yüksekten düşerken hasar almamak / ölmemek for MLG ve yumuşak iniş.
  * Pathfinder/görevlerden bağımsız, tick bazlı.
@@ -291,6 +312,11 @@ export class FallGuardService {
   /** Yaprak gibi su tutmayan yüzeye düşerken yan tam bloğa kayma. */
   private steering = false;
   private steerYaw: number | null = null;
+  /** Scaffolding catches nobody who lands on it, but whoever sneaks comes down through it slowly. */
+  private sneaking = false;
+  /** when the bot last came up or down */
+  private lastY = 0;
+  private movedAt = 0;
   private recoverJobs: MlgRecoverJob[] = [];
   private recoverSeq = 1;
   private state: FallGuardState = idleState();
@@ -344,6 +370,7 @@ export class FallGuardService {
     this.preEquippedMethod = null;
     this.lastPreEquipAt = 0;
     this.recoverJobs = [];
+    this.sneaking = false;
     this.fallPeakY = null;
     this.state = idleState();
   }
@@ -354,6 +381,7 @@ export class FallGuardService {
     pos: { x: number; y: number; z: number },
     opts?: {
       blockName?: string;
+      away?: Cell;
       ttlMs?: number;
       wantFilledCount?: number;
       filledName?: string;
@@ -364,8 +392,6 @@ export class FallGuardService {
     if (!cfg.autoReclaim) return;
     if (method === "water" || method === "powder_snow") {
       if (!cfg.reclaimWater) return;
-    } else if (method === "boat") {
-      if (!cfg.reclaimBoat) return;
     } else if (!cfg.reclaimBlocks) return;
 
     // aynı method for tek iş (konum sonrakine güncellenir)
@@ -383,8 +409,9 @@ export class FallGuardService {
       lastTryAt: 0,
       tries: 0,
       deadline: now + (opts?.ttlMs ?? (isWater ? 22_000 : 12_000)),
-      priority: isWater ? 100 : method === "boat" ? 70 : 50,
+      priority: isWater ? 100 : 50,
       blockName: opts?.blockName,
+      away: opts?.away,
       wantFilledCount: opts?.wantFilledCount,
       filledName: opts?.filledName,
       usedBuckets: opts?.usedBuckets ?? 1
@@ -407,6 +434,7 @@ export class FallGuardService {
   private async tick() {
     const bot = this.bot;
     if (!bot || this.instance.status !== "online" || !bot.entity) return;
+    if (this.sneaking && ((bot.entity.velocity?.y ?? 0) > -0.3 || isEffectivelyGrounded(bot))) this.sneak(bot, false);
     const cfg = this.cfg();
     if (!cfg.enabled) {
       if (this.state.falling || this.state.active) {
@@ -426,6 +454,10 @@ export class FallGuardService {
       }
       return;
     }
+
+    const height = bot.entity.position.y;
+    if (Math.abs(height - this.lastY) > 0.02) this.movedAt = Date.now();
+    this.lastY = height;
 
     // --- MLG malzeme geri alma (iniş sonrası / safe an) ---
     if (this.recoverJobs.length && !this.busy && !this.reclaimBusy) {
@@ -471,6 +503,9 @@ export class FallGuardService {
     if (groundInfo?.soft) {
       const remSoft = Math.max(0, feetY - groundInfo.standY);
       if (remSoft < 12) {
+        // nobody is caught on top of it, only who sneaks comes down through it
+        const hurt = fallDamageHp(this.fallPeakY - groundInfo.standY);
+        if (groundInfo.name === "scaffolding" && hurt >= cfg.minDamageHp && remSoft < Math.abs(vy) * 4) this.sneak(bot, true);
         this.state = {
           active: false,
           falling: true,
@@ -519,15 +554,16 @@ export class FallGuardService {
     let landingMul = 1;
     if (groundInfo?.soft) {
       if (groundInfo.name === "hay_block") landingMul = 0.2;
-      else if (groundInfo.name === "slime_block" || groundInfo.name === "honey_block") landingMul = 0;
-      else if (groundInfo.name === "cobweb" || groundInfo.name.includes("water")) landingMul = 0;
+      else if (/^slime|^honey_block$/.test(groundInfo.name)) landingMul = 0;
+      else if (/web$/.test(groundInfo.name) || groundInfo.name.includes("water")) landingMul = 0;
     }
     const predictedDamage = fallDamageHp(bestFall, feather, protection, resistance, landingMul);
     const health = bot.health ?? 20;
     const lethal = predictedDamage >= health - cfg.lethalHealthMargin;
     const dangerous = predictedDamage >= cfg.minDamageHp || lethal;
 
-    const options = availableMethods(bot, this.instance.config.inventory.bannedItems);
+    const banned = this.instance.config.inventory.bannedItems;
+    const options = availableMethods(bot, banned);
     this.state = {
       active: this.busy,
       falling: true,
@@ -562,7 +598,8 @@ export class FallGuardService {
     // başarılı MLG sonrası kısa bastırma (çift döküm / yerdeyken tekrar)
     if (Date.now() - this.lastMlgAt < 450) return;
 
-    const method = pickBestMethod(options, remaining, lethal, predictedDamage, Math.abs(vy));
+    const fall: Fall = { ground: groundInfo, damage: predictedDamage, health };
+    const method = pickBestMethod(bot, options, banned, fall);
     if (method === "none") {
       if (lethal) void this.tryEquipTotem(bot);
       this.state.lastAction = lethal ? "no recovery — totem/lethal!" : "no recovery material";
@@ -576,19 +613,17 @@ export class FallGuardService {
 
     // Su, yaprağı ıslatır (hasar kesilmez). Yanında tam blok yoksa su yerine
     // yaprağın üstüne toz kar / ağ / saman. Ot bu yola girmez: altındaki toprak seçilir.
-    type PlaceMethod = Exclude<FallMethod, "none">;
-    let chosen: PlaceMethod = method as PlaceMethod;
+    let chosen: FallMethod = method;
     if (chosen === "water" && groundInfo && !groundInfo.waterPlaceable && !hasWaterPlaceableNearby(bot, remaining + 1) && !findLeafEscapeTarget(bot)) {
-      const altOrder: PlaceMethod[] = ["powder_snow", "cobweb", "hay", "slime", "boat", "scaffolding", "ladder"];
-      const alt = altOrder.find((m) => options.includes(m));
-      if (alt) {
+      const alt = pickBestMethod(bot, options.filter((m) => m !== "water"), banned, fall);
+      if (alt !== "none") {
         chosen = alt;
         this.state.lastAction = `leaves — no side block → ${alt}`;
       }
     }
 
     // --- dinamik tetik penceresi ---
-    const windows = mlgWindows(chosen, Math.abs(vy), cfg.mlgTriggerBlocks, getBotPingMs(bot));
+    const windows = mlgWindows(Math.abs(vy), cfg.mlgTriggerBlocks, getBotPingMs(bot));
     // Bakış ve ekipman hazırlığı preEquip kilidi altında tek sıra halinde yürür.
 
     // prep: hâlâ yüksekte — kova/blok ele
@@ -623,14 +658,6 @@ export class FallGuardService {
       }
     }
 
-    if (remaining < windows.placeMin && chosen !== "ladder" && chosen !== "scaffolding") {
-      // neredeyse yere bastı — son şans yine de dene
-      if (remaining < 0.25) {
-        this.emit();
-        return;
-      }
-    }
-
     this.busy = true;
     this.state.active = true;
     this.state.method = chosen;
@@ -638,7 +665,7 @@ export class FallGuardService {
     this.emit(true);
     this.log().info(
       `Fall recovery: ${chosen}`,
-      `remaining ${remaining.toFixed(1)} · dmg≈${predictedDamage} HP · fall≈${bestFall.toFixed(1)} · vY=${vy.toFixed(2)} · window ${windows.placeMin.toFixed(1)}–${windows.placeMax.toFixed(1)}${lethal ? " LETHAL" : ""}`
+      `remaining ${remaining.toFixed(1)} · dmg≈${predictedDamage} HP · fall≈${bestFall.toFixed(1)} · vY=${vy.toFixed(2)} · from ${windows.placeMax.toFixed(1)}${lethal ? " LETHAL" : ""}`
     );
 
     try {
@@ -678,7 +705,7 @@ export class FallGuardService {
       const prepDeadline = Date.now() + 140;
       while (this.preEquipBusy && Date.now() < prepDeadline) await sleep(5);
       await snapLookDown(bot);
-      const ok = await this.executeMethod(bot, chosen, remNow);
+      const ok = await this.putDown(bot, chosen);
       if (ok) {
         this.lastMlgAt = Date.now();
         this.state.lastAction = `applied: ${chosen}`;
@@ -720,9 +747,7 @@ export class FallGuardService {
       // Önce eşya; sonra tek bir bakış. Eski kod aynı 40 ms döngüsünde üst üste
       // equip/look promise'leri başlatıp place sırasını bozabiliyordu.
       if (bot.heldItem?.name !== item.name) await bot.equip(item, "hand");
-      if (method === "water" || method === "powder_snow" || method === "boat") {
-        await snapLookDown(bot, this.steerYaw);
-      }
+      await snapLookDown(bot, this.steerYaw);
       this.preEquippedMethod = method;
       this.lastPreEquipAt = Date.now();
     } catch {
@@ -806,78 +831,38 @@ private async tryEquipTotem(bot: Bot) {
     }
   }
 
-  /** @returns true if placent likely succeeded */
-  private async executeMethod(bot: Bot, method: FallMethod, remaining: number): Promise<boolean> {
-    const banned = this.instance.config.inventory.bannedItems;
-    const item = findItemForMethod(bot, method, banned);
-    if (!item) throw new Error(`${method} item missing`);
-
-    if (method === "water" || method === "powder_snow") {
-      return this.placeBucketMlg(bot, item, method);
+  /** Holds the sneak key on the way down through scaffolding, and lets go of it. */
+  private sneak(bot: Bot, on: boolean) {
+    if (this.sneaking === on) return;
+    this.sneaking = on;
+    try {
+      bot.setControlState("sneak", on);
+    } catch {
+      /* */
     }
-
-    if (method === "boat") {
-      return this.placeBoatMlg(bot, item);
-    }
-
-    await bot.equip(item, "hand");
-    await sleep(20);
-    // yere yastık: iniş yüzeyinin hemen üstü / 1 blok alt
-    const land = findLandingBelow(bot);
-    const feet = bot.entity.position;
-    const tx = Math.floor(feet.x);
-    const tz = Math.floor(feet.z);
-    const ty = land
-      ? Math.floor(land.standY)
-      : Math.floor(feet.y - Math.min(2, Math.max(1, Math.ceil(remaining * 0.4))));
-    const placed = await this.tryPlaceAt(bot, tx, ty, tz, method);
-    if (placed) {
-      const blockName =
-        method === "hay"
-          ? "hay_block"
-          : method === "slime"
-            ? "slime_block"
-            : method === "cobweb"
-              ? "cobweb"
-              : method === "ladder"
-                ? "ladder"
-                : method === "scaffolding"
-                  ? "scaffolding"
-                  : undefined;
-      this.enqueueRecover(method, { x: tx, y: ty, z: tz }, { blockName });
-    }
-    return placed;
   }
 
   /**
-   * Su / powder snow kovası MLG.
+   * Puts down what breaks the fall: water, powder snow, a block, or a ladder on the wall beside the way down.
    * Out of a long fall the ground is in reach of the eye for two steps, from 60 blocks for one. So the bot goes by
    * its steps, not by the clock. And it clicks once: the next click would scoop up what the first one poured.
+   * @returns true when it was put down
    */
-  private async placeBucketMlg(bot: Bot, item: Item, method: FallMethod): Promise<boolean> {
-    const filledName = method === "powder_snow" ? "powder_snow_bucket" : "water_bucket";
-    const filledBefore = countItemName(bot, filledName);
+  private async putDown(bot: Bot, method: FallMethod): Promise<boolean> {
+    const item = findItemForMethod(bot, method, this.instance.config.inventory.bannedItems);
+    if (!item) throw new Error(`${method} item missing`);
+    const isBucket = isBucketed(method);
+    const before = countItemName(bot, item.name);
     const emptyBefore = countItemName(bot, "bucket");
+    const bagSaysPlaced = () => countItemName(bot, item.name) < before || (isBucket && countItemName(bot, "bucket") > emptyBefore);
+    const bag = () => `${item.name} ${before}→${countItemName(bot, item.name)}${isBucket ? ` · empty ${emptyBefore}→${countItemName(bot, "bucket")}` : ""}`;
 
-    const inventorySaysPlaced = () => {
-      const filledAfter = countItemName(bot, filledName);
-      const emptyAfter = countItemName(bot, "bucket");
-      return filledAfter < filledBefore || emptyAfter > emptyBefore;
-    };
-
-    const markSuccess = (x: number, y: number, z: number, why: string) => {
-      const filledAfter = countItemName(bot, filledName);
-      const emptyAfter = countItemName(bot, "bucket");
-      const used = Math.max(1, filledBefore - filledAfter, emptyAfter > emptyBefore ? 1 : 0);
-      this.enqueueRecover(method, { x, y, z }, {
-        wantFilledCount: filledAfter + used,
-        filledName,
-        usedBuckets: used
-      });
-      this.log().info(
-        "MLG water placed (" + why + ")",
-        filledName + " " + filledBefore + "→" + filledAfter + " · empty " + emptyBefore + "→" + emptyAfter
-      );
+    const markSuccess = (at: Cell, why: string) => {
+      const now = countItemName(bot, item.name);
+      const used = Math.max(1, before - now);
+      const away = method === "ladder" ? (clicked as Click | null)?.face : undefined;
+      this.enqueueRecover(method, at, isBucket ? { wantFilledCount: now + used, filledName: item.name, usedBuckets: used } : { wantFilledCount: before, blockName: item.name, away });
+      this.log().info(`MLG ${method} placed (${why})`, bag());
       return true;
     };
 
@@ -892,198 +877,78 @@ private async tryEquipTotem(bot: Bot) {
       return false;
     }
 
-    type Cell = { x: number; y: number; z: number };
     const down = () => isInLiquid(bot) || isEffectivelyGrounded(bot) || (method === "powder_snow" && hasPowderSnowNear(bot));
-    let due: Cell | null = null;
-    let clicked: (Cell & { at: number }) | null = null;
+    let due: Click | null = null;
+    let clicked: (Click & { at: number }) | null = null;
+    let settle = (_placed: boolean) => {};
     let soft = false;
     const click = () => {
       if (!due || !bot.entity) return;
       clicked = { ...due, at: Date.now() };
       due = null;
-      emptyBucket(bot, method, clicked);
+      put(bot, method, clicked);
     };
     const step = () => {
-      // two steps in one go: there was no moment for the click in between, it goes out before the server hears of this one
+      // before the server hears of this step: it still has the bot where the click was chosen
       click();
       if (soft || !bot.entity || down() || (clicked && Date.now() - clicked.at < answerMs(bot))) return;
-      const land = findLandingBelow(bot);
-      const rem = land ? bot.entity.position.y - land.standY : estimateRemainingBlind(bot);
-      const target = rem > BUCKET_REACH || bot.heldItem?.name !== item.name ? null : findBestWaterPlaceTarget(bot, rem, method === "powder_snow");
-      if (!target) return void snapLookDown(bot, this.steerYaw);
-      const above = bot.blockAt(v3(target.x, target.y + 1, target.z));
-      if (above && (above.name.includes("water") || above.name === "powder_snow")) {
+      const way = bot.heldItem?.name === item.name ? findClick(bot, method, item.name) : null;
+      if (!way) return void snapLookDown(bot, this.steerYaw);
+      const there = bot.blockAt(v3(way.cell.x, way.cell.y, way.cell.z));
+      if (isBucket && there && (there.name.includes("water") || there.name === "powder_snow")) {
         // Önceden var olan suyu kendimiz placemiş gibi reclaim kuyruğuna ekleme.
         soft = !clicked;
         return;
       }
       // Hedef her adımda güncellenir; karmaşık zeminde komşu yüksek bloğa değil,
       // tahmini ayak izinin altındaki tam yüzeye nişan alınır.
-      const { x, y, z } = nearestOnTop(bot, target);
+      const { x, y, z } = way.look;
       const { x: px, z: pz } = bot.entity.position;
       // straight down there is no direction to turn to
       if (Math.hypot(x - px, z - pz) < 0.01) void snapLookDown(bot, this.steerYaw);
       else void snapLookAt(bot, x, y, z);
-      due = target;
-      // after the step the server knows where the bot is and where it looks
-      queueMicrotask(click);
+      due = way;
+      // as in the game a block is put down at the start of the next step, and that one ends on it already
+      settle(false);
+      settle = foresee(bot, way.cell, stateOf(bot, item.name.replace(/_bucket$/, ""), way.face));
+      // snow that is put down around the feet does not catch the next step, but a moment later the fall is over in it
+      if (method === "water" || (method === "powder_snow" && bot.entity.position.y < way.cell.y + 1)) queueMicrotask(click);
     };
 
+    // only who sneaks comes down through scaffolding, and puts something on a crafting table instead of opening it
+    if (method === "scaffolding" || (method !== "water" && method !== "ladder" && CLICKABLE.test(findLandingBelow(bot)?.name ?? ""))) this.sneak(bot, true);
     bot.on("physicsTick", step);
+    let placed = false;
     try {
       step();
       for (const until = Date.now() + 4_000; Date.now() < until; await sleep(10)) {
         // the bag of a dead bot is empty too
         if (!bot.entity || bot.health <= 0 || this.instance.status !== "online") return false;
-        const at = clicked as (Cell & { at: number }) | null;
-        if (inventorySaysPlaced()) {
-          const p = bot.entity.position;
-          return markSuccess(at?.x ?? Math.floor(p.x), at ? at.y + 1 : Math.floor(p.y), at?.z ?? Math.floor(p.z), "inventory");
+        const at = clicked as (Click & { at: number }) | null;
+        if (bagSaysPlaced()) {
+          placed = true;
+          return markSuccess(at?.cell ?? bot.entity.position, "inventory");
         }
         if (soft) {
           this.state.lastAction = "MLG: landing surface already soft";
           return true;
         }
-        // on the ground there is time to hear what became of the click
-        if (down() && (!at || Date.now() - at.at > Math.max(1_000, answerMs(bot)))) break;
+        // on the ground there is time to hear what became of the click; a click that is due goes out first
+        if (!due && down() && (!at || Date.now() - at.at > Math.max(1_000, answerMs(bot)))) break;
         if (!at && bot.heldItem?.name !== item.name && !(await equip().catch(() => false))) return false;
       }
     } finally {
       bot.removeListener("physicsTick", step);
+      settle(placed);
     }
 
-    const at = clicked as (Cell & { at: number }) | null;
-    if (at && (hasWaterNear(bot, at.x, at.y + 1, at.z) || (method === "powder_snow" && hasPowderSnowNear(bot)))) {
-      return markSuccess(at.x, at.y + 1, at.z, "world");
+    const cell = (clicked as (Click & { at: number }) | null)?.cell;
+    if (cell && (isBucket ? hasWaterNear(bot, cell.x, cell.y, cell.z) || (method === "powder_snow" && hasPowderSnowNear(bot)) : bot.blockAt(v3(cell.x, cell.y, cell.z))?.name === item.name)) {
+      return markSuccess(cell, "world");
     }
 
-    this.log().warn(
-      "MLG water not placed",
-      filledName + " " + filledBefore + "→" + countItemName(bot, filledName) + " · empty " + emptyBefore + "→" + countItemName(bot, "bucket")
-    );
+    this.log().warn(`MLG ${method} not placed`, bag());
     return false;
-  }
-
-private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
-    try {
-      await bot.equip(item, "hand");
-    } catch {
-      return false;
-    }
-    for (let i = 0; i < 8; i++) {
-      if (!bot.entity || bot.entity.onGround) break;
-      const land = findLandingBelow(bot);
-      const rem = land ? bot.entity.position.y - land.standY : 99;
-      if (rem > BLOCK_REACH) {
-        await lookDown(bot);
-        await sleep(40);
-        continue;
-      }
-      if (land) {
-        const bx = Math.floor(bot.entity.position.x);
-        const bz = Math.floor(bot.entity.position.z);
-        const solid = bot.blockAt(v3(bx, Math.floor(land.standY) - 1, bz));
-        if (solid) {
-          try {
-            await bot.lookAt(solid.position.offset(0.5, 1.05, 0.5), true);
-          } catch {
-            await lookDown(bot);
-          }
-        } else await lookDown(bot);
-      } else await lookDown(bot);
-
-      try {
-        bot.activateItem(false);
-      } catch {
-        try {
-          await bot.activateItem();
-        } catch {
-          /* */
-        }
-      }
-      await sleep(50);
-      try {
-        bot.deactivateItem();
-      } catch {
-        /* */
-      }
-      // tekne entity var mı?
-      if (nearbyBoat(bot)) {
-        const p = bot.entity.position;
-        this.enqueueRecover("boat", { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
-        return true;
-      }
-      await sleep(40);
-    }
-    if (nearbyBoat(bot)) {
-      const p = bot.entity.position;
-      this.enqueueRecover("boat", { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
-      return true;
-    }
-    return false;
-  }
-
-  private async tryPlaceAt(bot: Bot, x: number, y: number, z: number, method: FallMethod): Promise<boolean> {
-    const existing = bot.blockAt(v3(x, y, z));
-    if (existing && !isAirName(existing.name)) {
-      if (method === "ladder") {
-        await this.placeLadderOnNearestWall(bot);
-        return true;
-      }
-      // zaten dolu — soft mu?
-      if (SOFT_LANDING.has(existing.name.replace(/^minecraft:/, ""))) return true;
-    }
-
-    const faces: [number, number, number][] = [
-      [0, -1, 0],
-      [1, 0, 0],
-      [-1, 0, 0],
-      [0, 0, 1],
-      [0, 0, -1],
-      [0, 1, 0]
-    ];
-    for (const [fx, fy, fz] of faces) {
-      const refPos = v3(x + fx, y + fy, z + fz);
-      const ref = bot.blockAt(refPos);
-      if (!ref || isAirName(ref.name) || ref.name === "water" || ref.name === "lava") continue;
-      try {
-        await bot.lookAt(ref.position.offset(0.5, 0.5, 0.5), true);
-        await bot.placeBlock(ref, v3(-fx, -fy, -fz));
-        return true;
-      } catch {
-        continue;
-      }
-    }
-    if (method === "ladder") {
-      await this.placeLadderOnNearestWall(bot);
-      return true;
-    }
-    return false;
-  }
-
-  private async placeLadderOnNearestWall(bot: Bot) {
-    const p = bot.entity.position;
-    const base = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
-    const dirs: [number, number, number][] = [
-      [1, 0, 0],
-      [-1, 0, 0],
-      [0, 0, 1],
-      [0, 0, -1]
-    ];
-    for (const [dx, , dz] of dirs) {
-      const wall = bot.blockAt(v3(base.x + dx, base.y, base.z + dz));
-      if (!wall || isAirName(wall.name)) continue;
-      try {
-        await bot.lookAt(wall.position.offset(0.5, 0.5, 0.5), true);
-        await bot.placeBlock(wall, v3(-dx, 0, -dz));
-        bot.setControlState("forward", true);
-        await sleep(100);
-        bot.setControlState("forward", false);
-        return;
-      } catch {
-        continue;
-      }
-    }
   }
 
   // ---- MLG malzeme geri alma ------------------------------------------------
@@ -1153,6 +1018,11 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
     // su önce
     this.recoverJobs.sort((a, b) => b.priority - a.priority || a.placedAt - b.placedAt);
     const job = this.recoverJobs[0]!;
+    if (!isBucketed(job.method) && now - this.movedAt < 250) {
+      // the block waits until the bot stands still: slime throws it up again and again
+      job.deadline = Math.min(now + 12_000, job.placedAt + 40_000);
+      return;
+    }
     if (now - job.lastTryAt < (job.method === "water" ? 220 : 450)) return;
 
     const safety = this.isSafeToReclaim(bot, job);
@@ -1194,16 +1064,19 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
     job.lastTryAt = now;
     job.tries += 1;
     try {
-      let ok = false;
+      let ok: boolean | "lost" = false;
       if (job.method === "water" || job.method === "powder_snow") {
         ok = await this.reclaimWater(bot, job);
-      } else if (job.method === "boat") {
-        ok = await this.reclaimBoat(bot, job);
       } else {
         ok = await this.reclaimBlock(bot, job);
       }
 
-      if (ok) {
+      if (ok === "lost") {
+        this.recoverJobs = this.recoverJobs.filter((j) => j.id !== job.id);
+        this.state.lastAction = `not taken back: ${job.method}`;
+        this.log().info(`MLG material not taken back: ${job.blockName}`, `@${job.x},${job.y},${job.z}`);
+        this.emit(true);
+      } else if (ok) {
         this.recoverJobs = this.recoverJobs.filter((j) => j.id !== job.id);
         this.state.lastAction = `geri withdrawn: ${job.method}`;
         this.log().info(`MLG malzeme geri withdrawn: ${job.method}`, `@${job.x},${job.y},${job.z}`);
@@ -1336,7 +1209,7 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
     // Farm su toplama ile aynı: kaynağın içine gir, lookAt(y+0.4), activateItem.
     // activateBlock kovada işe yaramaz (Prismarine #3428 / #3731).
     for (let i = 0; i < 2 && !full(); i++) {
-      await stepIntoWaterSource(bot, bx, bz);
+      await stepInto(bot, bx, bz);
       try {
         await bot.lookAt(v3(bx + 0.5, by + 0.4, bz + 0.5), true);
       } catch {
@@ -1346,134 +1219,55 @@ private async placeBoatMlg(bot: Bot, item: Item): Promise<boolean> {
       await nextStep(bot);
       bot.activateItem(false);
       bot.usingHeldItem = false;
+      let settle = (_gone: boolean) => {};
+      if (method === "powder_snow") {
+        // as in the game the snow holds the bot for one more step, whenever the server answers
+        await nextStep(bot);
+        if (!full()) settle = foresee(bot, block.position, 0);
+      }
       // a second click before the answer would pour it out again
       for (const until = Date.now() + answerMs(bot); Date.now() < until && !full(); ) await sleep(10);
+      settle(full());
     }
     return full();
   }
 
-  private async reclaimBoat(bot: Bot, job: MlgRecoverJob): Promise<boolean> {
-    // yakındaki tekne entity
-    let boat: { id: number; position: { x: number; y: number; z: number } } | null = null;
-    let bestD = 4.5;
-    for (const id in bot.entities) {
-      const e = bot.entities[id];
-      if (!e || e === bot.entity) continue;
-      const n = String(e.name ?? e.displayName ?? "").toLowerCase();
-      if (!n.includes("boat") && !n.includes("raft")) continue;
-      const d = bot.entity.position.distanceTo(e.position);
-      if (d < bestD) {
-        bestD = d;
-        boat = e as { id: number; position: { x: number; y: number; z: number } };
-      }
-    }
-    // entries noktasına yakın
-    if (!boat) {
-      for (const id in bot.entities) {
-        const e = bot.entities[id];
-        if (!e) continue;
-        const n = String(e.name ?? "").toLowerCase();
-        if (!n.includes("boat") && !n.includes("raft")) continue;
-        const d = Math.hypot(e.position.x - job.x, e.position.y - job.y, e.position.z - job.z);
-        if (d < 5) {
-          boat = e as { id: number; position: { x: number; y: number; z: number } };
-          break;
-        }
-      }
-    }
-    if (!boat) {
-      // tekne yok — belki kırıldı / despawn; inventoryde varsa OK
-      return (
-        job.tries > 4 ||
-        bot.inventory.items().some((i) => i.name.endsWith("_boat") || i.name.endsWith("_raft") || BOAT_NAMES.includes(i.name))
-      );
-    }
-
-    try {
-      await bot.lookAt(v3(boat.position.x, boat.position.y + 0.3, boat.position.z), true);
-      // attack = tekne kır (survival)
-      const ent = bot.entities[boat.id];
-      if (ent) {
-        bot.attack(ent);
-        await sleep(200);
-        bot.attack(ent);
-        await sleep(250);
-      }
-    } catch {
-      /* */
-    }
-
-    // yerdeki item'a doğru biraz bekle (otomatik pickup)
-    await sleep(300);
-    return (
-      !bot.entities[boat.id] ||
-      bot.inventory.items().some((i) => i.name.endsWith("_boat") || i.name.endsWith("_raft") || BOAT_NAMES.includes(i.name))
-    );
-  }
-
-  private async reclaimBlock(bot: Bot, job: MlgRecoverJob): Promise<boolean> {
-    const names = job.blockName
-      ? [job.blockName]
-      : job.method === "hay"
-        ? ["hay_block"]
-        : job.method === "slime"
-          ? ["slime_block"]
-          : job.method === "cobweb"
-            ? ["cobweb"]
-            : job.method === "ladder"
-              ? ["ladder", "vine"]
-              : job.method === "scaffolding"
-                ? ["scaffolding"]
-                : [];
-
-    // blok ara
-    let target: ReturnType<Bot["blockAt"]> = null;
-    for (const dy of [0, 1, -1, 2, -2]) {
-      for (const dx of [0, 1, -1]) {
-        for (const dz of [0, 1, -1]) {
-          const b = bot.blockAt(v3(job.x + dx, job.y + dy, job.z + dz));
-          if (!b) continue;
-          const n = b.name.replace(/^minecraft:/, "");
-          if (names.some((w) => n === w || n.includes(w))) {
-            target = b;
-            break;
-          }
-        }
-        if (target) break;
-      }
-      if (target) break;
-    }
-    // ayak altında
-    if (!target) {
-      const p = bot.entity.position;
-      for (const dy of [0, -1, 1]) {
-        const b = bot.blockAt(v3(Math.floor(p.x), Math.floor(p.y) + dy, Math.floor(p.z)));
-        if (!b) continue;
-        const n = b.name.replace(/^minecraft:/, "");
-        if (names.some((w) => n === w || n.includes(w))) {
-          target = b;
-          break;
-        }
-      }
-    }
-
-    if (!target) {
-      // blok yok — withdrawn veya yok oldu
-      return job.tries > 3;
-    }
-
-    try {
-      await bot.lookAt(target.position.offset(0.5, 0.5, 0.5), true);
-      // soft break
-      if (bot.canDigBlock && !bot.canDigBlock(target)) {
+  /** Takes back the block that broke the fall. The bot stands still by now. */
+  private async reclaimBlock(bot: Bot, job: MlgRecoverJob): Promise<boolean | "lost"> {
+    const name = job.blockName ?? "";
+    const back = () => countItemName(bot, name) >= (job.wantFilledCount ?? 0);
+    const block = bot.blockAt(v3(job.x, job.y, job.z));
+    if (block?.name === name) {
+      // webs and vines are given back by shears only; a sword at least gets the bot out of a web
+      const cut = /web$|^vine$/.test(name);
+      const banned = this.instance.config.inventory.bannedItems;
+      const inBag = (item: RegExp) => bot.inventory.items().find((i) => item.test(i.name) && !banned.includes(i.name));
+      const tool = cut ? inBag(/^shears$/) ?? (name === "vine" ? undefined : inBag(/_sword$/)) : undefined;
+      try {
+        if (tool && bot.heldItem?.name !== tool.name) await bot.equip(tool, "hand");
+        // a web by hand takes half a minute, the way out of it does not
+        if (bot.digTime(block) > 5_000) return "lost";
+        if (job.away) await stepAside(bot, job, job.away);
+        if (!bot.canDigBlock(block)) return false;
+        await bot.dig(block, true);
+      } catch {
         return false;
       }
-      await bot.dig(target, true);
-      await sleep(150);
-      return true;
-    } catch {
-      return false;
+      if (cut && (tool?.name !== "shears" || (name === "web" && !isSince(bot, "1.9")))) return "lost";
     }
+    // it falls down where the block was
+    for (const until = Date.now() + 1_200; Date.now() < until && !back(); ) await sleep(50);
+    if (back()) return true;
+    const near = Object.values(bot.entities).find((e) => {
+      const { x, y, z } = e.position;
+      return e.name?.toLowerCase() === "item" && Math.hypot(x - job.x - 0.5, z - job.z - 0.5) < 2.5 && Math.abs(y - bot.entity.position.y) < 2;
+    });
+    if (!near) return job.tries > 2 ? "lost" : false;
+    const [x, z] = [Math.floor(near.position.x), Math.floor(near.position.z)];
+    const ground = scanColumn(bot, x, z, Math.floor(bot.entity.position.y + 0.5));
+    if (ground && bot.entity.position.y - ground.standY < 2) await stepInto(bot, x, z);
+    await sleep(300);
+    return back();
   }
 }
 
@@ -1538,35 +1332,13 @@ function getBotPingMs(bot: Bot): number {
   }
 }
 
-function mlgWindows(
-  method: FallMethod,
-  speed: number,
-  cfgBase: number,
-  pingMs = 0
-): { prepareFrom: number; placeMax: number; placeMin: number } {
+function mlgWindows(speed: number, cfgBase: number, pingMs = 0): { prepareFrom: number; placeMax: number } {
   // Hız ve ping yalnızca hazırlığı öne çeker; gerçek tıklama blok menzili forde kalır.
   const motionLead = Math.min(1.9, speed * 0.62);
   const pingLead = Math.min(0.9, (pingMs / 50) * speed * 0.12);
-  const lead = motionLead + pingLead;
-
-  if (method === "water" || method === "powder_snow") {
-    // the bucket waits by itself for the step in which the ground is in reach; it has to be at it some steps before
-    const placeMax = Math.max(Math.min(BLOCK_REACH - 0.08, Math.max(cfgBase - 1.25, 2.35) + lead), speed * 5);
-    return {
-      prepareFrom: Math.max(placeMax + 4.5, 11.5 + pingLead, speed * 14),
-      placeMax,
-      placeMin: 0.18
-    };
-  }
-  if (method === "boat") {
-    const placeMax = Math.min(BLOCK_REACH - 0.12, 3.25 + lead * 0.75);
-    return { prepareFrom: placeMax + 5, placeMax, placeMin: 0.25 };
-  }
-  return {
-    prepareFrom: Math.max(cfgBase + 7, 13),
-    placeMax: Math.min(6.5, cfgBase + 1.7 + lead),
-    placeMin: 0.35
-  };
+  // the bot waits by itself for the step in which the ground is in reach; it has to be at it some steps before
+  const placeMax = Math.max(Math.min(BLOCK_REACH - 0.08, Math.max(cfgBase - 1.25, 2.35) + motionLead + pingLead), speed * 5);
+  return { prepareFrom: Math.max(placeMax + 4.5, 11.5 + pingLead, speed * 14), placeMax };
 }
 
 function resistanceAmplifier(bot: Bot): number {
@@ -1662,11 +1434,11 @@ function isEffectivelyGrounded(bot: Bot): boolean {
     const above = bot.blockAt(v3(Math.floor(pos.x), Math.floor(pos.y) + 1, Math.floor(pos.z)));
     const names = [at, above].map((b) => b?.name?.replace(/^minecraft:/, "") ?? "");
     const onClimbable = names.some(
-      (n) => n === "ladder" || n === "scaffolding" || n.includes("vine") || n === "cobweb" || n === "powder_snow"
+      (n) => n === "ladder" || n === "scaffolding" || n.includes("vine") || n === "cobweb" || n === "web" || n === "powder_snow"
     );
     if (onClimbable) {
       // cobweb / powder snow her zaman yumuşak
-      if (names.some((n) => n === "cobweb" || n === "powder_snow")) return true;
+      if (names.some((n) => n === "cobweb" || n === "web" || n === "powder_snow")) return true;
       // merdivende kontrollü: yavaş veya yukarı — grounded
       if (vy > -0.38) return true;
       // merdivenden kopup hızla düşüyor → MLG serbest
@@ -1690,7 +1462,7 @@ function isEffectivelyGrounded(bot: Bot): boolean {
   try {
     const belowY = Math.floor(pos.y - 0.12);
     const below = bot.blockAt(v3(Math.floor(pos.x), belowY, Math.floor(pos.z)));
-    if (below && !isAirName(below.name) && !isFallThroughName(below.name)) {
+    if (below && !isPassable(below)) {
       const top = belowY + (below.boundingBox === "block" || !below.boundingBox ? 1 : 0.5);
       if (pos.y - top <= 0.28 && vy > -0.6) return true;
     }
@@ -1746,8 +1518,8 @@ function lookStraightDown(bot: Bot) {
   bot.entity.pitch = -Math.PI / 2;
 }
 
-/** Alçak inişte bot kaynağın kenarındadır. Kaynağın içine bir adım girer, öteye kaçmaz. */
-async function stepIntoWaterSource(bot: Bot, bx: number, bz: number) {
+/** Alçak inişte bot kaynağın kenarındadır. Kaynağın içine bir adım girer, öteye kaçmaz. Steps to a dropped item as well. */
+async function stepInto(bot: Bot, bx: number, bz: number) {
   if (!bot.entity || feetInColumn(bot, bx, bz)) return;
   try {
     bot.setControlState("sprint", false);
@@ -1769,6 +1541,16 @@ async function stepIntoWaterSource(bot: Bot, bx: number, bz: number) {
   } catch {
     /* */
   }
+}
+
+/** With the head in the cell of a ladder most looks go past it, and it cannot be hit. A step away from the wall they do not. */
+async function stepAside(bot: Bot, cell: Cell, away: Cell) {
+  const { y } = bot.entity.position;
+  if (Math.floor(y + EYE) !== cell.y || !feetInColumn(bot, cell.x, cell.z)) return;
+  const [x, z] = [cell.x + away.x, cell.z + away.z];
+  const head = bot.blockAt(v3(x, cell.y, z));
+  const ground = scanColumn(bot, x, z, Math.floor(y + 0.5));
+  if (head && isPassable(head) && ground && Math.abs(ground.standY - y) < 0.6) await stepInto(bot, x, z);
 }
 
 /** Kova yalnızca level 0 kaynağı alır; akan su (level 1–7) dolmaz. */
@@ -1871,21 +1653,6 @@ function hasSoftNearFeet(bot: Bot): boolean {
       if (!b) continue;
       const n = b.name.replace(/^minecraft:/, "");
       if (SOFT_LANDING.has(n) || n.includes("water")) return true;
-    }
-  } catch {
-    /* */
-  }
-  return false;
-}
-
-function nearbyBoat(bot: Bot): boolean {
-  try {
-    for (const id in bot.entities) {
-      const e = bot.entities[id];
-      if (!e || e === bot.entity) continue;
-      const n = String(e.name ?? e.displayName ?? "").toLowerCase();
-      if (!n.includes("boat") && !n.includes("raft")) continue;
-      if (bot.entity.position.distanceTo(e.position) < 3.5) return true;
     }
   } catch {
     /* */
@@ -2015,7 +1782,7 @@ function scanColumn(bot: Bot, x: number, z: number, startY: number): LandingInfo
     const b = bot.blockAt(v3(x, y, z));
     if (!b) continue;
     const n = b.name.replace(/^minecraft:/, "");
-    if (isFallThroughName(n)) continue;
+    if (isPassable(b)) continue;
 
     if (SOFT_LANDING.has(n) || n.includes("water") || n.endsWith("_carpet")) {
       // carpet hasar kesmez ama soft listede — waterPlaceable false
@@ -2108,11 +1875,9 @@ function predictImpactXZ(bot: Bot, maxTicks = 10): { x: number; z: number; ticks
   return { x, z, ticks };
 }
 
-function isReplaceableAboveForMlg(name0: string): boolean {
-  const name = name0.replace(/^minecraft:/, "");
-  if (isAirName(name) || isFallThroughName(name) || isReplaceablePlantName(name)) return true;
-  if (name.includes("water") || name === "powder_snow" || name === "snow") return true;
-  return false;
+function isReplaceableAboveForMlg(block: NonNullable<Seen>): boolean {
+  if (isFullCube(block)) return false;
+  return isPassable(block) || block.name.includes("water") || /^(powder_snow|snow(_layer)?)$/.test(block.name);
 }
 
 function canSeeMlgBlock(bot: Bot, block: unknown): boolean {
@@ -2174,11 +1939,11 @@ function findBestWaterPlaceTarget(
       if (!widen && !canSeeMlgBlock(bot, block)) continue;
 
       const above = bot.blockAt(v3(x, y + 1, z));
-      if (above && !isReplaceableAboveForMlg(above.name)) continue;
+      if (above && !isReplaceableAboveForMlg(above)) continue;
 
       const to = nearestOnTop(bot, { x, y, z });
       const reach = Math.hypot(to.x - pos.x, to.y - eyeY, to.z - pos.z);
-      if (reach > BUCKET_REACH) continue;
+      if (reach > REACH) continue;
 
       const heightPenalty = !widen && desiredSolidY != null ? Math.abs(y - desiredSolidY) * 1.4 : 0;
       const score = impactDistance * 4 + heightPenalty + reach * 0.12;
@@ -2193,87 +1958,68 @@ function findBestWaterPlaceTarget(
 }
 
 function availableMethods(bot: Bot, banned: string[]): FallMethod[] {
-  const items = bot.inventory.items().filter((i) => !banned.includes(i.name));
-  const names = new Set(items.map((i) => i.name));
-  const out: FallMethod[] = [];
-  if (names.has("water_bucket")) out.push("water");
-  if (names.has("powder_snow_bucket")) out.push("powder_snow");
-  if ([...names].some((n) => BOAT_NAMES.includes(n) || n.endsWith("_boat") || n.endsWith("_raft"))) out.push("boat");
-  if (names.has("hay_block")) out.push("hay");
-  if (names.has("slime_block")) out.push("slime");
-  if (names.has("cobweb")) out.push("cobweb");
-  if (names.has("ladder") || names.has("vine")) out.push("ladder");
-  if (names.has("scaffolding")) out.push("scaffolding");
-  return out;
-}
-
-function pickBestMethod(
-  options: FallMethod[],
-  remaining: number,
-  lethal: boolean,
-  predictedDamage: number,
-  speed: number
-): FallMethod {
-  if (!options.length) return "none";
-  const score: Record<FallMethod, number> = {
-    water: 100,
-    powder_snow: 95,
-    boat: 88,
-    hay: 75,
-    slime: 70,
-    cobweb: 60,
-    ladder: 55,
-    scaffolding: 50,
-    none: 0
-  };
-  // düşük hasarda blok yastık da olur
-  if (!lethal && predictedDamage < 8) {
-    score.hay += 10;
-    score.slime += 5;
-  }
-  // çok hızlı düşüşte su en güvenilir
-  if (speed > 1.2) {
-    score.water += 15;
-    score.powder_snow += 10;
-  }
-  if (remaining < 1.5) {
-    score.boat += 12;
-    score.water += 5;
-  }
-  let best: FallMethod = "none";
-  let bestS = -1;
-  for (const m of options) {
-    const s = score[m] ?? 0;
-    if (s > bestS) {
-      bestS = s;
-      best = m;
-    }
-  }
-  return best;
+  const names = bot.inventory.items().map((i) => i.name).filter((n) => !banned.includes(n));
+  return ITEMS.filter(([, item]) => names.some((n) => item.test(n))).map(([method]) => method);
 }
 
 function findItemForMethod(bot: Bot, method: FallMethod, banned: string[]): Item | null {
-  const items = bot.inventory.items().filter((i) => !banned.includes(i.name));
-  switch (method) {
-    case "water":
-      return items.find((i) => i.name === "water_bucket") ?? null;
-    case "powder_snow":
-      return items.find((i) => i.name === "powder_snow_bucket") ?? null;
-    case "boat":
-      return items.find((i) => BOAT_NAMES.includes(i.name) || i.name.endsWith("_boat") || i.name.endsWith("_raft")) ?? null;
-    case "hay":
-      return items.find((i) => i.name === "hay_block") ?? null;
-    case "slime":
-      return items.find((i) => i.name === "slime_block") ?? null;
-    case "cobweb":
-      return items.find((i) => i.name === "cobweb") ?? null;
-    case "ladder":
-      return items.find((i) => i.name === "ladder" || i.name === "vine") ?? null;
-    case "scaffolding":
-      return items.find((i) => i.name === "scaffolding") ?? null;
-    default:
-      return null;
-  }
+  const kind = ITEMS.find(([m]) => m === method)?.[1];
+  const items = bot.inventory.items().filter((i) => kind?.test(i.name) && !banned.includes(i.name));
+  if (method !== "ladder") return items[0] ?? null;
+  // a vine does where a ladder would be in the way
+  return items.sort((a, b) => a.name.localeCompare(b.name)).find((i) => wallAhead(bot, i.name)) ?? null;
+}
+
+/** What the bot knows of a fall when it chooses. */
+interface Fall {
+  ground: LandingInfo | null;
+  /** without anything that breaks it */
+  damage: number;
+  health: number;
+}
+
+/** Whether the server is of this version or a newer one. */
+const isSince = (bot: Bot, v: string) => (bot.registry as unknown as { version: Record<string, (v: string) => boolean> }).version[">="]!(v);
+
+/** Whether something can break this very fall. */
+function canBreak(bot: Bot, method: FallMethod, banned: string[], { ground, damage, health }: Fall): boolean {
+  if (method === "water") return !/nether/.test(bot.game?.dimension ?? "");
+  if (method === "ladder") return findItemForMethod(bot, method, banned) !== null;
+  // a fifth of the damage is left, before 1.9 all of it
+  if (method === "hay" && (!isSince(bot, "1.9") || health <= damage / 5)) return false;
+  if (!ground) return true;
+  // the click there needs the sneak key, and slime hurts who holds it
+  if (method === "slime" && CLICKABLE.test(ground.name)) return false;
+  const steps = stepsDown(bot, ground.standY).map(({ y }) => y - ground.standY);
+  // leaves do not carry it, and before 1.18.2 a step had to end in it
+  if (method === "scaffolding") return !isWaterloggableLanding(ground.name) && (isSince(bot, "1.18.2") || steps.some((y) => y > 0 && y < 1));
+  // How far the feet have to be above the ground for the others, so that nobody is in the way of a block and the next
+  // step comes down on the snow or goes through the web. Out of a long fall there may be no step that ends there.
+  const low = method === "powder_snow" ? 0.9 : method === "cobweb" && !isSince(bot, "1.21.2") ? 0 : 1;
+  return steps.some((y) => y >= low && y <= REACH - EYE);
+}
+
+/** The best of what can break this fall. A last try with the rest only when the fall kills and there is no totem either. */
+function pickBestMethod(bot: Bot, options: FallMethod[], banned: string[], fall: Fall): FallMethod {
+  const has = (name: string) => !banned.includes(name) && bot.inventory.items().some((i) => i.name === name);
+  // in the other hand it is no longer among the items
+  const totem = has("totem_of_undying") || bot.inventory.slots[45]?.name === "totem_of_undying";
+  const left = fall.health - fall.damage / 5;
+  const score: Record<FallMethod, number> = {
+    water: 100,
+    powder_snow: 95,
+    scaffolding: 85,
+    ladder: 80,
+    hay: left >= 10 ? 75 : left >= 4 ? 62 : 50,
+    // the bot jumps up and down on it for a while
+    slime: 65,
+    // only shears bring it back, and not before 1.9
+    cobweb: has("shears") && isSince(bot, "1.9") ? 70 : 60,
+    none: 0
+  };
+  const works = options.filter((m) => canBreak(bot, m, banned, fall));
+  const last = fall.damage < fall.health || totem ? [] : options.filter((m) => m !== "water" && m !== "ladder");
+  return (works.length ? works : last).reduce<FallMethod>((a, b) => (score[b] > score[a] ? b : a), "none");
 }
 
 /** Düşerken anında yere bak — force=true, bekleme yok. yaw verilirse o yöne bakar. */
@@ -2310,13 +2056,85 @@ async function lookDown(bot: Bot) {
   return snapLookDown(bot);
 }
 
-/** Pours out what is in the bucket. Water goes where the bot looks, powder snow is put down like a block. */
-function emptyBucket(bot: Bot, method: FallMethod, on: { x: number; y: number; z: number }) {
+/** Where the next steps of a fall end: where the bot is now comes first, the ground last. */
+function stepsDown(bot: Bot, ground: number): Cell[] {
+  let { x, y, z } = bot.entity.position;
+  let { x: vx, y: vy, z: vz } = bot.entity.velocity;
+  const out = [{ x, y, z }];
+  while (y > ground && out.length < 300) {
+    x += vx;
+    y = Math.max(ground, y + vy);
+    z += vz;
+    vx *= 0.91;
+    vy = (vy - 0.08) * 0.98;
+    vz *= 0.91;
+    out.push({ x, y, z });
+  }
+  return out;
+}
+
+/** Where to click in this step; null as long as it would be for nothing. */
+function findClick(bot: Bot, method: FallMethod, item: string): Click | null {
+  const land = findLandingBelow(bot);
+  const steps = land ? stepsDown(bot, land.standY) : [];
+  if (method === "ladder") return land && steps[1] ? onWall(bot, steps[0]!, steps[1], land.standY, item === "vine") : null;
+  const rem = land ? bot.entity.position.y - land.standY : estimateRemainingBlind(bot);
+  const on = rem > REACH ? null : findBestWaterPlaceTarget(bot, rem, method !== "water");
+  if (!on) return null;
+  const cell = { x: on.x, y: on.y + 1, z: on.z };
+  if (method !== "water") {
+    // water flows, everything else has to be right under the bot, in a cell that takes it
+    const end = steps.at(-1);
+    if (end && (Math.floor(end.x) !== on.x || Math.floor(end.z) !== on.z)) return null;
+    const there = bot.blockAt(v3(cell.x, cell.y, cell.z));
+    if (there && !isFree(there) && there.name !== "powder_snow") return null;
+    if (isSolid(method) && bot.entity.position.y < cell.y + 1) return null;
+  }
+  return { on, face: { x: 0, y: 1, z: 0 }, cell, look: nearestOnTop(bot, on) };
+}
+
+/**
+ * A ladder or a vine on the wall beside the cell in which the next step ends. There the fall is over, and from there
+ * it may be two blocks at most to the ground.
+ */
+function onWall(bot: Bot, from: Cell, end: Cell, ground: number, vine: boolean): Click | null {
+  const cell = { x: Math.floor(end.x), y: Math.floor(end.y + 0.001), z: Math.floor(end.z) };
+  if (cell.y > ground + 2.01) return null;
+  const there = bot.blockAt(v3(cell.x, cell.y, cell.z));
+  if (!there || !isFree(there)) return null;
+  const eye = from.y + EYE;
+  let best: Click | null = null;
+  let nearest = REACH;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const on = { x: cell.x + dx, y: cell.y, z: cell.z + dz };
+    const wall = bot.blockAt(v3(on.x, on.y, on.z));
+    if (!wall || !isFullCube(wall) || isWaterloggableLanding(wall.name) || CLICKABLE.test(wall.name)) continue;
+    const look = { x: dx ? cell.x + (dx + 1) / 2 : end.x, y: Math.min(cell.y + 0.9, Math.max(cell.y + 0.1, eye)), z: dz ? cell.z + (dz + 1) / 2 : end.z };
+    // who comes down closer to the wall lands on the upper edge of the ladder
+    if (!vine && Math.abs(dx ? look.x - end.x : look.z - end.z) < 0.49) continue;
+    const reach = Math.hypot(look.x - from.x, look.y - eye, look.z - from.z);
+    if (reach > nearest) continue;
+    nearest = reach;
+    best = { on, face: { x: 0 - dx, y: 0, z: 0 - dz }, cell, look };
+  }
+  return best;
+}
+
+/** Whether there is a wall for it at the end of this fall. */
+function wallAhead(bot: Bot, item: string): boolean {
+  const land = findLandingBelow(bot);
+  const steps = land ? stepsDown(bot, land.standY) : [];
+  return steps.some((end, i) => i > 0 && onWall(bot, steps[i - 1]!, end, land!.standY, item === "vine") !== null);
+}
+
+/** Empties the bucket or puts the block down. Water goes where the bot looks. */
+function put(bot: Bot, method: FallMethod, { on, face, look }: Click) {
   try {
-    const block = method === "powder_snow" ? bot.blockAt(v3(on.x, on.y, on.z)) : null;
+    const block = method === "water" ? null : bot.blockAt(v3(on.x, on.y, on.z));
     if (block) {
       const placing = bot as unknown as { _genericPlace(block: unknown, face: unknown, how: object): Promise<unknown> };
-      void placing._genericPlace(block, v3(0, 1, 0), { delta: v3(0.5, 1, 0.5), forceLook: "ignore", swingArm: "right" }).catch(() => {});
+      void placing._genericPlace(block, v3(face.x, face.y, face.z), { delta: v3(look.x - on.x, look.y - on.y, look.z - on.z), forceLook: "ignore" }).catch(() => {});
+      bot.swingArm("right");
       return;
     }
     bot.activateItem(false);
@@ -2324,6 +2142,42 @@ function emptyBucket(bot: Bot, method: FallMethod, on: { x: number; y: number; z
   } catch {
     /* */
   }
+}
+
+/** The state a block has once it is put down on that side of another; null for water, which nobody lands on. */
+function stateOf(bot: Bot, name: string, face: Cell): number | null {
+  const kind = name === "water" ? undefined : bot.registry.blocksByName[name];
+  if (!kind) return null;
+  if (name !== "ladder") return kind.defaultState ?? null;
+  // the one that hangs on the side that was clicked
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Block = require("prismarine-block")(bot.registry) as { fromStateId(state: number, biome: number): { shapes: number[][]; getProperties(): Record<string, unknown> } };
+  for (let state = kind.maxStateId!; state >= kind.minStateId!; state--) {
+    const block = Block.fromStateId(state, 0);
+    const [x0 = 0, , z0 = 0, x1 = 1, , z1 = 1] = block.shapes[0] ?? [];
+    if (!block.getProperties().waterlogged && (x0 + x1 - 1) * face.x + (z0 + z1 - 1) * face.z < -0.5) return state;
+  }
+  return null;
+}
+
+/**
+ * As in the game a block stands in the bot's own world from the click on, and the next step already lands on it. The
+ * answer of the server would come too late for that. Returns what to call once it is known whether it was put down.
+ */
+function foresee(bot: Bot, cell: Cell, state: number | null): (placed: boolean) => void {
+  const at = v3(cell.x, cell.y, cell.z);
+  const { world } = bot as unknown as { world?: { setBlockStateId?(at: unknown, state: number): void } };
+  const was = bot.blockAt(at)?.stateId;
+  if (state === null || was === undefined || !world?.setBlockStateId) return () => {};
+  world.setBlockStateId(at, state);
+  let heard = false;
+  const word = `blockUpdate:${at}`;
+  const listen = () => void (heard = true);
+  bot.on(word as never, listen as never);
+  return (placed) => {
+    bot.removeListener(word as never, listen as never);
+    if (!placed && !heard && bot.blockAt(at)?.stateId === state) world.setBlockStateId!(at, was);
+  };
 }
 
 /** How long the server may take to say what became of a click: the way there and back, a step of the bot and two of its own. */

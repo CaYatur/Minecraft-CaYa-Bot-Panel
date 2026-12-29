@@ -10,7 +10,7 @@ import { ensureMovement, runFollow, runGoto, stopMovement, tryPassNearbyDoor } f
 import { stopInPlace } from "../../core/protocolCompat";
 import { stepLookAtEntity } from "../movement/look";
 import { isCalm, isHostileMob, isPlayerEntity } from "./mobs";
-import { aimBow, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling, safeStep } from "./tactics";
+import { aimBow, bestAim, GoalAway, isCreeper, isDrawing, isFlier, isShooter, isSwelling, safeStep, wasTeleported } from "./tactics";
 import {
   canPress,
   distanceEyeToEntity,
@@ -36,7 +36,6 @@ const HUNTER_TICK_MS = 500;
 // caya-combat-mlg-stability-v2: erişilemeyen/ışınlmainn target bekçisi.
 const caya_combat_mlg_stability_v2_combat = true;
 const UNREACHABLE_TARGET_TTL_MS = 15_000;
-const TARGET_TELEPORT_DELTA = 8;
 const APPROACH_STALL_RETRY_MS = 3_500;
 const APPROACH_STALL_ABORT_MS = 7_500;
 
@@ -1281,6 +1280,7 @@ getRuntime(): CombatRuntime {
       const started = Date.now();
       const maxMs = 5 * 60_000;
       let lastAttackPos: Vec3 | null = null;
+      let lastAttackAt = 0;
 
       while (!token.cancelled && Date.now() - started < maxMs) {
         const fleeAt = hunterCfg?.enabled ? (hunterCfg.fleeAtHealth ?? 5) : (this.cfg().fleeAtHealth ?? 6);
@@ -1317,12 +1317,13 @@ getRuntime(): CombatRuntime {
         const feetDist = bot.entity.position.distanceTo(entity.position);
         report({ done: 0, total: Math.max(1, Math.round(dist)), label: `${playerName} · ${dist.toFixed(1)} blocks` });
 
-        if (lastAttackPos && entity.position.distanceTo(lastAttackPos) >= TARGET_TELEPORT_DELTA) {
+        if (lastAttackPos && wasTeleported(entity.position.distanceTo(lastAttackPos), Date.now() - lastAttackAt)) {
           this.log().info(`Target teleported — attack dropped`, `${playerName} jump ${entity.position.distanceTo(lastAttackPos).toFixed(1)}m`);
           this.markTargetUnreachable(entity, "teleported", 8_000);
           break;
         }
         lastAttackPos = entity.position.clone();
+        lastAttackAt = Date.now();
         if (feetDist > chase || dist > chase) {
           this.log().info(`Target beyond ${chase} blocks — chase abandoned`);
           break;
@@ -1689,6 +1690,55 @@ getRuntime(): CombatRuntime {
     return steps > 0;
   }
 
+  /**
+   * Straight after a player over open ground. A way ends where they were when it was made, and at the end of each
+   * the bot stood for a moment: it never caught up with somebody who went on. False: no step was made.
+   */
+  private async runAfter(e: Entity, reach: number, token: TaskToken, better?: () => boolean): Promise<boolean> {
+    const bot = this.requireBot();
+    const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
+    const line = () => {
+      const { x, y, z } = bot.entity.position;
+      const [dx, dz] = [e.position.x - x, e.position.z - z];
+      const apart = Math.hypot(dx, dz);
+      return { apart, up: e.position.y - y, ux: dx / (apart || 1), uz: dz / (apart || 1) };
+    };
+    const open = ({ apart, up, ux, uz }: ReturnType<typeof line>) =>
+      apart < 16 && Math.abs(up) < 1.3 && !(bot.entity as unknown as { isInWater?: boolean }).isInWater && (!bot.entity.onGround || safeStep(at, bot.entity.position, ux, uz, Math.min(2.4, Math.max(0.6, apart))));
+    if (!bot.entity.onGround || !open(line()) || !hasLineOfSight(bot, e)) return false;
+    bot.pathfinder.setGoal(null);
+    const epoch = this.instance.controlEpoch;
+    const started = Date.now();
+    let from = bot.entity.position.clone();
+    let checkedAt = started;
+    let last = e.position.clone();
+    try {
+      while (!token.cancelled && !this.deadPaused && this.instance.controlEpoch === epoch && Date.now() - started < 5_000) {
+        const way = line();
+        if (e.isValid === false || inMeleeRange(bot, e, reach) || !open(way) || isSwelling(e, bot.version)) break;
+        if (wasTeleported(e.position.distanceTo(last), 50)) break;
+        last = e.position.clone();
+        if (Date.now() - checkedAt >= 250) {
+          checkedAt = Date.now();
+          // against a corner beside the line
+          if (bot.entity.position.distanceTo(from) < 0.4) break;
+          from = bot.entity.position.clone();
+          if (better?.() || !hasLineOfSight(bot, e) || this.mustBlock(e) || this.aboutToShoot() || this.chooseSwingTarget(e) !== e) break;
+        }
+        const aim = bestAim(bot.entity.position.offset(0, 1.62, 0), e).minus(bot.entity.position.offset(0, 1.62, 0));
+        const turn = Math.atan2(-aim.x, -aim.z) - bot.entity.yaw;
+        const off = Math.atan2(Math.sin(turn), Math.cos(turn));
+        void bot.look(bot.entity.yaw + Math.max(-0.7, Math.min(0.7, off)), Math.atan2(aim.y, Math.hypot(aim.x, aim.z)), true);
+        bot.setControlState("forward", Math.abs(off) < 1);
+        bot.setControlState("sprint", Math.abs(off) < 1);
+        await sleep(50);
+      }
+    } finally {
+      for (const key of ["forward", "sprint"] as const) bot.setControlState(key, false);
+    }
+    return true;
+  }
+
   /** Behind the shield, facing it, until the arrow is over or the fuse is out. */
   private async block(e: Entity, token: TaskToken): Promise<void> {
     const bot = this.requireBot();
@@ -1857,6 +1907,7 @@ getRuntime(): CombatRuntime {
     let hits = 0;
     let lastWeaponCheck = 0;
     let lastSeenPos: Vec3 | null = initial?.position?.clone?.() ?? null;
+    let lastSeenAt = t0;
 
     try {
       while (!token.cancelled && Date.now() - t0 < 120_000) {
@@ -1901,12 +1952,13 @@ getRuntime(): CombatRuntime {
         }
 
         const dist = bot.entity.position.distanceTo(entity.position);
-        if (lastSeenPos && entity.position.distanceTo(lastSeenPos) >= TARGET_TELEPORT_DELTA) {
+        if (lastSeenPos && wasTeleported(entity.position.distanceTo(lastSeenPos), Date.now() - lastSeenAt)) {
           this.log().info("Target teleported — defense dropped", `${label} jump ${entity.position.distanceTo(lastSeenPos).toFixed(1)}m`);
           this.markTargetUnreachable(entity, "teleported", 8_000);
           break;
         }
         lastSeenPos = entity.position.clone();
+        lastSeenAt = Date.now();
         if (dist > chase) {
           this.log().info("Attacker left range — chase abandoned", `${dist.toFixed(1)}>${chase}`);
           break;
@@ -2293,6 +2345,8 @@ getRuntime(): CombatRuntime {
       (typeof entity.id === "number" ? bot.entities[entity.id] : undefined) ?? entity;
     let lastBotPos = bot.entity.position.clone();
     let lastTargetPos = tracked.position.clone();
+    let lastTargetAt = Date.now();
+    let ranAt = 0;
     let bestDistance = bot.entity.position.distanceTo(tracked.position);
     let lastProgressAt = Date.now();
     let routeRetried = false;
@@ -2346,7 +2400,7 @@ getRuntime(): CombatRuntime {
         const targetJump = live.position.distanceTo(lastTargetPos);
 
         // Admin TP: drop immediately. Do not wait for chaseLimit — GoalFollow would path 1000m.
-        if (targetJump >= TARGET_TELEPORT_DELTA) {
+        if (wasTeleported(targetJump, now - lastTargetAt)) {
           this.markTargetUnreachable(live, "target teleported (" + targetJump.toFixed(1) + " blocks)", 8_000);
           break;
         }
@@ -2464,8 +2518,15 @@ getRuntime(): CombatRuntime {
           /* bakış zorunlu değil */
         }
 
+        if (isPlayerEntity(live) && now - ranAt > 1_000 && (await this.runAfter(live, reach, token, better))) {
+          lastProgressAt = ranAt = Date.now();
+          if (!inMeleeRange(bot, live, reach)) setFollowGoal(live);
+          else ranAt = 0;
+          noPathSince = 0;
+        }
         lastTargetPos = live.position.clone();
-        await sleep(80);
+        lastTargetAt = Date.now();
+        await sleep(inMeleeRange(bot, live, reach) ? 0 : 80);
       }
     } catch (error) {
       this.log().debug("Approach failed", error instanceof Error ? error.message : String(error));

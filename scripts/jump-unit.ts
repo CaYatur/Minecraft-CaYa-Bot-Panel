@@ -958,6 +958,30 @@ async function main() {
   }
 
   {
+    // The one it follows falls over an edge: the route finder has no way on, and does not let go of the keys.
+    const ends = [];
+    for (const at of [-3.5, -2.5, -1.6, -1, -0.4]) {
+      const bot = botIn(row(-14, 0), [-12.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      const leader = { isValid: true, position: new Vec3(0.5, 64, 0.5) };
+      live.pathfinder.setMovements(new Movements(bot as never));
+      live.pathfinder.setGoal(new goals.GoalFollow(leader as never, 1), true);
+      let fastest = 0;
+      for (let t = 0; t < 160; t++) {
+        tick();
+        live.emit("physicsTick");
+        const { x } = live.entity.position;
+        if (x < at) fastest = Math.max(fastest, live.entity.velocity.x);
+        else if (leader.position.y > 20) leader.position = new Vec3(2.5, leader.position.y - 3, 0.5);
+      }
+      ends.push([at, fastest, live.entity.position.y] as const);
+    }
+    assert("a bot does not run over an edge after somebody who fell", ends.every(([, v, y]) => v > 0.1 && y === 64), JSON.stringify(ends));
+  }
+
+  {
     // The route finder takes the block in hand in every step and clicks after that, also when its way is gone by then.
     const bot = botIn(run, [0.5, 0, 0.5]);
     const { live } = alive(bot);
