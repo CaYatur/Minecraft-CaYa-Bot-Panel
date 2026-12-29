@@ -62,6 +62,10 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Adventure mode.** Ways led through blocks the bot is not allowed to break there, and it stood in front of them. They go round now.
 - **One bot builds faster.** It finishes one end of a layer before it goes to the other and walks on until a temporary block is in reach. The 447-block house takes one bot about two and a half minutes, also on a server with an anti-cheat, where most of its blocks used to be missing.
 - **Several mobs around a guarded player**: the bot beat one to death while the others went on hitting the player. It gives each of them one blow first, which turns them on the bot, and then finishes them. Three zombies do less than half the damage they did.
+- **Guarding against players.** An attacker who ran eight blocks between two blows was taken for one who had been teleported, and the bot stood next to them for eight seconds without a blow. It goes on now, and stays with an attacker who is after the guarded player.
+- **Running after a player.** The bot stopped for a moment at the end of each short way and never caught up. Over open ground it runs straight after them now, and hits somebody who runs to and fro about ten times in 20 seconds instead of once at most.
+- **Over the edge after somebody else.** When the player it followed or fought fell off an edge, the bot kept running and fell after them. It stops at the edge now.
+- **Jumps off ice, soul sand and honey** from the last bit of the block's edge (1.20 and later) fell short or were taken back by the server.
 - **Digging on a server that lags.** When the server or the line stood still for a moment, it dropped digs without a word, and the bot saw air where a block still stood. It hears what became of its digs now, and digs those blocks again.
 - **Protected land and refused blocks.** Where the server takes every block back, *Go to* clicked on for a minute and more in front of a jump it can make, or fell. After three refusals in a row it looks for a way without blocks.
 - **The parkour action** could end in the middle of a jump when its time ran out. It lands first.

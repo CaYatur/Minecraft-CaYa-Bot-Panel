@@ -3193,7 +3193,9 @@ export function installParkourKick(instance: BotInstance): void {
   let declined: { key: string; until: number } | null = null;
   // a full route, or only pathfinder's best guess (still searching / no route found)
   let pathComplete = false;
+  let searching = false;
   bot.on("path_update", (r: { status?: string; path?: Node[] }) => {
+    searching = r.status === "partial";
     path = r.path ?? null;
     pathComplete = r.status === "success";
     still = 0;
@@ -3273,9 +3275,26 @@ export function installParkourKick(instance: BotInstance): void {
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     if (slidesOff(bot)) brake(bot);
   };
+  /** Pathfinder had a way in this step or an earlier one, and pressed the keys for it. */
+  let led = false;
+  /**
+   * It does not let go of them when its goal moves and there is no way on: the bot ran on as it was
+   * and followed somebody who had fallen over an edge.
+   */
+  const wayGone = () => {
+    if (bot.pathfinder.isMoving()) return void (led = true);
+    if (!led) return;
+    if (!bot.pathfinder.goal || !bot.getControlState("forward") || busy || parkourLocks.has(bot)) return void (led = false);
+    if (!bot.entity?.onGround || (bot.entity as { isInWater?: boolean }).isInWater) return;
+    // while it still thinks the bot goes on, as far as there is ground
+    if (path && !searching ? path.length > 0 : !slidesOff(bot)) return;
+    led = false;
+    brake(bot);
+  };
   bot.on("physicsTick", () => {
     try {
       hopLater();
+      wayGone();
       if (rolling) stayOn();
       if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
         still = 0;
