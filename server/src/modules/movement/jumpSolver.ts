@@ -892,13 +892,13 @@ export class JumpSolver {
 
   /**
    * Where the bot comes down when it goes on towards a spot like this, null when it falls far
-   * below. `letGo`: without a key as soon as it passes the spot, else on towards `next`.
+   * below. `letGo`: without a key as soon as it passes the spot (in the air: from now on), else on towards `next`.
    */
   comesDown(from: Moving, to: Point, keys: { jump: boolean; sprint: boolean }, letGo: boolean, next: Point = to): Point | null {
     const s = this.st;
     this.begin({ start: from.pos, yaw: from.yaw, stride: STILL, lip: from.pos, score: 0, moving: from }, from.pos);
     let yaw = from.yaw;
-    let passed = false;
+    let passed = letGo && !from.onGround;
     for (let t = 0; t < 60; t++) {
       const { x, y, z } = s.pos;
       passed ||= Math.abs(to.x - x) <= 0.35 && Math.abs(to.z - z) <= 0.35 && Math.abs(to.y - y) < 1;

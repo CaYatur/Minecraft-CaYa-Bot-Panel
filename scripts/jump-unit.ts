@@ -373,6 +373,18 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
     const solver = new JumpSolver(botIn(steps, [2.5, 1, 0.5]) as never, calm.pos);
     const down = solver.comesDown(calm, at(2), { jump: true, sprint: true }, true);
     assert("one that lands is left alone", down !== null && Math.abs(down.y - 66) < 0.01, JSON.stringify(down));
+    // the way changed in the middle of the jump: the keys are up already, long before the landing
+    const middle: Moving = { pos: { x: 2.043, y: 65.001, z: 0.5 }, vel: { x: 0.216, y: 0.165, z: 0 }, yaw: -Math.PI / 2, onGround: false };
+    const ground: Cell[] = [...row(-4, 0), ...far(4, -2)];
+    const back = { x: 4.5, y: 63, z: 0.5 };
+    const flight = new JumpSolver(botIn(ground, [0.5, 0, 0.5]) as never, middle.pos);
+    assert(
+      "a jump whose keys were let go halfway does not count as one that lands",
+      flight.comesDown(middle, back, { jump: false, sprint: true }, false) !== null && flight.comesDown(middle, back, { jump: false, sprint: true }, true) === null
+    );
+    const rest = flight.solveMoving(middle, back);
+    const r = rest && replay(botIn(ground, [0.5, 0, 0.5]), rest, false, middle);
+    assert("and is flown to its end", r !== null && r.ground && Math.abs(r.y + 1) < 0.01 && r.x > 3.7 && r.fair && r.off < 1e-9, JSON.stringify(r));
   }
 
   // what no player can jump is not offered
