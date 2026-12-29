@@ -645,27 +645,52 @@ async function temporaryBlocks() {
   ]);
 }
 
+/** From inside a corner is seen past the blocks beside it only. Once both stand the bot has to walk out and around for it. */
+async function corners() {
+  const line = (n: number) => Array.from({ length: n }, (_, i) => i);
+  // three high, with a doorway; where the bot starts
+  const rooms: Array<[number, number, number, number]> = [[5, 5, 3, 3], [6, 5, 2, 2], [7, 6, 2, 0], [9, 5, 2, 2]];
+  const seen = await Promise.all(
+    rooms.map(async ([nx, nz, sx, sz]) => {
+      const w = fakeWorld({ strict: true, items: { oak_planks: 200, dirt: 16 } });
+      const plan: PlannedBlock[] = line(3).flatMap((dy) =>
+        line(nx).flatMap((dx) => line(nz).filter((dz) => (dx % (nx - 1) === 0 || dz % (nz - 1) === 0) && (dx !== 2 || dz || dy > 1)).map((dz) => ({ dx, dy, dz, name: "oak_planks" })))
+      );
+      let outside = 0;
+      w.bot.on("blockUpdate", () => {
+        const { x, z } = w.bot.entity.position;
+        if (x < 0 || x > nx || z < 0 || z > nz) outside++;
+      });
+      w.bot.entity.position = new Vec3(sx + 0.5, 64, sz + 0.5);
+      w.order(plan);
+      await w.finish(40_000);
+      return `${w.wrong(plan).length} of ${plan.length} wrong, ${outside} from outside`;
+    })
+  );
+  assert("four walls go up from inside, with their corners", seen.every((t) => /^0 .* 0 from/.test(t)), seen.join(" | "));
+}
+
 /** A roof is built from below: what is over the walls goes in before the blocks beside it hide it. */
 async function roofs() {
   const line = (n: number) => Array.from({ length: n }, (_, i) => i);
-  // the walls stand, there is no door, and the bot is inside
-  const rooms: Array<[number, number, number, number]> = [[5, 5, 2, 3], [6, 6, 4, 4], [7, 5, 2, 3], [8, 6, 6, 4]];
+  // the walls stand, there is no door, and the bot is inside; the last ones with the corners of the roof
+  const rooms: Array<[number, number, number, number, number, 2 | 3]> = [[5, 5, 3, 2, 3, 2], [6, 6, 3, 4, 4, 2], [7, 5, 3, 2, 3, 2], [8, 6, 3, 6, 4, 2], [8, 6, 3, 2, 2, 3], [6, 5, 5, 1, 3, 3], [7, 7, 6, 1, 3, 3]];
   const left = await Promise.all(
-    rooms.map(async ([nx, nz, x, z]) => {
-      const w = fakeWorld({ strict: true, items: { oak_planks: nx * nz, dirt: 16 } });
+    rooms.map(async ([nx, nz, high, x, z, walls]) => {
+      const w = fakeWorld({ strict: true, items: { oak_planks: nx * nz, dirt: 24 } });
       const cells = line(nx).flatMap((dx) => line(nz).map((dz) => ({ dx, dz, walls: Number(dx % (nx - 1) === 0) + Number(dz % (nz - 1) === 0) })));
-      for (const c of cells) for (const y of [64, 65, 66]) if (c.walls) w.set(c.dx, y, c.dz, "stone_bricks");
-      const plan: PlannedBlock[] = cells.filter((c) => c.walls < 2).map(({ dx, dz }) => ({ dx, dy: 3, dz, name: "oak_planks" }));
+      for (const c of cells) for (const y of line(high)) if (c.walls) w.set(c.dx, 64 + y, c.dz, "stone_bricks");
+      const plan: PlannedBlock[] = cells.filter((c) => c.walls < walls).map(({ dx, dz }) => ({ dx, dy: high, dz, name: "oak_planks" }));
       w.bot.entity.position = new Vec3(x + 0.5, 64, z + 0.5);
       w.order(plan);
-      await w.finish(40_000);
+      await w.finish(60_000);
       return `${w.wrong(plan).length} of ${plan.length}`;
     })
   );
-  assert("the roof of a room without a door is finished from inside", left.every((t) => t.startsWith("0 ")), `left over: ${left.join(", ")}`);
+  assert("the roof of a room without a door is finished from inside", left.slice(0, 4).every((t) => t.startsWith("0 ")), `left over: ${left.join(", ")}`);
+  assert("... with its corners, which are seen from inside only as long as one side of them is open", left.slice(4).every((t) => t.startsWith("0 ")), `left over: ${left.join(", ")}`);
 }
 
-/** Where the server takes back what the bot does, and where the world ends. */
 /** Water is poured when its rim stands and before there is a lid on it, and into every cell the plan wants a source in. */
 async function pools() {
   const cells = (y: number) => [0, 1, 2, 3, 4].flatMap((dx) => [0, 1, 2, 3, 4].map((dz) => ({ dx, dy: y, dz, rim: dx % 4 === 0 || dz % 4 === 0 })));
@@ -692,6 +717,7 @@ async function pools() {
   );
 }
 
+/** Where the server takes back what the bot does, and where the world ends. */
 async function notAllowed() {
   const wall = [0, 1, 2].flatMap((dy) => [0, 1, 2, 3, 4, 5, 6, 7].map((dx) => ({ dx, dy, dz: 0, name: "stone_bricks" }))) as PlannedBlock[];
   const say = (w: ReturnType<typeof fakeWorld>) => `${w.service.getRuntime().phase}: ${w.service.getRuntime().label} / ${w.service.getRuntime().error}`;
@@ -1594,6 +1620,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await corners();
   await roofs();
   await pools();
   await notAllowed();

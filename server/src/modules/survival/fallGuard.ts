@@ -314,6 +314,8 @@ export class FallGuardService {
   private steerYaw: number | null = null;
   /** Scaffolding catches nobody who lands on it, but whoever sneaks comes down through it slowly. */
   private sneaking = false;
+  /** the highest point of the last jump on slime */
+  private top = Infinity;
   /** when the bot last came up or down */
   private lastY = 0;
   private movedAt = 0;
@@ -434,7 +436,8 @@ export class FallGuardService {
   private async tick() {
     const bot = this.bot;
     if (!bot || this.instance.status !== "online" || !bot.entity) return;
-    if (this.sneaking && ((bot.entity.velocity?.y ?? 0) > -0.3 || isEffectivelyGrounded(bot))) this.sneak(bot, false);
+    if (this.endsJumping(bot)) this.sneak(bot, true);
+    else if (this.sneaking && ((bot.entity.velocity?.y ?? 0) > -0.3 || isEffectivelyGrounded(bot))) this.sneak(bot, false);
     const cfg = this.cfg();
     if (!cfg.enabled) {
       if (this.state.falling || this.state.active) {
@@ -831,6 +834,20 @@ private async tryEquipTotem(bot: Bot) {
     }
   }
 
+  /**
+   * Slime throws the bot up again and again, for up to a quarter of a minute. Who sneaks is not thrown up but hurt like
+   * on stone. That is nothing out of three blocks, so on the first jump that is no higher the bot comes to stand.
+   */
+  private endsJumping(bot: Bot): boolean {
+    const job = this.recoverJobs.find((j) => j.method === "slime");
+    const { y } = bot.entity.position;
+    const { y: vy } = bot.entity.velocity;
+    if (!job) this.top = Infinity;
+    else if (vy > 0) this.top = y;
+    if (!job || vy > 0 || y < job.y + 0.99 || this.top > job.y + 3.7) return false;
+    return feetInColumn(bot, job.x, job.z) && bot.blockAt(v3(job.x, job.y, job.z))?.name === job.blockName;
+  }
+
   /** Holds the sneak key on the way down through scaffolding, and lets go of it. */
   private sneak(bot: Bot, on: boolean) {
     if (this.sneaking === on) return;
@@ -1219,12 +1236,7 @@ private async tryEquipTotem(bot: Bot) {
       await nextStep(bot);
       bot.activateItem(false);
       bot.usingHeldItem = false;
-      let settle = (_gone: boolean) => {};
-      if (method === "powder_snow") {
-        // as in the game the snow holds the bot for one more step, whenever the server answers
-        await nextStep(bot);
-        if (!full()) settle = foresee(bot, block.position, 0);
-      }
+      const settle = method === "powder_snow" ? await melt(bot, block.position) : () => {};
       // a second click before the answer would pour it out again
       for (const until = Date.now() + answerMs(bot); Date.now() < until && !full(); ) await sleep(10);
       settle(full());
@@ -1249,6 +1261,8 @@ private async tryEquipTotem(bot: Bot) {
         if (bot.digTime(block) > 5_000) return "lost";
         if (job.away) await stepAside(bot, job, job.away);
         if (!bot.canDigBlock(block)) return false;
+        // slime is gone with the click, but from the bot's own world a moment later: no step in between
+        await nextStep(bot);
         await bot.dig(block, true);
       } catch {
         return false;
@@ -2178,6 +2192,35 @@ function foresee(bot: Bot, cell: Cell, state: number | null): (placed: boolean) 
     bot.removeListener(word as never, listen as never);
     if (!placed && !heard && bot.blockAt(at)?.stateId === state) world.setBlockStateId!(at, was);
   };
+}
+
+/**
+ * As in the game the snow that went into the bucket holds the bot for one more step, whenever the server answers. Then
+ * it is gone from the bot's own world too. Returns what to call once it is known whether the server took it away.
+ */
+async function melt(bot: Bot, cell: Cell): Promise<(gone: boolean) => void> {
+  const at = v3(cell.x, cell.y, cell.z);
+  const { world } = bot as unknown as { world?: { setBlockStateId?(at: unknown, state: number): void } };
+  const snow = bot.blockAt(at)?.stateId;
+  const word = `blockUpdate:${at}`;
+  let heard = false;
+  const stay = (_was: unknown, now: Seen) => {
+    if (heard || snow === undefined || now?.name === "powder_snow") return;
+    heard = true;
+    world?.setBlockStateId?.(at, snow);
+  };
+  let settle: ((gone: boolean) => void) | undefined;
+  const free = () => {
+    bot.removeListener(word as never, stay as never);
+    settle ??= foresee(bot, cell, 0);
+  };
+  bot.on(word as never, stay as never);
+  // inside the step: a computer that is behind takes the next one right after it
+  bot.once("physicsTick", free);
+  await nextStep(bot);
+  bot.removeListener("physicsTick", free);
+  free();
+  return (gone) => settle!(gone || heard);
 }
 
 /** How long the server may take to say what became of a click: the way there and back, a step of the bot and two of its own. */
