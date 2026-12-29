@@ -858,6 +858,7 @@ async function main() {
     const compute = search.compute;
     const plain = [-3, -2, -1, 0, 1, 2, 3].flatMap((z) => row(-3, 12, -1, z));
     const tower = (high: number) => Array.from({ length: high }, (_, y): Cell => [8, y, 0]);
+    let allowPlace = false;
     /** Follows for `secs`; `then` happens at `at` seconds, `off` says how long the bot took to move after it. */
     const below = async (cells: Cell[], high: number, secs: number, at = 99, then?: (bot: ReturnType<typeof botIn>, player: { position: Vec3 }) => void, each?: (now: number, player: { position: Vec3 }) => void) => {
       const bot = botIn(cells, [0.5, 0, 0.5]);
@@ -880,7 +881,7 @@ async function main() {
         out.pauses.push(+pause);
         out.from = Math.min(out.from, live.entity.position.x);
       };
-      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug, info: quiet, warn: quiet }) } as never;
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug, info: quiet, warn: quiet }) } as never;
       const token = { cancelled: false };
       mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
       let ended = false;
@@ -919,12 +920,29 @@ async function main() {
       (b as unknown as EventEmitter).emit("blockUpdate", was, b.blockAt(at));
     };
     const scene = [...plain, ...tower(2)];
-    const grown = "1,2,4,8";
     const still = await below(scene, 2, 45, 44.5);
-    assert("below a player who cannot be reached the searches get rarer", still.pauses.slice(0, 5).join() === `${grown},8` && still.off < 0, JSON.stringify(still));
-    assert("but only at the place nearest to them", still.from > 7 && still.began.filter((t) => t < 3).length > 6, JSON.stringify(still));
+    const during = (r: { began: number[] }, from: number, to: number) => r.began.filter((t) => t >= from && t < to).length;
+    assert("below a player who cannot be reached the searches get rarer", still.pauses.join() === "1,2,4,8" && during(still, 5.4, 32) <= 4 && during(still, 32, 44) >= 4 && still.off < 0, JSON.stringify(still));
+    assert("but only at the place nearest to them", still.from > 7 && during(still, 0, 3) > 6, JSON.stringify(still));
+    const hops = await below([...plain, ...tower(4)], 4, 40, 99, undefined, (now, p) => p.position.set(8.5, 68 + ([0, 0.42, 0.75, 1, 1.17, 1.25, 1.25, 1.17, 1.02, 0.79, 0.48, 0.1][Math.round(now * 20) % 13] ?? 0), 0.5));
+    assert("also when they hop on the spot", hops.pauses.join() === "1,2,4" && during(hops, 5.4, 32) <= 4, JSON.stringify(hops));
+    allowPlace = true;
+    const empty = await below(scene, 2, 20);
+    allowPlace = false;
+    assert("nor is a bridge looked for without a block to build it with", empty.pauses.join() === "1,2,4" && during(empty, 0, 20) <= during(still, 0, 20) + 1, JSON.stringify(empty));
     const step = await below(scene, 2, 28, 22, (_, p) => p.position.set(9.5, 64, 0.5));
-    assert("a step of the player to a place that can be reached is answered within a second", step.pauses.join() === `${grown},8` && step.off >= 0 && step.off <= 1.2 && step.x > 8.7, JSON.stringify(step));
+    assert("a step of the player to a place that can be reached is answered within a second", step.pauses.join() === "1,2,4" && step.off >= 0 && step.off <= 1.2 && step.x > 8.7, JSON.stringify(step));
+    // down the back of the tower, behind a wall with one end far off
+    const long = [-24, -23, -22, -21, -20, -19, -18, -17, -16, -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3].flatMap((z) => row(-3, 12, -1, z));
+    const fence = Array.from({ length: 27 }, (_, i) => i - 23).flatMap((z): Cell[] => [[9, 0, z], [9, 1, z], [9, 2, z]]);
+    const detour = await below([...long, ...fence, ...tower(4)], 4, 40, 22, (_, p) => p.position.set(10.5, 65.5, 0.5), (now, p) => now > 22.5 && p.position.set(10.5, 64, 0.5));
+    assert("a long way round to such a place is found after the pause", detour.off >= 0 && detour.off <= 9 && detour.x > 9.5, JSON.stringify(detour));
+    // two rooms, and somebody opens a door between them far from both
+    const room = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].flatMap((z) => row(-1, 19, -1, z));
+    for (let z = -9; z < 19; z++) room.push([9, 0, z], [9, 1, z], [9, 2, z]);
+    const open: Cell[] = [[9, 0, 12, "air"], [9, 1, 12, "air"]];
+    const door = await below(room, 0, 45, 22, (b) => open.forEach((c) => place(c)(b)), (_, p) => p.position.set(19.5, 64, 0.5));
+    assert("so is one that opens far from both", door.pauses.length > 0 && door.off >= 0 && door.off <= 9 && door.x > 16, JSON.stringify(door));
     const away = await below([...plain, ...tower(4)], 4, 28, 22, (_, p) => p.position.set(10.5, 64, 2.5));
     assert("a player who goes further away is followed at once", away.off >= 0 && away.off <= 0.3 && away.x > 9, JSON.stringify(away));
     const stair = await below(scene, 2, 28, 22, place([7, 0, 0]));
@@ -945,26 +963,34 @@ async function main() {
     const p = new Patience(() => now);
     const [bot, player] = [new Vec3(0.5, 64, 0.5), new Vec3(4.5, 68, 0.5)];
     const block = (name: string, x = 4, y = 67) => Object.assign(Block.fromStateId(registry.blocksByName[name].defaultState, 0), { position: new Vec3(x, y, 0) });
-    const round = (guess = 5) => {
-      p.aim(player, true);
+    const round = (guess = 5, able = "", all = true) => {
+      p.aim(player, true, able);
       now += 100;
-      return p.rest(bot, player, guess);
+      return p.rest(bot, player, guess, all);
     };
-    const wait = (ms: number, b = bot, q = player) => {
+    const wait = (ms: number, b = bot, q = player, able = "") => {
       now += ms;
-      return p.next(b, q);
+      return p.next(b, q, () => able);
     };
-    const grow = [round(), wait(900), wait(200), round(), wait(1900), wait(200), round(), wait(4100), round(), wait(8100), round()];
-    assert("the pauses are 1, 2, 4 and 8 seconds", grow.join() === "1,wait,round,2,wait,round,4,round,8,round,8", grow.join());
+    const grow = [round(), wait(900), wait(200), wait(1800), wait(300), wait(4100), wait(8100), wait(8100), wait(8100), round()];
+    assert("the pauses are 1, 2, 4 and 8 seconds, with a quick look after each and all the searches after half a minute", grow.join() === "1,wait,look,wait,look,look,look,look,round,8", grow.join());
     assert("a search called off starts none", (p.aim(player, true), !new Patience().resting) && wait(100) === "wait" && wait(100, bot.offset(2, 0, 0)) === "round" && !p.resting && round() === 1, String(p.resting));
     p.wake();
     round();
     p.blockChanged(block("stone"), block("cobblestone"), [bot, player]);
     p.blockChanged(block("air"), block("short_grass"), [bot, player]);
-    p.blockChanged(block("air", 30), block("stone", 30), [bot, player]);
-    const same = wait(200);
+    const plain = [wait(200), wait(900)];
+    for (const [was, is] of [["air", "stone"], ["cobweb", "air"], ["air", "vine"]]) {
+      p.blockChanged(block(was!, 90), block(is!, 90), [bot, player]);
+      plain.push(wait(200), wait(8000), round());
+    }
+    assert("a block that is walked differently anywhere brings on all the searches after the pause", plain.join() === "wait,look,wait,round,4,wait,round,8,wait,round,8", plain.join());
     p.blockChanged(block("air"), block("stone"), [bot, player]);
-    assert("only a block near them that is walked differently ends it", same === "wait" && wait(50) === "round" && round() === 1);
+    assert("one near them ends the pause", wait(50) === "round" && round() === 1);
+    p.worldGrew();
+    assert("so does more of the world, or a bot that is able to do more, after the pause", wait(1100) === "round" && round(5, "hurt") === 2 && wait(2100, bot, player, "hurt") === "look" && wait(4100, bot, player, "well") === "round");
+    p.wake();
+    assert("and so it is while there is still something else to try", round(5, "", false) === 1 && wait(1100) === "round" && round() === 2 && wait(2100) === "look");
     p.wake();
     p.aim(player, true);
     now += 50;
@@ -972,15 +998,28 @@ async function main() {
     now += 50;
     assert("no pause when that happened during the search", p.rest(bot, player, 5) === 0 && !p.resting && round() === 1);
     p.wake();
-    const near = [round(3), round(3), round(3)];
+    const near = [round(3), round(3)];
+    now += 3000;
+    near.push(round(3));
     p.wake();
-    assert("nor while the best guess leads nearer, unless the bot got nowhere with it", near.join() === "0,1,2" && (p.aim(player, true), p.rest(bot.offset(2, 0, 0), player, 2) === 0), near.join());
+    assert("nor while the best guess leads nearer, unless the bot got nowhere with it", near.join() === "0,0,1" && (p.aim(player, true), p.rest(bot.offset(2, 0, 0), player, 2) === 0), near.join());
+    round(5);
+    now += 100;
+    const back = [round(3), p.next(bot.offset(2, 0, 0), player), round(3)];
+    now += 4000;
+    back.push(p.rest(bot, player.offset(0, 0, 2), 3));
+    assert("but a bot that was pushed away, or whose player stands elsewhere, may try again", back.slice(1).join() === "round,0,0", back.join());
+    p.wake();
     round();
-    wait(1100);
-    round(); // two seconds
+    wait(1100); // two seconds now
     const stepped = player.offset(1, 0, 0);
-    const small = [wait(300, bot, stepped), wait(800, bot, stepped), wait(300, bot, stepped), wait(300, bot, player.offset(0, 0, 3.5))];
-    assert("a step of the player gets one quick look, a longer way a new round", small.join() === "wait,look,wait,round", small.join());
+    const small = [wait(300, bot, stepped), wait(800, bot, stepped), wait(300, bot, stepped), wait(700, bot, stepped), wait(300, bot, player.offset(0, 0, 3.5))];
+    assert("a step of the player gets a quick look, then all the searches after the pause, a longer way both at once", small.join() === "wait,look,wait,round,round", small.join());
+    p.wake();
+    round();
+    const hop = [0.42, 1, 1.25, 1.02, 0.1].map((y) => wait(130, bot, player.offset(0, y, 0)));
+    const up = [0.42, 1, 1, 1, 1, 1, 1, 1].map((y) => wait(130, bot, player.offset(0, y, 0)));
+    assert("a hop on the spot is no step, a step up is", hop.join() === "wait,wait,wait,wait,wait" && up.includes("look") !== up.includes("round"), `${hop} ${up}`);
   }
 
   {
