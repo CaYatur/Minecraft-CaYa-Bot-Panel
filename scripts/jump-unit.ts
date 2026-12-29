@@ -12,7 +12,7 @@ import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { Patience } from "../server/src/modules/movement/patience";
-import { ensureMovement, runFollow, runGoto } from "../server/src/modules/movement";
+import { ensureMovement, runFollow, runGoto, runParkourGoto } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -1171,6 +1171,92 @@ async function main() {
     const asked = { mode: "goto", canDig: true, allowPlace: true } as const;
     const may = [rules("survival", { mode: "goto" }), rules("survival", asked), rules("adventure", { mode: "goto" }), rules("adventure", asked)];
     assert("in adventure mode no way leads through a block or over one the bot would have to place", may.join() === "true 1,true 1,false 0,false 0", may.join());
+  }
+
+  {
+    // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number] } = {}) => {
+      const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      const world = bot.scene as Blocks;
+      const dug: string[] = [];
+      const put: string[] = [];
+      let ticks = 0;
+      let first = 0;
+      let ends: ((broken: boolean) => void) | null = null;
+      const change = (at: Vec3, spec: string) => {
+        const was = world.at(at);
+        world.put([at.x, at.y - 64, at.z, spec]);
+        live.emit("blockUpdate", was, world.at(at));
+      };
+      const dirt = { type: registry.itemsByName.dirt.id, name: "dirt", count: opts.dirt ?? 0 };
+      Object.assign(bot, {
+        heldItem: null,
+        inventory: { slots: [], items: () => (dirt.count ? [dirt] : []), emptySlotCount: () => 30 },
+        equip: async () => {},
+        targetDigBlock: null,
+        dig: async (block: { name: string; position: Vec3; digTime(...a: unknown[]): number }) => {
+          await null;
+          first ||= ticks * 50;
+          Object.assign(bot, { targetDigBlock: block });
+          const broken = await new Promise<boolean>((end) => {
+            const timer = setTimeout(() => ends!(true), block.digTime(null, false, false, false, [], {}));
+            ends = (done) => {
+              clearTimeout(timer);
+              ends = null;
+              Object.assign(bot, { targetDigBlock: null });
+              if (done) dug.push(`${block.name} ${block.position}`);
+              if (done) change(block.position, "air");
+              live.emit(done ? "diggingCompleted" : "diggingAborted", block);
+              end(done);
+            };
+          });
+          if (!broken) throw new Error("Digging aborted");
+        },
+        stopDigging: () => ends?.(false),
+        placeBlock: async (on: { position: Vec3 }, face: Vec3) => {
+          dirt.count--;
+          put.push(`${on.position.plus(face)}`);
+          change(on.position.plus(face), "dirt");
+        }
+      });
+      pathfinder(bot as never);
+      const quiet = () => {};
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      const time = ownClock();
+      let there: boolean | undefined;
+      const work = task(instance, to).then(() => (there = true), () => (there = false));
+      for (; ticks < (opts.secs ?? 60) * 20 && there === undefined; ticks++) {
+        tick();
+        live.emit("physicsTick");
+        time.pass(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      const end = { there, secs: ticks / 20, first: first / 1000, dug, put, x: +live.entity.position.x.toFixed(1), y: +(live.entity.position.y - 64).toFixed(1) };
+      Object.assign(instance, { controlEpoch: 1 });
+      for (let i = 0; i < 100 && there === undefined; i++) {
+        time.pass(50);
+        await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      time.end();
+      return end;
+    };
+    const quiet = () => {};
+    const token = () => ({ cancelled: false }) as never;
+    const course = (instance: never, to: Vec3) => runParkourGoto(instance, to.x, to.y, to.z, 1, token(), quiet);
+    const neo = [...row(-6, 0), ...wall(1), ...far(2)];
+    const shut = [...[-2, -1, 0, 1, 2].flatMap((z) => row(-6, 7, -1, z)), ...wall(1, 4, -9, 9)];
+    const goal = new Vec3(4, 64, 0);
+    const neos = [await across(course, neo, goal), await across(course, neo, goal, { dirt: 64 })];
+    assert("the parkour action jumps round a wall and leaves it as it is, with blocks in the bag too", neos.every((r) => r.there === true && !r.dug.length && !r.put.length && r.secs < 8), JSON.stringify(neos));
+    const inside = await across(course, shut, goal);
+    assert("where no jump leads on it digs", inside.there === true && inside.dug.length === 2 && inside.first < 4, JSON.stringify(inside));
+    const wide = [...row(-6, 0), ...row(9, 14)];
+    const bridge = await across(course, wide, new Vec3(11, 64, 0), { dirt: 64, secs: 20 });
+    assert("over a gap too wide for a jump it still builds", bridge.put.length > 0, JSON.stringify(bridge));
+    const off = await across(course, neo, goal, { movement: { allowParkour: false } });
+    assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
   }
 
   {

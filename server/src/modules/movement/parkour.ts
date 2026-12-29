@@ -71,6 +71,9 @@ export function unlockParkour(bot: Bot): void {
 }
 
 /** circular import yok — parkour kendi Movements kurar */
+/** Bots on a course that is to stay as it is: no block broken, none put down. */
+const handsOff = new WeakSet<Bot>();
+
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
   if (!bot || instance.status !== "online") throw new Error("Bot offline");
@@ -78,8 +81,9 @@ function ensureParkourBot(instance: BotInstance): Bot {
   if (!anyBot.pathfinder) bot.loadPlugin(pathfinder);
   const cfg = instance.config.movement;
   const movements = new Movements(bot);
-  const placeOk = cfg.allowPlace !== false && !handsTied(bot);
-  movements.canDig = cfg.canDig !== false && !handsTied(bot);
+  const hands = !handsTied(bot) && !handsOff.has(bot);
+  const placeOk = cfg.allowPlace !== false && hands;
+  movements.canDig = cfg.canDig !== false && hands;
   movements.allowSprinting = cfg.parkourSprint !== false && cfg.allowSprint !== false;
   movements.allowParkour = cfg.allowParkour !== false;
   movements.allow1by1towers = placeOk && Boolean(cfg.allowTower);
@@ -2666,6 +2670,29 @@ export async function runParkourGoto(
 ): Promise<void> {
   const bot = instance.bot;
   if (!bot?.entity) throw new Error("Bot offline");
+  // Digging through the wall in the way of a jump counted as a way, and so did a bridge beside it.
+  // Blocks are touched only where neither a walk nor a jump leads on.
+  const { canDig, allowPlace } = instance.config.movement;
+  const may = !handsTied(bot) && (canDig !== false || allowPlace !== false);
+  if (may && opts?.route && parkourFromMovement(instance.config.movement).enabled) handsOff.add(bot);
+  try {
+    await overTheCourse(instance, bot, x, y, z, range, token, report, opts);
+  } finally {
+    handsOff.delete(bot);
+  }
+}
+
+async function overTheCourse(
+  instance: BotInstance,
+  bot: Bot,
+  x: number,
+  y: number,
+  z: number,
+  range: number,
+  token: TaskToken,
+  report: ProgressFn,
+  opts?: ParkourGotoOpts
+): Promise<void> {
   const cfg = parkourFromMovement(instance.config.movement);
 
   ensureParkourBot(instance);
@@ -2767,8 +2794,17 @@ export async function runParkourGoto(
 
       if (!refreshTarget()) return;
       if (cfg.enabled) {
+        const from = bot.entity.position.clone();
         if (await opts?.route?.(new goals.GoalNear(gx, gy, gz, Math.max(1, range)))) continue;
         if (token.cancelled) break;
+        if (handsOff.has(bot)) {
+          // the search has seen everything, and from here no jump leads on either
+          if (/^(noPath|path timeout)$/.test(msg) && bot.entity && bot.entity.position.distanceTo(from) < 1) {
+            handsOff.delete(bot);
+            attempts--;
+          }
+          continue;
+        }
         if (opts?.liveTarget) {
           const live = {
             get position() {
