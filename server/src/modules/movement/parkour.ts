@@ -2948,8 +2948,10 @@ export function installParkourKick(instance: BotInstance): void {
   /** Steps in which a bot whose keys were let go may still be on the move. */
   let rolling = 0;
   bot.clearControlStates = () => {
-    // a second stop while the first is under way: without its crouch the bot would slide over the edge after all
-    const holdsOn = braking.has(bot) && !parkourLocks.has(bot) && bot.getControlState("sneak") && slidesOff(bot);
+    // A second stop while the first is under way: without its crouch the bot would slide over the edge after
+    // all. (Without speed it may only have been taken away for a moment, see below: the next step tells.)
+    const { x: vx, z: vz } = bot.entity?.velocity ?? { x: 0, z: 0 };
+    const holdsOn = braking.has(bot) && !parkourLocks.has(bot) && bot.getControlState("sneak") && ((!vx && !vz) || slidesOff(bot));
     release();
     if (holdsOn) bot.setControlState("sneak", true);
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
@@ -2976,7 +2978,9 @@ export function installParkourKick(instance: BotInstance): void {
     // somebody has the keys again, or crouches for a reason of his own
     if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
     if (!rolling || !e.onGround) return;
-    if (Math.hypot(e.velocity.x, e.velocity.z) >= 0.05 && slidesOff(bot)) brake(bot);
+    const speed = Math.hypot(e.velocity.x, e.velocity.z);
+    if (!speed && rolling === 59) return; // stopped in this very step: it gets its speed back when the step is over
+    if (speed >= 0.05 && slidesOff(bot)) brake(bot);
     else rolling = 0;
   };
   let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;

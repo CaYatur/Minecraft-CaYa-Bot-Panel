@@ -608,6 +608,21 @@ async function main() {
     assert("a stop also forgets a jump that was only just pressed, a tap still jumps", stopped === 64 && live.entity.position.y > 64.3, `${stopped} ${live.entity.position.y}`);
   }
 
+  /** Where the server checks every step, a stop does not take the speed away. */
+  const keepSpeed = (live: ReturnType<typeof alive>["live"]) => {
+    const clear = live.clearControlStates.bind(live);
+    let was: readonly [number, number, number, number] | null = null;
+    live.clearControlStates = () => {
+      clear();
+      const { position: p, velocity: v } = live.entity;
+      was ??= [p.x, p.z, v.x, v.z];
+      queueMicrotask(() => {
+        if (was && !v.x && !v.z && Math.hypot(p.x - was[0], p.z - was[1]) < 0.75) [p.x, p.z, v.x, v.z] = was;
+        was = null;
+      });
+    };
+  };
+
   {
     // where the server checks every step nothing takes the speed of the jump away when the walk is over
     const letGo = (cells: Cell[]) => {
@@ -646,6 +661,32 @@ async function main() {
       return [x, y, live.getControlState("sneak")] as const;
     });
     assert("a bot that is stopped again and again on ice does not slide over its end", ends.every(([x, y, crouched]) => y === 64 && x > 0.5 && x < 1.3 && !crouched), JSON.stringify(ends));
+    // it arrives in full run and nobody asks for anything more; then somebody stops it where it hangs over the edge
+    const last = [];
+    for (const [ice, again] of [["packed_ice", -1], ["packed_ice", 34], ["blue_ice", -1], ["blue_ice", 34]] as const) {
+      const bot = botIn(row(-12, 0, -1, 0, ice), [-10.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      keepSpeed(live);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      live.pathfinder.setMovements(new Movements(bot as never));
+      live.pathfinder.setGoal(new goals.GoalBlock(0, 64, 0));
+      let after = 0;
+      for (let t = 0; t < 400 && after < 90; t++) {
+        tick();
+        live.emit("physicsTick");
+        if (after || !live.pathfinder.goal) after++;
+        await null;
+        if (after === again) {
+          live.pathfinder.setGoal(null);
+          live.entity.velocity.set(0, live.entity.velocity.y, 0);
+          live.clearControlStates();
+          await null;
+        }
+      }
+      last.push([after, +live.entity.position.x.toFixed(2), live.entity.position.y - 64, live.getControlState("sneak")]);
+    }
+    assert("nor one whose walk ended there, whoever stops it", last.every(([after, x, y, crouched]) => after === 90 && Number(x) > 0.5 && y === 0 && !crouched), JSON.stringify(last));
   }
 
   {
@@ -1263,19 +1304,7 @@ async function main() {
           change(on.position.plus(face), "dirt");
         }
       });
-      if (opts.checked) {
-        // where the server checks every step, a stop does not take the speed away
-        const clear = live.clearControlStates.bind(live);
-        live.clearControlStates = () => {
-          clear();
-          const { position: p, velocity: v } = live.entity;
-          const was = [p.x, p.z, v.x, v.z] as const;
-          queueMicrotask(() => {
-            if (v.x || v.z || Math.hypot(p.x - was[0], p.z - was[1]) > 0.75) return;
-            [p.x, p.z, v.x, v.z] = was;
-          });
-        };
-      }
+      if (opts.checked) keepSpeed(live);
       pathfinder(bot as never);
       const quiet = () => {};
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
