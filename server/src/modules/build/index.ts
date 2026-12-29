@@ -1949,6 +1949,23 @@ export class BuildService {
       });
     };
 
+    /**
+     * From inside, the corner of a wall is seen past the two blocks beside it only, so the second of those waits for
+     * it. Once both stood the bot had to walk out and around the wall for each corner.
+     */
+    const hidesCorner = (job: BuildJob, now: number): boolean => {
+      const p = instance.bot?.entity?.position;
+      if (!p || job.wy > p.y + 2.5 || job.wy < p.y - 0.5) return false;
+      return BESIDE.some(([x, z]) => {
+        const corner = jobAt.get(keyOf(job.wx + x, job.wy, job.wz + z));
+        if (!corner || corner.done || corner.attempts > 2 || corner.retryAt > now + 1_000) return false;
+        const [toX, toZ] = [Math.sign(Math.floor(p.x) - corner.wx), Math.sign(Math.floor(p.z) - corner.wz)];
+        if (!toX || !toZ || (x ? toX !== -x : toZ !== -z)) return false;
+        const other = x ? worldSolid(corner.wx, corner.wy, corner.wz + toZ) : worldSolid(corner.wx + toX, corner.wy, corner.wz);
+        return other && worldSolid(corner.wx, corner.wy - 1, corner.wz) && hasItemFor(corner) && !waitsForNeighbor(corner);
+      });
+    };
+
     /** Place all open jobs already within reach (spatial query, item-grouped). */
     const placeCluster = async (optsPlace?: { stopFirst?: boolean; maxCluster?: number }): Promise<number> => {
       const bot = instance.bot;
@@ -1965,7 +1982,7 @@ export class BuildService {
       // clicked on. Items change as little as that allows.
       const ring = (job: BuildJob) => Math.round(Math.hypot(job.wx + 0.5 - p.x, job.wz + 0.5 - p.z) / 1.5);
       cands.sort((a, b) => a.wy - b.wy || ring(b) - ring(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      const canPlace = (job: BuildJob) => !shutsIn(job, now) && canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
+      const canPlace = (job: BuildJob) => !shutsIn(job, now) && !hidesCorner(job, now) && canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
       let processed = 0;
       // every block that goes in gives the next ones something to click on
       for (let more = true; more; ) {
@@ -2030,7 +2047,7 @@ export class BuildService {
       const ready = (job: BuildJob) => hasItemFor(job) && !waitsForNeighbor(job);
       // blocks in the air wait for the ones that touch something, even while those wait to be retried
       const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
-      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job)) && !shutsIn(job, now);
+      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job)) && !shutsIn(job, now) && !hidesCorner(job, now);
 
       if (stickyJob && board.isOpen(stickyJob) && accept(stickyJob)) return stickyJob;
 
@@ -2061,7 +2078,7 @@ export class BuildService {
       const open = board.openJobs().map((job) => {
         const hasItem = job.begun || (has.get(job.name) ?? hasItemFor(job));
         if (!job.begun) has.set(job.name, hasItem);
-        return { job, hasItem, waits: hasItem && (waitsForNeighbor(job) || shutsIn(job, now)), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
+        return { job, hasItem, waits: hasItem && (waitsForNeighbor(job) || shutsIn(job, now) || hidesCorner(job, now)), touches: hasItem && hasNeighbor(job), inWork: !layers || layers.has(job.wy), retryAt: job.retryAt };
       });
       const first = !creative && acquireStalls === 0;
       return nextMove(open, now, { first, again: first || (!creative && ctx.collectMissing && acquireStalls < 2 && acquirePasses < 8) });

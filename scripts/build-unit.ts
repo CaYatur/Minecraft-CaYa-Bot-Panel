@@ -645,6 +645,31 @@ async function temporaryBlocks() {
   ]);
 }
 
+/** From inside a corner is seen past the blocks beside it only. Once both stand the bot has to walk out and around for it. */
+async function corners() {
+  const line = (n: number) => Array.from({ length: n }, (_, i) => i);
+  // three high, with a doorway; where the bot starts
+  const rooms: Array<[number, number, number, number]> = [[5, 5, 3, 3], [6, 5, 2, 2], [7, 6, 2, 0], [9, 5, 2, 2]];
+  const seen = await Promise.all(
+    rooms.map(async ([nx, nz, sx, sz]) => {
+      const w = fakeWorld({ strict: true, items: { oak_planks: 200, dirt: 16 } });
+      const plan: PlannedBlock[] = line(3).flatMap((dy) =>
+        line(nx).flatMap((dx) => line(nz).filter((dz) => (dx % (nx - 1) === 0 || dz % (nz - 1) === 0) && (dx !== 2 || dz || dy > 1)).map((dz) => ({ dx, dy, dz, name: "oak_planks" })))
+      );
+      let outside = 0;
+      w.bot.on("blockUpdate", () => {
+        const { x, z } = w.bot.entity.position;
+        if (x < 0 || x > nx || z < 0 || z > nz) outside++;
+      });
+      w.bot.entity.position = new Vec3(sx + 0.5, 64, sz + 0.5);
+      w.order(plan);
+      await w.finish(40_000);
+      return `${w.wrong(plan).length} of ${plan.length} wrong, ${outside} from outside`;
+    })
+  );
+  assert("four walls go up from inside, with their corners", seen.every((t) => /^0 .* 0 from/.test(t)), seen.join(" | "));
+}
+
 /** A roof is built from below: what is over the walls goes in before the blocks beside it hide it. */
 async function roofs() {
   const line = (n: number) => Array.from({ length: n }, (_, i) => i);
@@ -1594,6 +1619,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await corners();
   await roofs();
   await pools();
   await notAllowed();
