@@ -1955,10 +1955,10 @@ export class BuildService {
      */
     const hidesCorner = (job: BuildJob, now: number): boolean => {
       const p = instance.bot?.entity?.position;
-      if (!p || job.wy > p.y + 2.5 || job.wy < p.y - 0.5) return false;
+      if (!p || job.wy < p.y - 0.5) return false;
       return BESIDE.some(([x, z]) => {
         const corner = jobAt.get(keyOf(job.wx + x, job.wy, job.wz + z));
-        if (!corner || corner.done || corner.attempts > 2 || corner.retryAt > now + 1_000) return false;
+        if (!corner || corner.done || corner.attempts > 2 || corner.retryAt > now + 1_000 || (job.wy > p.y + 2.5 && !inClosedRoom(now))) return false;
         const [toX, toZ] = [Math.sign(Math.floor(p.x) - corner.wx), Math.sign(Math.floor(p.z) - corner.wz)];
         if (!toX || !toZ || (x ? toX !== -x : toZ !== -z)) return false;
         const other = x ? worldSolid(corner.wx, corner.wy, corner.wz + toZ) : worldSolid(corner.wx + toX, corner.wy, corner.wz);
