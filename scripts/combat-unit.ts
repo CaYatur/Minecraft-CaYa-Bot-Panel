@@ -134,7 +134,7 @@ ok("a guard goes to its player first, not after a zombie it would give up at onc
       bot,
       instance: { bot, config: { combat: {} } },
       companion: { protectPlayers: ["ward"], protectSettings: { protectAggro: "threats", whitelist: [], retaliateMobs: true, retaliatePlayers: true, range: 16 } },
-      threats: { has: () => true, hitAgo: () => 100 },
+      threats: { has: () => true, hitAgo: () => 100, drawn: () => false },
       dying: new Set(),
       unreachableTargets: new Map()
     });
@@ -142,6 +142,33 @@ ok("a guard goes to its player first, not after a zombie it would give up at onc
   };
   assert.equal(pick(45), zombie);
   assert.equal(pick(20), null, "40 blocks away");
+});
+
+ok("a guard draws every attacker onto itself before it finishes one of them", () => {
+  const client = new EventEmitter();
+  const [near, far, creeper] = [someone(5, 3, 1, { name: "zombie" }), someone(6, 3, -2, { name: "zombie" }), someone(7, 20, 20, { name: "creeper" })];
+  const bot = { _client: client, version: "1.21.11", entity: someone(1, 4, 0), players: { ward: { entity: someone(2, 2, 0, { username: "ward" }) } }, entities: { 5: near, 6: far }, registry: { entitiesByName: {} } };
+  const threats = new ThreatBook(bot as never, () => undefined);
+  const guard = Object.assign(Object.create(CombatService.prototype), {
+    bot,
+    instance: { bot, config: { combat: {} } },
+    companion: { protectPlayers: ["ward"], protectSettings: { protectAggro: "threats", whitelist: [], retaliateMobs: true, retaliatePlayers: true, range: 16 } },
+    threats,
+    dying: new Set(),
+    unreachableTargets: new Map()
+  });
+  threats.mark(near as never);
+  threats.mark(far as never);
+  assert.equal(guard.wardThreat(null)?.e, near);
+  threats.draw(near as never);
+  assert.equal(guard.wardThreat(near)?.e, far, "hit once, the first one comes after the bot: the other one still beats the player");
+  threats.draw(far as never);
+  assert.equal(guard.wardThreat(far)?.e, far, "both drawn: it finishes the one it is at");
+  threats.astray(far as never);
+  assert.equal(guard.wardThreat(near)?.e, far, "it went for the player again");
+  threats.draw(creeper as never);
+  assert.equal(threats.drawn(creeper as never), false, "a creeper stays with whom it follows");
+  threats.close();
 });
 
 ok("an archer that shoots at the bot is met from further away than one that does not", () => {

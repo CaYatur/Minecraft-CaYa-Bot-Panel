@@ -92,11 +92,16 @@ export function rememberDamageTypes(bot: Bot): void {
 
 type Handler = (packet: Record<string, unknown>) => void;
 
+/** These go on with whom they were after, whoever hits them; the others turn on who hit them last. */
+const STUBBORN = /creeper|slime|magma_cube|phantom|ghast|vex|shulker|warden|wither|ender_dragon|hoglin|zoglin|piglin_brute/;
+const DRAWN_MS = 8_000;
+
 /** Remembers for some seconds who hit the bot or somebody it guards. */
 export class ThreatBook {
   private readonly swings = new Map<number, number>();
   private readonly until = new Map<string, number>();
   private readonly lastHit = new Map<string, number>();
+  private readonly drawnAt = new Map<string, number>();
   private readonly guesses = new Set<NodeJS.Timeout>();
   private readonly hooks: Array<[string, Handler]> = [];
 
@@ -160,6 +165,22 @@ export class ThreatBook {
     const key = threatKey(e);
     this.until.set(key, Date.now() + ttlMs);
     this.lastHit.set(key, Date.now());
+  }
+
+  /** The bot has just hit this one. */
+  draw(e: Entity): void {
+    if (!isPlayerEntity(e) && !STUBBORN.test(String(e.name ?? ""))) this.drawnAt.set(threatKey(e), Date.now());
+    if (this.drawnAt.size > 400) this.drawnAt.clear();
+  }
+
+  /** It is after the bot now, and leaves the one it went for before alone. */
+  drawn(e: Entity): boolean {
+    return Date.now() - (this.drawnAt.get(threatKey(e)) ?? 0) < DRAWN_MS;
+  }
+
+  /** It has hit somebody the bot guards: whatever the bot did before, it is not after the bot. */
+  astray(e: Entity): void {
+    this.drawnAt.delete(threatKey(e));
   }
 
   forget(e: Entity): void {

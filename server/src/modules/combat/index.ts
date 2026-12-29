@@ -1092,6 +1092,7 @@ getRuntime(): CombatRuntime {
       if (player ? !settings.retaliatePlayers || settings.whitelist.some((w) => w.trim().toLowerCase() === name.toLowerCase()) : !settings.retaliateMobs) return;
       if (!this.threats?.has(attacker)) this.log().info(`${victim.username} was hit by ${label}`);
       this.threats?.mark(attacker);
+      this.threats?.astray(attacker);
       this.clearTargetUnreachable(attacker);
       this.protectTick();
       return;
@@ -1158,7 +1159,10 @@ getRuntime(): CombatRuntime {
       for (const { name, ent } of wards) {
         const d = ent.position.distanceTo(e.position);
         if (d > range) continue;
-        const score = d + bot.entity.position.distanceTo(e.position) * 0.25 - (urgent ? 30 : 0) - (e === current ? 2 : 0);
+        // A mob turns on who hits it. One blow for each first, and all of them leave the player alone;
+        // beaten to death one after the other, the last ones had all the time they wanted.
+        const drawn = this.threats?.drawn(e) ?? false;
+        const score = d + bot.entity.position.distanceTo(e.position) * 0.25 - (urgent && !drawn ? 30 : 0) + (drawn ? 8 : 0) - (e === current ? 2 : 0);
         if (score >= bestScore) continue;
         if (!urgent && !hasLineOfSight(bot, e) && !hasLineOfSightFrom(bot, ent.position.offset(0, 1.62, 0), e)) continue;
         best = { e, ward: name, urgent };
@@ -1953,6 +1957,7 @@ getRuntime(): CombatRuntime {
         const res = await tryRealisticAttack(bot, swingAt, this.cfg(), this.lastSwing, token, () => this.crowd(swingAt));
         if (res.ok) {
           hits += 1;
+          if (guard) this.threats?.draw(swingAt);
           const isCleave = swingAt !== entity && swingAt.id !== entity.id;
           if (isCleave) {
             report({
