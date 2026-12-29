@@ -7,6 +7,10 @@ import type { Block } from "prismarine-block";
  * bot saw a leaf in its way where none was, or none where one was, and stayed in front of every second door.
  * The game puts the two together, and so does this: both halves get the whole state and its shape. Fence
  * gates know everything themselves, but to the library most of them are shut and stand the same way round.
+ *
+ * Up to 1.11 it is the same with ladders, stairs, trapdoors and more: all of them got the shape of the first
+ * state of their kind. A bot could climb the ladders on one side of a wall and go up the stairs in one
+ * direction, and got stuck in front of all others.
  */
 
 const SIDES = ["east", "south", "west", "north"];
@@ -47,12 +51,26 @@ interface World {
   getBlockType(pos: Pos): number;
   getBlockData(pos: Pos): number;
 }
+interface Kinds {
+  blocks: Record<string, { id: number; name: string; variations?: unknown; stateShapes?: unknown[] }>;
+  /** the number of a shape, or one for each state */
+  blockCollisionShapes: { blocks: Record<string, number | number[]>; shapes: Record<number, unknown> };
+}
+
+/** The right shapes are in the data, and the library takes them when they are here. */
+function shapeByState({ blocks, blockCollisionShapes: all }: Kinds): void {
+  for (const kind of Object.values(blocks)) {
+    const shapes = all.blocks[kind.name];
+    if (Array.isArray(shapes) && !kind.variations && !isDoor(kind.id) && !isGate(kind.id)) kind.stateShapes = shapes.map((n) => all.shapes[n]);
+  }
+}
 
 /** Call it after the library fixes: they keep blocks, and a kept half must not keep the state of the other one. */
 export function installOldDoors(bot: Bot): void {
   const install = () => {
     const { version } = bot.registry as unknown as { version: { "<"(v: string): boolean } };
     if (!version["<"]("1.13")) return;
+    shapeByState(bot.registry as unknown as Kinds);
     const blockAt = bot.blockAt;
     const cell = { x: 0, y: 0, z: 0 };
 

@@ -105,7 +105,6 @@ export interface BotConfig {
       onlyWhenDangerous: boolean;
       autoReclaim?: boolean;
       reclaimWater?: boolean;
-      reclaimBoat?: boolean;
       reclaimBlocks?: boolean;
     };
     waterGuard?: {

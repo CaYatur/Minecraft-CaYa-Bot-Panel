@@ -27,7 +27,6 @@ const defaultFg = {
   onlyWhenDangerous: true,
   autoReclaim: true,
   reclaimWater: true,
-  reclaimBoat: true,
   reclaimBlocks: true
 };
 
@@ -345,15 +344,6 @@ export function SurvivalPanel({ botId }: { botId: string }) {
             <label className="flex items-center gap-1.5">
               <input
                 type="checkbox"
-                checked={fg.reclaimBoat !== false}
-                disabled={fg.autoReclaim === false}
-                onChange={(e) => void patch({ fallGuard: { ...fg, reclaimBoat: e.target.checked } })}
-              />
-              {t("survival.boatLabel")}
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
                 checked={fg.reclaimBlocks !== false}
                 disabled={fg.autoReclaim === false}
                 onChange={(e) => void patch({ fallGuard: { ...fg, reclaimBlocks: e.target.checked } })}
@@ -371,7 +361,10 @@ export function SurvivalPanel({ botId }: { botId: string }) {
               <b className="text-zinc-300">{t("survival.waterBucketItem")}</b> — {t("survival.waterBucketDesc")}
             </li>
             <li>
-              <b className="text-zinc-300">{t("survival.boatItem")}</b> — {t("survival.boatDesc")}
+              <b className="text-zinc-300">{t("survival.powderSnowItem")}</b> — {t("survival.powderSnowDesc")}
+            </li>
+            <li>
+              <b className="text-zinc-300">{t("survival.climbItem")}</b> — {t("survival.climbDesc")}
             </li>
             <li>
               <b className="text-zinc-300">{t("survival.hayItem")}</b> — {t("survival.hayDesc")}
