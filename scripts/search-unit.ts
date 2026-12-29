@@ -99,11 +99,11 @@ const floorAt = (bot: any, x: number, z: number) => {
   return y;
 };
 
-const route = (bot: any, dig: boolean, goal: unknown) => {
+const route = (bot: any, dig: boolean, goal: unknown, blocks = 0) => {
   const m = new Movements(bot);
   m.canDig = dig;
   const y = floorAt(bot, -14, -14);
-  const search = new AStar({ x: -14, y, z: -14, hash: `-14,${y},-14`, cost: 0, remainingBlocks: 0, toBreak: [], toPlace: [], parkour: false }, m, goal, 60_000, 60_000);
+  const search = new AStar({ x: -14, y, z: -14, hash: `-14,${y},-14`, cost: 0, remainingBlocks: blocks, toBreak: [], toPlace: [], parkour: false }, m, goal, 60_000, 60_000);
   const r = search.compute();
   return `${r.status} ${r.cost.toFixed(4)} ${r.visitedNodes} ${r.path.map((p: any) => `${p.x},${p.y},${p.z}`).join(";")}`;
 };
@@ -125,14 +125,15 @@ const walks = (bot: any) => {
 
 console.log("same routes, same walks");
 {
-  const before = lands.map((b, i) => [route(b, i % 2 === 1, far()), i < 3 ? route(b, false, nowhere()) : "", walks(b)]);
+  const before = lands.map((b, i) => [route(b, i % 2 === 1, far()), i < 3 ? route(b, false, nowhere()) : "", walks(b), route(b, false, far(), 32)]);
   installSearchBudget();
   for (const b of lands) installBlockCache(b as never);
-  const after = lands.map((b, i) => [route(b, i % 2 === 1, far()), i < 3 ? route(b, false, nowhere()) : "", walks(b)]);
+  const after = lands.map((b, i) => [route(b, i % 2 === 1, far()), i < 3 ? route(b, false, nowhere()) : "", walks(b), route(b, false, far(), 32)]);
   const same = (k: number) => before.filter((b, i) => b[k] !== after[i]![k]).length;
   const found = before.filter((b) => b[0]!.startsWith("success")).length;
   assert(`16 routes over rough land, half of them with digging (${found} arrive)`, same(0) === 0 && found >= 12, `${same(0)} differ, ${found} arrive: ${before.map((b) => b[0]!.split(" ").slice(0, 3).join(" ")).join(" | ")}`);
   assert("a goal nobody can reach: the same search until the end", same(1) === 0 && before.slice(0, 3).every((b) => b[1]!.startsWith("noPath")));
+  assert("with blocks in the bag to put down on the way", same(3) === 0 && before.every((b) => b[3]!.startsWith("success")), `${same(3)} differ`);
   const all = before.map((b) => b[2]).join("");
   assert("straight walks, free and blocked", same(2) === 0 && all.includes("1") && all.includes("0"), `${same(2)} differ`);
 }
