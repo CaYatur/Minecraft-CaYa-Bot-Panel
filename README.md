@@ -886,14 +886,14 @@ Minecraft-CaYa-Bot-Panel/
 | `npm run test:combat` | Run combat-focused checks |
 | `npm run test:full` | Run the broader behavior suite |
 | `npm run test:grok` | Run the extended smoke suite included in the repository |
-| `npm run test:movement` | Fall damage, parkour gap, door, look, and food rules. No server |
+| `npm run test:movement` | Fall damage, planned jumps and routes, the save with a bucket, door, look, and food rules. No server |
 | `npm run test:build-rules` | Placement, facing, scaffold, schematic, and weapon rules. No server |
 | `npm run test:build` | Checks that `npm run build` wrote `server/dist` and `web/dist` |
 | `npm run test:baseline` | Current-behavior contract, including chat, flat movement, the flying-squid parkour course (gap, stairs, ladder, a refused same-level 4-block jump, and an MLG), inventory, and job queues. Needs the API and `npm run testserver` |
 | `npm run test:platform` | Always-on backoff, login-plugin prompts, template validation, Discord bridge rules, window and bulk helpers, and the 26.x viewer fallback (block translation, every-block and below-y=0 renders). See `docs/always-on.md`, `docs/discord.md`, `docs/templates.md`, and `docs/viewer.md` |
 | `npm run test:security` | Secret encryption and migration, webhook URL rules, Host/Origin rules, ACL arguments, viewer limits. No server |
 | `npm run test:packaging` | Windows package config (Setup and portable zip, checksums, left-out Bedrock data and viewer build textures) and that viewer, Discord, canvas and gl ship with the app. No server |
-| `npm run test:protocol` | 1.21.2+ movement packets (input, rotation, sprint ids, tick end, teleports, attributes) and ViaProxy helpers. No server. The live anti-cheat check is in `test-server/README.md` |
+| `npm run test:protocol` | 1.21.2+ movement packets (input, rotation, sprint ids, tick end, teleports, attributes), what a server says about digs, and ViaProxy helpers. No server. The live anti-cheat check is in `test-server/README.md` |
 | `npm run test:gui` | Use held item, menu reads and clicks, and bulk actions over REST and MCP against the test server's "Server Selector" compass menu. Needs the API and `npm run testserver` |
 | `npm run test:all` | Auth, security, packaging, UI, platform, movement rules, protocol, build rules, the baseline contract, and the GUI test |
 | GitHub Actions `tests` | On every push and pull request: typecheck, build, build smoke, then `test:all` against the compiled server and flying-squid |
