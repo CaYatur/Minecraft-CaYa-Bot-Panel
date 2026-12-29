@@ -8,7 +8,7 @@ The release after **1.0.4** is **3.0.5**. There was never a 2.x release and no 3
 
 The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation templates, the bot view and the Windows installer) was first marked 1.0.5. That tag was withdrawn before it was published, and the batch was released as 3.0.5 instead, because it changed how the panel is used far more than a patch release would suggest (sign-in, stored secrets, a desktop installer). Nothing was skipped: every change between 1.0.4 and 3.0.5 is listed under 3.0.5 below. From 3.0.5 on, versions move one step at a time again.
 
-## 3.1.0 — 2026-12-25
+## 3.1.0 — 2026-12-30
 
 A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading, enchanting and digging out areas. Under it, a long round of trying every job in the real game, on a plain server, on one with an anti-cheat and on old versions, and mending what failed.
 
@@ -39,6 +39,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Bots that stood still for a while and then went on.** Four causes. After any hiccup of the computer the bot made up for the missed steps at four times the speed, and a server with an anti-cheat pulled it back until it had caught up, or threw it out. A search for blocks could hold up every bot of the panel for half a second, many times a minute. And a bot waited up to ten seconds in front of a tree or a stone it had no way to. And one bot that worked out a hard jump held up all the others for up to half a second at a time, also in a fight.
 - **Servers with an anti-cheat.** Movement, digging, placing, clicks and blows are sent in the order and at the moment the game sends them, blocks are dug from a side the bot can see, and there is the game's pause between two blocks. The bot notices when a server pulls it back or puts a dug block back, and is more careful from then on; other servers keep the full speed. Before, gathering and building on such a server mostly failed.
 - **Gathering** left many drops lying, went to farther blocks first and gave up early. It takes the nearest block, digs up to five from one place before it picks them up, makes a tool when it needs one, empties a full inventory into a chest, and gets out of the hole it dug.
+- **Drops in narrow holes.** The bot dug blocks whose drop fell into a hole it cannot step down into, and left it there. It prefers blocks whose drop it can get.
 - **Mining** brought too little home: raw ore, ore next to lava, ore in the wall of a cave and drops in low holes are all dealt with.
 - **Jobs survive a lost connection.** Gathering, mining, farming, hunting, crafting and storing go on where they stopped after the bot is back. After a death the bot does not gather again what it already had.
 - **Rivers and lakes.** A bot that had to cross deep water floated on the spot for ever; it now swims across at the surface.
@@ -75,6 +76,8 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Soul sand, honey and ice next to other blocks.** Which block the bot stands on at an edge is now decided as the game does it. A server with an anti-cheat no longer pulls it back at every block of such a floor.
 - **Digging beside water**: the current carried the bot away while it dug, so blocks came back and it swam up to them again. It holds its place now, sinks to the ground before it digs, and gathers up what drifts about in one go. An area that fills with water is done in about two thirds of the time.
 - **Items handed to a player** could fly past them on servers with an anti-cheat: it had not taken notice of the bot looking down. The bot tilts its head step by step now.
+- **Corners from inside.** A bot inside a house walked out and round the wall for each corner, and a closed room could end without a corner of its roof. Corners go in while they can still be seen from inside; a log cabin takes 36 seconds instead of 46.
+- **Waiting at the start of a jump.** In vines that reach down to the ground, and on the low half of a stair, the bot stood for up to 20 seconds before it went on.
 - **A temporary block stayed behind** when a player who does not take part in the build stood near it.
 - **Falls at the edge of a hole.** In high grass or on a slope a following bot took a run-up where there was nothing to jump over, and could fly past the edge behind it. It walks there now.
 - **Falls while building.** The bot turned to a block beside its way in the middle of a jump and came down in the hole next to it.
