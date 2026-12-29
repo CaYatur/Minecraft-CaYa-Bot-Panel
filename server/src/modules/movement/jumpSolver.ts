@@ -1020,7 +1020,9 @@ export class JumpSolver {
 
   /** Would the bot slide off what it stands on if nobody touched the keys? */
   slidesOff(from: { pos: Point; vel: Point }): boolean {
-    return this.coast(from, null, false) === null;
+    const p = this.coast(from, null, false);
+    // (the last bit of its speed may be what takes it over the edge)
+    return p === null || (this.st.onGround && !this.terrain.carries(p.x, p.y, p.z));
   }
 
   /**

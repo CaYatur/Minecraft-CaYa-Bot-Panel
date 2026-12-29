@@ -662,6 +662,22 @@ async function main() {
       return [x, y, live.getControlState("sneak")] as const;
     });
     assert("a bot that is stopped again and again on ice does not slide over its end", ends.every(([x, y, crouched]) => y === 64 && x > 0.5 && x < 1.3 && !crouched), JSON.stringify(ends));
+    // it leans out as far as it can, and with the last bit of its speed it would be over the edge
+    const leans = [0.0031, 0.0035, 0.005].map((v) => {
+      const bot = botIn(row(-12, 0, -1, 0, "ice"), [1.299, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      live.entity.velocity.set(v, -0.0784, 0);
+      live.setControlState("sneak", true);
+      live.clearControlStates();
+      for (let t = 0; t < 60; t++) {
+        tick();
+        live.emit("physicsTick");
+      }
+      return [live.entity.position.y, live.getControlState("sneak")] as const;
+    });
+    assert("nor one that leans over that end and is almost at a stand", leans.every(([y, crouched]) => y === 64 && !crouched), JSON.stringify(leans));
     // it arrives in full run and nobody asks for anything more; then somebody stops it where it hangs over the edge
     const last = [];
     for (const [ice, again] of [["packed_ice", -1], ["packed_ice", 34], ["blue_ice", -1], ["blue_ice", 34]] as const) {
