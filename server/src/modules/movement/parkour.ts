@@ -456,6 +456,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
+    pruneBridgesFromThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
     pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
@@ -536,6 +537,29 @@ export function pruneJumpsOnThinTops(
     if (!mv.parkour) continue;
     from ??= thin(node);
     if (from || thin(mv)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * To put a block against the side of the one it stands on, pathfinder creeps out until the bot is within
+ * 0.4 of the middle of the next cell. The thin top of a pane, a post or a rod ends too early for that:
+ * the bot waited at its edge for good, and slipped off when the keys were let go.
+ */
+export function pruneBridgesFromThinTops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  let shapes: number[][] | undefined;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const { toPlace } = neighbors[i] as { toPlace?: Array<{ x: number; y: number; z: number; dx: number; dy: number; dz: number; useOne?: boolean }> };
+    const side = toPlace?.find((p) => !p.useOne && p.dy === 0 && (p.dx || p.dz) && p.x === node.x && p.y === node.y - 1 && p.z === node.z);
+    if (!side) continue;
+    shapes ??= m.getBlock(node, 0, -1, 0)?.shapes ?? [];
+    if (!shapes.length) continue; // put down on the way
+    const top = Math.max(...shapes.map((s) => s[4]!));
+    const ends = shapes.filter((s) => s[4]! > top - 0.6).map((s) => (side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!));
+    if (Math.hypot(Math.max(0, 1.5 - Math.max(...ends) - 0.3), top - 1) > 0.38) neighbors.splice(i, 1);
   }
 }
 

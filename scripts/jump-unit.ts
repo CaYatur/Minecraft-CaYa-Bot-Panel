@@ -523,6 +523,26 @@ async function main() {
   }
 
   {
+    /** the sides on which a bot with blocks may put one against what it stands on */
+    const sides = (...under: Cell[]) => {
+      const bot = botIn([...under, ...row(3, 9)], [0.5, 0, 0.5]);
+      pathfinder(bot as never);
+      const walk = new Movements(bot as never);
+      patchMovementsForTurningLadders(walk);
+      return (walk.getNeighbors({ x: 0, y: 64, z: 0, remainingBlocks: 8 } as never) as unknown as Array<{ toPlace: Array<{ x: number; y: number; z: number; dx: number; dy: number; dz: number }> }>)
+        .flatMap((n) => n.toPlace.filter((p) => p.dy === 0 && p.x === 0 && p.y === 63 && p.z === 0).map((p) => `${p.dx},${p.dz}`))
+        .filter((side, i, all) => all.indexOf(side) === i)
+        .sort()
+        .join(" ");
+    };
+    const all = "-1,0 0,-1 0,1 1,0";
+    const wide = ["stone", "soul_sand", "chest", "farmland"].map((name) => sides([0, -1, 0, name]));
+    assert("a bridge begins on every side of a block", wide.every((s) => s === all), wide.join(" | "));
+    const thin = ["glass_pane", "oak_fence", "cobblestone_wall[up=true]", "end_rod[facing=up]"].map((name) => sides([0, -1, 0, name]));
+    assert("but not on the thin top of a pane, a post or a rod, where the bot cannot creep out far enough", thin.every((s) => s === ""), thin.join(" | "));
+  }
+
+  {
     // a pole with something to climb on its east side; a block put down beside the feet hangs on the cell below them
     const beside = (climb: string, feet: number) => {
       const pole = Array.from({ length: 7 }, (_, y): Cell => [0, y - 1, 0]);
