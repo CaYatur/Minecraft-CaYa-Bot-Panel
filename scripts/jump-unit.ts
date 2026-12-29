@@ -418,6 +418,8 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   lands("from slabs up to a block", [...row(-4, 0, -1, 0, "oak_slab[type=bottom]"), ...far(4)], [0, -0.5, 0], [4, 0, 0], { x: [4, 10], y: 0 });
   lands("from soul sand", [...row(-4, 0, -1, 0, "soul_sand"), ...far(3)], [0, -0.125, 0], [3, 0, 0], { x: [3, 9], y: 0 });
   lands("from slime", [...row(-4, 0, -1, 0, "slime_block"), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  for (const [floor, onto] of [["packed_ice", "packed_ice"], ["blue_ice", "blue_ice"], ["stone", "ice"]] as const)
+    lands(`from ${floor} onto a single block of ${onto}, gap of 3 and up 1`, [...row(-4, 0, -1, 0, floor), [4, 0, 0, onto]], [0, 0, 0], [4, 1, 0], { x: [4, 5], y: 1 });
   lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
 
   // ladders and vines

@@ -1986,6 +1986,12 @@ export class JumpSolver {
       (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 2, sprint: false, jump: false, sneak: t >= 2 }),
       () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: false })
     ];
+    // on ice two steps against the slide are not enough, and a crouch lets it slide to the very edge
+    if (this.terrain.under(from.x, from.y, from.z, 0.2, this.stands).kind & Kind.Ice)
+      ways.push(() => {
+        const slides = s.vel.x * from.vx + s.vel.z * from.vz > 0.012 * speed;
+        return { yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: slides, sprint: false, jump: false, sneak: !slides };
+      });
     let best: { inputs: JumpInput[]; path: Point[]; score: number } | null = null;
     for (const w of ways) {
       s.pos.set(from.x, from.y, from.z);
