@@ -798,9 +798,9 @@ async function main() {
     asker.entity.position = new Vec3(0.5, 63.875, 0.5);
     const walk = new Movements(bot as never);
     Object.assign(walk, { canDig: false, allow1by1towers: false, scafoldingBlocks: [], allowParkour: false });
-    const round = () => {
+    const round = (x = 8, y = 65) => {
       const before = searches;
-      const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(8, 65, 0, 1), budgetMs: 5000, maxGap: 4, maxDrop: 3, maxFall: safeFall(20), cancelled: () => false });
+      const router = new JumpRouter(bot as never, { walk, goal: new goals.GoalNear(x, y, 0, 1), budgetMs: 5000, maxGap: 4, maxDrop: 3, maxFall: safeFall(20), cancelled: () => false });
       const work = router.search();
       for (;;) {
         const r = work.next();
@@ -809,6 +809,12 @@ async function main() {
     };
     later += 61_000;
     const rounds = [round(), round()];
+    // round three blocks from a runway of three: only the thorough look finds that, and it must have its turn again
+    const hard = new Blocks([...row(-2, 0), ...wall(1), ...wall(2), ...wall(3), ...far(4)]);
+    bot.blockAt = (q: Vec3) => hard.at(q);
+    asker.entity.position = new Vec3(-1.5, 64, 0.5);
+    const found = [round(6, 64), round(6, 64)].map(([r, n]) => [(r as { cells: string } | null)?.cells, Number(n)] as const);
+    assert("a jump that only a thorough look finds is found each time", found.every(([cells]) => cells?.includes("^4,64,0")) && found[1]![1] < found[0]![1], JSON.stringify(found));
     assert("nor is it when a way with jumps is looked for", rounds[0]![0] === null && Number(rounds[0]![1]) > 0 && rounds[1]![0] === null && rounds[1]![1] === 0, JSON.stringify(rounds));
     JumpSolver.prototype.solve = solve;
     Object.defineProperty(JumpSolver.prototype, "gaveUp", gaveUp);

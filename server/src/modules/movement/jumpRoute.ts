@@ -138,6 +138,8 @@ const TICKS_PER_MS = 500;
 const LONGEST = 15_000;
 /** How much longer than the straight line a way may be, blocks. */
 const DETOUR = 160;
+/** How hard the planner tries when a quick look has found no way. */
+const THOROUGH = 4;
 
 /** Name of a jump between two floors. */
 export function leapKey(from: Floor, to: Floor): string {
@@ -338,6 +340,8 @@ export class JumpRouter extends Floors {
   private readonly plans = new Map<string, JumpPlan>();
   /** how hard the planner tries in this round of the search */
   private effort = 1;
+  /** a jump was left out that only a quick look has refused so far */
+  private unsure = false;
   /** the last plan was given up, not refused */
   private gaveUp = false;
   /** ms the plans took so far, and what they would have taken a quick computer */
@@ -441,7 +445,11 @@ export class JumpRouter extends Floors {
       const way = ways[(dz + REACH) * SPAN + dx + REACH]!;
       if (way - 1.75 > most) return false;
       const key = leapKey(from, to);
-      if (this.struck.has(key) || this.options.avoid?.has(key) || isRefused(this.bot, this.terrain, from, to, this.effort)) return false;
+      if (this.struck.has(key) || this.options.avoid?.has(key)) return false;
+      if (isRefused(this.bot, this.terrain, from, to, this.effort)) {
+        this.unsure ||= !isRefused(this.bot, this.terrain, from, to, THOROUGH);
+        return false;
+      }
       const straight = Math.hypot(dx, dz);
       const travel = Math.max(need, way > straight + 0.9 ? way - 1.3 : 0);
       const hard = travel / most;
@@ -545,7 +553,7 @@ export class JumpRouter extends Floors {
     };
     const start = under ? new Vec3(under.cx + 0.5, under.y, under.cz + 0.5) : inWorld(here);
     const m = this.movements();
-    for (const effort of [1, 4]) {
+    for (const effort of [1, THOROUGH]) {
       this.effort = effort;
       if (effort > 1) this.struck.clear();
       for (;;) {
@@ -591,7 +599,7 @@ export class JumpRouter extends Floors {
         }
         if (good) return this.route(path, under);
       }
-      if (!this.struck.size) return null; // no jump was even in question
+      if (!this.struck.size && !this.unsure) return null; // no jump was even in question
     }
     return null;
   }
