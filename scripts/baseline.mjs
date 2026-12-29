@@ -417,11 +417,15 @@ async function main() {
       const target = { x: Math.round(startPos.x) + 12, y: Math.floor(startPos.y), z: Math.round(startPos.z) + 12 };
       const gotoRes = await req("POST", `/bots/${id1}/action`, { type: "goto", ...target, range: 2 });
       assert("goto is queued", gotoRes.task?.state === "running" || gotoRes.task?.state === "queued", JSON.stringify(gotoRes.task));
-      await sleep(1200);
+      const trail = [];
+      for (const t0 = Date.now(); Date.now() - t0 < 1200; await sleep(100)) {
+        const { position: at } = (await getBot(id1)).runtime;
+        trail.push(`${Date.now() - t0}: ${at.x.toFixed(1)} ${at.z.toFixed(1)}`);
+      }
       const during = await getBot(id1);
       const underWay = during.tasks?.current?.type === "goto";
       const past = underWay ? [] : (await req("GET", `/bots/${id1}/tasks/history`)).slice(0, 3);
-      assert("goto is the current task", underWay, JSON.stringify({ from: startPos, target, now: during.runtime?.position, past }));
+      assert("goto is the current task", underWay, JSON.stringify({ from: startPos, target, now: during.runtime?.position, trail, past }));
       await waitFor("bot reaches the goto target", async () => {
         const row = await getBot(id1);
         return dist2d(row.runtime.position, target) <= 3.5 && !row.tasks.current;
