@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import type { CombatConfig } from "../../types";
 import type { TaskToken } from "../../core/TaskQueue";
 import { payForRunningBlow } from "../../core/protocolCompat";
-import { bestAim, isShooter, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "./tactics";
+import { bestAim, isShooter, isSwelling, keysFor, offAim, rayToBody, safeStep, standOff, wayOut } from "./tactics";
 import { isPlayerEntity } from "./mobs";
 import { cooldownMsForWeapon } from "./weapons";
 
@@ -250,9 +250,11 @@ export async function tryRealisticAttack(
       // feet: back while the weapon recovers, up to the enemy when it is ready
       const facing = off < 0.9;
       const charge = duel && left <= 120;
-      const close = press ? false : duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
+      // one with their back to the bot is after somebody else, or on the run: stay with them, a step back only lets them get away
+      const away = duel && offAim(entity, bot.entity) > 1.2;
+      const close = press || away ? false : duel ? !charge && apart < 3.3 : apart < hold - 0.15 && (left > 60 || apart < hold - 0.7);
       const back = facing && close && (!grounded || safeStep(at, me, -ux, -uz));
-      const forward = facing && !back && (press ? apart > 1.3 : charge ? apart > 1 : duel ? apart > 4 : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
+      const forward = facing && !back && (press ? apart > 1.3 : charge ? apart > 1 : duel ? apart > (away ? 2.2 : 4) : left < 250 ? !inReach : apart > hold + 0.6) && (!grounded || safeStep(at, me, ux, uz, 0.6));
       const others = duel ? [] : (crowd?.() ?? []);
       if (others.length) {
         // between several of them: out of their arms while the weapon recovers, whichever way that is

@@ -127,6 +127,22 @@ export function keysFor(yaw: number, way: { x: number; z: number } | null): { fo
   return { forward: ahead > 0.38, back: ahead < -0.38, right: aside > 0.38, left: aside < -0.38 };
 }
 
+export const eyeOf = (e: Entity) => e.position.offset(0, (e.height ?? 1.8) * 0.85, 0);
+
+/** The angle between where it looks and the middle of the other one, in radians. */
+export function offAim(from: Entity, to: Entity): number {
+  const d = to.position.offset(0, (to.height ?? 1.8) / 2, 0).minus(eyeOf(from));
+  const n = d.norm();
+  if (n < 0.01) return 0;
+  const look = new Vec3(-Math.sin(from.yaw) * Math.cos(from.pitch), Math.sin(from.pitch), -Math.cos(from.yaw) * Math.cos(from.pitch));
+  return Math.acos(Math.max(-1, Math.min(1, look.dot(d) / n)));
+}
+
+/** Has it been teleported since the bot looked last? In the seconds of a chase it may as well have run there. */
+export function wasTeleported(blocks: number, ms: number): boolean {
+  return blocks >= 8 + (Math.max(0, ms) / 1000) * 12;
+}
+
 type LookAt = (x: number, y: number, z: number) => { name: string; boundingBox: string } | null | undefined;
 const BAD = /lava|fire|magma|cactus|berry|powder_snow|wither_rose|campfire|web|water/;
 
