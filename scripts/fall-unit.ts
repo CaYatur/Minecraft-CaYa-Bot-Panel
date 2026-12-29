@@ -118,6 +118,8 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
   let round = { hurt: 0, placed: 0, pours: 0, scoops: 0, refused: 0, astray: 0, stuck: 0, opened: 0, blind: 0, around: false };
   /** steps since the snow under the bot went into the bucket */
   let sinceSnow = -1;
+  /** the block that broke since the last step */
+  let broken: Three | null = null;
   let landed: { pours: number; scoops: number; at: number } | null = null;
   let turn = 0;
   let lying: { id: number; name: string; at: number; x: number; z: number }[] = [];
@@ -234,8 +236,11 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
     if (far >= 1 && newer("1.18.2"))
       for (let i = 0; i <= 50; i++) if (CATCHES.test(real.at({ x: from.x + ((to.x - from.x) * i) / 50, y: from.y + ((to.y - from.y) * i) / 50, z: from.z + ((to.z - from.z) * i) / 50 }).name)) server.fallen = 0;
     server.fallen += Math.max(0, from.y - to.y);
-    // in snow a step down is half as long again, and out of it no longer
-    if (sinceSnow >= 0 && ++sinceSnow === 2 && !inPairs && Math.abs(from.y - to.y - 0.1176) < 1e-3) round.stuck++;
+    // in snow a step down is half as long again: the first one after the click still, the second one no longer
+    if (sinceSnow >= 0 && ++sinceSnow <= 2 && Math.abs(from.y - to.y - (sinceSnow === 1 ? 0.0784 : 0.1176)) < 1e-3) round.stuck++;
+    // nobody stands on a block that is gone
+    if (broken && onGround && Math.floor(to.x) === broken[0] && Math.floor(to.z) === broken[2] && Math.abs(to.y - broken[1] - 1) < 0.01) round.stuck++;
+    broken = null;
     Object.assign(server, to);
     const me = body(to.x, to.y, to.z);
     const feet = real.at(to).name;
@@ -267,6 +272,7 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
     const { name } = real.at({ x: cell[0], y: cell[1], z: cell[2] });
     if (name === "air") return;
     real.cells.set(cell.join(), 0);
+    broken = cell;
     tellBlock(cell);
     if (/^(cobweb|web|vine)$/.test(name) && (tool !== "shears" || (name === "web" && !newer("1.9")))) return;
     const id = 100 + lying.length + turn * 10;
@@ -302,8 +308,9 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
   const world = {
     getBlock: (p: Vec3) => seen.at(p),
     setBlockStateId: (p: Vec3, state: number) => {
+      const was = seen.at(p);
       seen.cells.set(cellOf(p).join(), state);
-      bot.emit(`blockUpdate:${p}`);
+      bot.emit(`blockUpdate:${p}`, was, seen.at(p));
     }
   };
   const bot = Object.assign(new EventEmitter(), {
@@ -364,18 +371,24 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
       if ([delta.x, delta.y, delta.z].some((v) => !(v >= 0 && v <= 1))) round.astray++;
       write("block_place", { location: b.position, direction, hand: 0 });
     },
-    digTime: (b: Block) => (/web$/.test(b.name) && !/shears|sword/.test(mine[slot]?.name ?? "") ? 20_000 : 250),
+    digTime: (b: Block) => (/^(slime|scaffolding)/.test(b.name) ? 0 : /web$/.test(b.name) && !/shears|sword/.test(mine[slot]?.name ?? "") ? 20_000 : 250),
     canDigBlock: () => true,
     dig: async (b: Block) => {
       const tool = mine[slot]?.count ? mine[slot]!.name : "";
       const cell = cellOf(b.position);
       // with the head in its cell the look at the middle of a ladder goes past it
       const blind = /^(ladder|vine)$/.test(b.name) && cellOf({ ...entity.position, y: entity.position.y + 1.62 }).join() === cell.join();
-      await sleep(bot.digTime(b));
+      const ms = bot.digTime(b);
+      // what breaks at once does so with the first click; the library hears of it a moment later
+      if (!ms) atStep.push(() => breaks(cell, tool));
+      await sleep(ms || 20);
       if (blind) return void round.blind++;
-      later(() => breaks(cell, tool));
+      if (ms) atStep.push(() => breaks(cell, tool));
+      world.setBlockStateId(b.position, 0);
     }
   });
+  /** clicks that go out with the next step */
+  const atStep: (() => void)[] = [];
   Object.defineProperty(bot, "heldItem", { get: () => (mine[slot]?.count ? { name: mine[slot]!.name, type: 1, slot: 36 + slot } : null) });
   installProtocolCompat(bot as never);
   bot.emit("login");
@@ -394,6 +407,7 @@ async function fall({ version = "1.21.11", heights, bag, ping = 0, inPairs = fal
     const turned = now.x !== told.x || now.y !== told.y;
     told = now;
     const { x, y, z } = entity.position;
+    for (const go of atStep.splice(0)) later(go);
     write(turned ? "position_look" : "position", { x, y, z, ...(turned ? { yaw: now.x, pitch: now.y } : {}), onGround: entity.onGround, flags: { onGround: entity.onGround } });
   };
   guard.attach(bot as never);
@@ -522,6 +536,7 @@ async function main() {
   await many("powder snow is put down like a block", [0, 120].flatMap((ping) => [false, true].flatMap((inPairs) => snow([12, 25, 60].flatMap((h) => near(h, 6)), { ping, inPairs }))), clean);
   await many("and with the feet around the top of it already", snow(Array.from({ length: 400 }, (_, i) => 25 + i * 0.1).filter((h) => inSnow(h) && !stepsIn(1)(h))), clean);
   await many("powder snow on leaves, which take in water", snow(near(25), { ground: "oak_leaves" }), clean);
+  await many("1.20.4: powder snow, where the answer to a click may come before the next step", snow([12, 25, 60].flatMap((h) => near(h, 6)), { version: "1.20.4" }), clean);
   await many("the bucket is filled again although the bot never heard of the water", water([12, 40].flatMap((h) => near(h, 2)), { version: "1.12.2", unheard: true }), (r) => clean({ ...r, ghosts: 0 }));
   const everything = ["hay_block", "slime_block", "cobweb", "ladder", "vine", "scaffolding", "powder_snow_bucket", "totem_of_undying"];
   await many("the water bucket comes first, whatever else there is", water([12, 25, 60].flatMap((h) => near(h, 3)), { bag: [...everything, "water_bucket"], wall: true }), (r) => clean(r) && !r.placed && !r.offhand);
@@ -570,6 +585,12 @@ async function main() {
   await many("before 1.13 grass is a block, and the bucket is emptied on it", ["1.12.2", "1.8.8"].flatMap((version) => [undefined, "tallgrass", "snow_layer"].flatMap((top) => water([25, 40, 60].flatMap((h) => near(h)), { version, ground: "grass", top }))), clean);
   await many("hay, slime and a web stand on leaves, scaffolding does not", [["hay_block"], ["slime_block"], ["cobweb", "shears"], ["scaffolding", "slime_block"]].flatMap((bag) => near(25, 2).map((h): Fall => ({ heights: [h], ground: "oak_leaves", bag }))), well);
   await many("a crafting table is not opened: the bot sneaks for the click", [["hay_block"], ["cobweb", "shears"], ["powder_snow_bucket"], ["scaffolding"]].flatMap((bag) => near(25, 2).map((h): Fall => ({ heights: [h], ground: "crafting_table", bag }))), well);
+  const soon: Record<number, number> = { 12: 6_500, 25: 8_500, 60: 11_000 };
+  await many(
+    "on slime the bot sneaks once a jump is so low that it does no harm, and stands",
+    [12, 25, 60].flatMap((h) => near(h).filter(stepsIn(1)).flatMap((height) => ["1.21.11", "1.8.8"].map((version): Fall => ({ version, heights: [height], bag: [version === "1.8.8" ? "slime" : "slime_block"] })))),
+    (r, { heights: [h] }) => unhurt(r) && r.free < soon[h! < 20 ? 12 : h! < 40 ? 25 : 60]!
+  );
   await many("slime is no help to who sneaks, so it is not taken there", near(25, 2).map((h) => ({ heights: [h], ground: "crafting_table", bag: ["slime_block", "totem_of_undying"] })), (r) => !r.placed && r.offhand === "totem_of_undying");
   await many("it comes down through scaffolding that stands there", [25, 60].flatMap((h) => near(h)).map((h) => ({ heights: [h], top: "scaffolding", bag: [] })), (r) => r.hurt <= 0 && !r.sneaks);
 
