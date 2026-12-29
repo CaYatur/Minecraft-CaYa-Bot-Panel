@@ -1543,6 +1543,9 @@ async function main() {
     // the block it leans over is near enough to the goal, the cell its middle is in is not
     const over = await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet), row(-6, 0), new Vec3(-1, 64, 0), { at: [1.25, 0, 0.5] });
     assert("a walk that ends on the block it leans over comes to its end", over.there === true && over.secs < 3 && over.x < 1, JSON.stringify(over));
+    // near enough as well, but the bot stands on the low half of a stair: its own cell is one too low
+    const low = await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet), row(0, 1, -1, 0, "stone_brick_stairs[facing=east,half=bottom]"), new Vec3(1, 64, 0), { at: [0.17, -0.5, 0.5] });
+    assert("and so does one that begins half a block below its goal", low.there === true && low.secs < 3, JSON.stringify(low));
     // two or three blocks lost one after the other: it stands there for a long time, and is on another way by then
     const lost = [];
     for (const [cells, to, checked] of [
