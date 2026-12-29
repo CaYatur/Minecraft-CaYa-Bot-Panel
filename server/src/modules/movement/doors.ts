@@ -27,11 +27,11 @@ function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
 
-/** Before 1.13 the oak one is called just "fence_gate". */
+/** Before 1.13 the oak ones are called just "fence_gate" and "trapdoor". */
 export function isWoodenOpenableBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name || name.includes("iron_")) return false;
-  return name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("_trapdoor");
+  return name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("trapdoor");
 }
 
 function isDoorOrGateBlock(block: { name?: string } | null | undefined): boolean {
@@ -328,7 +328,7 @@ function failMap(bot: Bot): Map<string, DoorFail> {
   return m;
 }
 
-function isDoorOnCooldown(bot: Bot, pos: { x: number; y: number; z: number }, now = Date.now()): boolean {
+export function isDoorOnCooldown(bot: Bot, pos: { x: number; y: number; z: number }, now = Date.now()): boolean {
   const s = failMap(bot).get(posKey(pos));
   return Boolean(s && s.until > now);
 }
@@ -421,7 +421,7 @@ export const isClickingDoor = (bot: Bot): boolean => turning.has(bot) || passing
  * Clicks a door on the way, or the button for it. The head needs up to a second to turn there, and when the walk
  * ends meanwhile the click would only leave a door open that nobody goes through: then it is not made.
  */
-async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<ReturnType<Bot["blockAt"]>>): Promise<void> {
+export async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<ReturnType<Bot["blockAt"]>>): Promise<void> {
   if (turning.has(bot)) return;
   turning.add(bot);
   const at = block.position.offset(0.5, 0.5, 0.5);
@@ -822,9 +822,9 @@ export function patchMovementsForDoors(bot: Bot, movements: object): void {
     const name = b.name.toLowerCase();
     if (name.includes("iron_") && name.endsWith("_trapdoor")) return b;
     const doorOrGate = name.endsWith("_door") || (name.endsWith("fence_gate") && !name.includes("iron_"));
-    const trap = name.endsWith("_trapdoor");
+    const trap = name.endsWith("trapdoor");
     if (!doorOrGate && !trap) return b;
-    const open = propsOf(b as { getProperties?: () => unknown }).open === true;
+    const open = String(propsOf(b as { getProperties?: () => unknown }).open) === "true"; // up to 1.12 a trapdoor says it in words
     // An iron door opens only by redstone. With a button, lever or pressure plate next to it the
     // bot presses that on the way (door assist); with none a closed one is a wall (the bot pushed
     // into one forever).

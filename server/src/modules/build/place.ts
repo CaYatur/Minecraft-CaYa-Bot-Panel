@@ -31,7 +31,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
+import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 
@@ -224,7 +224,16 @@ export async function pathNear(
   let noPath = false;
   let lastBest = dist3(bot, x, y, z);
   let lastProgressAt = Date.now();
+  // The route finder calls it reached when its feet are in the cell, also on a carpet almost a block lower.
+  let reached = false;
+  const onReached = (which: unknown) => {
+    if (which === goal) reached = true;
+  };
+  // the steps the walker still has to go: as long as they get fewer the bot is on its way, wherever that leads
+  let way: unknown[] | null = null;
+  let fewest = Infinity;
   const onPath = (r: { status?: string; path?: Array<{ y: number }> }) => {
+    way = r?.status === "success" ? (r.path ?? null) : null;
     if (r?.status !== "success" && r?.path && bot.entity) {
       cutPathAtDrop(r.path, Math.min(bot.entity.position.y, y) - 1.5);
     }
@@ -251,8 +260,10 @@ export async function pathNear(
     }
   };
   bot.on("path_update", onPath);
+  bot.on("goal_reached", onReached);
+  const inTime = () => Date.now() - t0 < timeout || (Date.now() - lastProgressAt < 1_500 && Date.now() - t0 < timeout * 3);
   try {
-    while (!token.cancelled && Date.now() - t0 < timeout) {
+    while (!token.cancelled && inTime()) {
       if (token.cancelled) break;
       if (noPath) break;
       if (handUser(bot) === "eat") {
@@ -265,7 +276,12 @@ export async function pathNear(
         if (!token.cancelled) bot.pathfinder.setGoal(goal);
       }
       const d = dist3(bot, x, y, z);
-      if (d <= range + 0.55) break;
+      if (d <= range + 0.55 || reached) break;
+      const left = way ? (way as unknown[]).length : Infinity;
+      if (left < fewest) {
+        fewest = left;
+        lastProgressAt = Date.now();
+      }
       // patience while progressing; bail when stuck (do not force-wait far away)
       if (d < lastBest - 0.25) {
         lastBest = d;
@@ -291,6 +307,7 @@ export async function pathNear(
     }
   } finally {
     bot.removeListener("path_update", onPath);
+    bot.removeListener("goal_reached", onReached);
     resetSearchBudget(bot);
     if (opts?.clearGoal !== false || token.cancelled) {
       forceStopPath(bot);
@@ -750,7 +767,10 @@ async function comeToClick(
     if (Math.hypot(bot.entity.position.x - from.x - 0.5, bot.entity.position.z - from.z - 0.5) < 0.3) useless.add(cellKey(from));
     const effort: Sees = (c) => {
       if (useless.has(cellKey(c))) return null;
-      const feet = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 };
+      // on a carpet, a slab or a shut trapdoor the feet are lower than on a whole block
+      const under = bot.blockAt(v3(c.x, c.y - 1, c.z));
+      const lower = under?.boundingBox === "block" ? Math.max(0, 1 - topOf(under)) : 0;
+      const feet = { x: c.x + 0.5, y: c.y - lower, z: c.z + 0.5 };
       const jump = !sees(feet);
       if (jump && !(world.passable(c.x, c.y + 2, c.z) && sees(lifted(feet)))) return null;
       const at = jump ? lifted(feet) : feet;

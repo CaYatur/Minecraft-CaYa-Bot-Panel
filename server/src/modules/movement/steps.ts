@@ -120,6 +120,18 @@ export function leaveOutFailed(bot: Bot, from: unknown, steps: unknown[]): void 
   }
 }
 
+/** Nobody falls through the slab he stands on: the finder looks only at the block under its cell. */
+export function pruneThroughFloor(m: { getBlock(n: Vec3, dx: number, dy: number, dz: number): { physical?: boolean; climbable?: boolean; openable?: boolean } }, from: unknown, steps: unknown[]): void {
+  const { x, y, z } = from as Vec3;
+  if (!(steps as Step[]).some((s) => s.x === x && s.z === z && s.y < y)) return;
+  const own = m.getBlock(from as Vec3, 0, 0, 0);
+  if (!own.physical || own.climbable || own.openable) return;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i] as Step;
+    if (s.x === x && s.z === z && s.y < y) steps.splice(i, 1);
+  }
+}
+
 interface Node {
   data: Step;
   parent: Node | null;
@@ -133,6 +145,9 @@ function keepWholePaths(): void {
   const make = AStar.prototype.makeResult;
   AStar.prototype.makeResult = function (status, node) {
     const found = make.call(this, status, node);
+    // The walker moves the steps to the point it aims at. A search that takes several turns handed out the
+    // same ones each time, and the cells on ladders went up by one, others down by one, with every turn.
+    found.path = found.path?.map((s) => Object.assign(Object.create(Object.getPrototypeOf(s) as object) as Step, s));
     found.whole = found.path?.slice();
     let first = node;
     while (first.parent) first = first.parent;
@@ -148,6 +163,10 @@ const NOWHERE = 30;
 /** The same for a step with something to dig or to build first, while nobody does either: the walker waits without end. */
 const NOT_DIGGING = 30;
 const NOT_BUILDING = 80;
+/** At a door or in a web it may take longer, but not for ever. */
+const AT_DOOR = 120;
+/** Blocks refused in a row for the same step until it is left out, too. */
+const REFUSALS = 6;
 /** What counts as the same place: hopping, or bobbing in vines, is getting nowhere too. */
 const samePlace = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.z - b.z) < 0.4 && Math.abs(a.y - b.y) < 0.9;
 
@@ -186,6 +205,18 @@ export function installStepGuard(instance: BotInstance): void {
     aimInVines(path, at);
     // no way without the steps that did not work: better try them again
     if (r.status === "noPath" || r.status === "timeout") leftOut.clear();
+  }) as never);
+  // A block that is refused for reasons the walker does not know: it tried again twenty times a second.
+  let refused = { edge: "", times: 0 };
+  bot.on("path_reset" as never, ((why: string) => {
+    const step = path[0];
+    if (why !== "place_error" || !step) return;
+    const i = whole.indexOf(step);
+    const edge = `${i > 0 ? whole[i - 1]!.hash : start}>${step.hash}`;
+    refused = { edge, times: refused.edge === edge ? refused.times + 1 : 1 };
+    if (refused.times < REFUSALS) return;
+    refused = { edge: "", times: 0 };
+    leftOut.set(edge, Date.now() + LEAVE_OUT_MS);
   }) as never);
   const over = () => {
     path = [];
@@ -248,7 +279,7 @@ export function installStepGuard(instance: BotInstance): void {
     if (moved < 0.01) still++;
     if (!step.parkour) ticks++;
     if (still < (step.parkour ? STILL_AT_JUMP : STILL) && ticks < NOWHERE) return;
-    if (isAirborne(bot) || slowOrShut(at, p, step)) return;
+    if (isAirborne(bot) || (Math.max(still, ticks) < AT_DOOR && slowOrShut(at, p, step))) return;
     still = 0;
     ticks = 0;
     cannot(step);
@@ -285,7 +316,7 @@ function slowOrShut(at: Look, p: Vec3, step: Step): boolean {
       for (let dz = -1; dz <= 1; dz++) {
         for (let dy = 0; dy <= 1; dy++) {
           const name = at(Math.floor(x) + dx, Math.floor(y) + dy, Math.floor(z) + dz)?.name ?? "";
-          if (name.endsWith("door") || name.endsWith("fence_gate") || name === "cobweb") return true;
+          if (name.endsWith("_door") || name.endsWith("fence_gate") || name === "cobweb") return true;
         }
       }
     }

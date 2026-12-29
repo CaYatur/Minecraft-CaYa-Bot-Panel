@@ -11,7 +11,7 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
+import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneBridgesFromThinTops, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { Patience } from "../server/src/modules/movement/patience";
 import { ASKED_FOR, ensureMovement, runFollow, runGoto, runParkourGoto, type GotoOptions } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
@@ -613,6 +613,14 @@ async function main() {
     const plain = hops();
     pruneJumpsOnThinTops(at({ "0,4,0": full, "3,4,0": full }), node as never, plain);
     assert("jumps between whole blocks stay", plain.length === 2);
+    const bridge = (under: number[][], dx: number, dz: number) => {
+      const steps = [{ x: dx, y: 5, z: dz, toPlace: [{ x: 0, y: 4, z: 0, dx, dy: 0, dz }] }];
+      pruneBridgesFromThinTops(at({ "0,4,0": under }), node as never, steps);
+      return steps.length;
+    };
+    const stair = [[0, 0, 0, 1, 0.5, 1], [0, 0.5, 0, 1, 1, 0.5]];
+    assert("no bridge begins at the low side of a stair, where the bot stands in the way of its block", bridge(stair, 0, 1) === 0);
+    assert("one does at its high side, across it, and from a whole block", bridge(stair, 0, -1) + bridge(stair, 1, 0) + bridge(full, 0, 1) === 3);
   }
 
   {

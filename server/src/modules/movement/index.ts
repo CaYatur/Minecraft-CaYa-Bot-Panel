@@ -43,6 +43,8 @@ import { inLegs, LegGoal, towardsUnseen } from "./far";
 import { lookedFor } from "./locator";
 import { digMs, jumpsLeadOn, travelByJumps, type TravelHooks } from "./jumpRunner";
 import { canSprint } from "./jumpSolver";
+import { installHatchAssist } from "./hatches";
+import { installLadderAssist } from "./ladders";
 import { installStepGuard, keepGoal, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { Patience } from "./patience";
@@ -238,6 +240,8 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   installWaterMovementAssist(bot);
   installBridgeReturnLimit(bot);
   installDoorMovementAssist(bot);
+  installHatchAssist(bot);
+  installLadderAssist(bot);
 
   const movements = walkingRules(instance, bot, opts);
   bot.pathfinder.setMovements(movements);
@@ -313,7 +317,7 @@ function walkingRules(instance: BotInstance, bot: Bot, opts?: EnsureMovementOpts
   if (canOpenDoors) {
     for (const block of registry.blocksArray) {
       const name = block.name.toLowerCase();
-      const openable = (name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("_trapdoor")) && !name.includes("iron_");
+      const openable = (name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("trapdoor")) && !name.includes("iron_");
       if (openable) movements.openable.add(block.id);
     }
     // Pathfinder always safeOrBreaks the HEAD cell (upper door half) before

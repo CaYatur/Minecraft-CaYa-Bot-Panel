@@ -87,6 +87,10 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Jobs right after joining, a death or a teleport** looked round before the world had come in and ended with nothing done. They wait for it now. Tilling, planting and harvesting that got nothing done count as failed and say why.
 - **Digging out a long area** ended at the edge of what was loaded at the start. The bot goes on to the rest.
 - **Digging under water.** The bot swam up between two blocks and dug the next one afloat, which takes five times as long, or gave it up. It stays at work while it has air.
+- **Shut hatches.** The bot stood on a trapdoor over a ladder or a drop, or hung below one, and never opened it. It opens wooden ones on its way up and down now.
+- **Ladders.** From beside a ladder the bot ran against its edge, and where the way out lies a block above the top it let go and slid all the way down, again and again. It gets on from the side and climbs out over the top now.
+- **Long searches for a way** moved steps on ladders and slabs up or down by a block each time the bot looked again, so it walked to places that were not there.
+- **Waiting beside the block.** A building bot that stood on a carpet or a slab waited seven seconds before it went on, and it gave up long walks up a tower halfway.
 - **Doorways.** Bots pass beside the open leaf instead of brushing it, get out again when they are stuck in a door, and open a shut door that a jump leads into.
 - **Enchantments of items** show again on 1.20.5 and newer, also those in books.
 - **Rules with an advanced flow** were listed with nothing after THEN, and two hints in the English panel were in Turkish.

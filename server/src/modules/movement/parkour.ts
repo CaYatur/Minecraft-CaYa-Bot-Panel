@@ -9,7 +9,7 @@ import { v3 } from "../build/vec3util";
 import { Floors } from "./jumpRoute";
 import { finishMeal, halt, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint, Terrain } from "./jumpSolver";
-import { leaveOutFailed } from "./steps";
+import { leaveOutFailed, pruneThroughFloor } from "./steps";
 import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
 
@@ -476,6 +476,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneVineHops(m as unknown as Parameters<typeof pruneVineHops>[0], node, neighbors);
     const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
     swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
+    pruneThroughFloor(m as unknown as Parameters<typeof pruneThroughFloor>[0], node, neighbors);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
     if (m.bot) pruneRefusedBlocks(m.bot, neighbors);
     return neighbors;
@@ -571,8 +572,12 @@ export function pruneBridgesFromThinTops(
     shapes ??= m.getBlock(node, 0, -1, 0)?.shapes ?? [];
     if (!shapes.length) continue; // put down on the way
     const top = Math.max(...shapes.map((s) => s[4]!));
-    const ends = shapes.filter((s) => s[4]! > top - 0.6).map((s) => (side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!));
-    if (Math.hypot(Math.max(0, 1.5 - Math.max(...ends) - 0.3), top - 1) > 0.38) neighbors.splice(i, 1);
+    // (on the low half of a stair the bot stands in the way of the block itself)
+    const reaches = shapes.some((s) => {
+      const end = side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!;
+      return s[4]! > top - 0.6 && Math.hypot(Math.max(0, 1.5 - end - 0.3), s[4]! - 1) <= 0.38;
+    });
+    if (!reaches) neighbors.splice(i, 1);
   }
 }
 
