@@ -7,7 +7,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
 import { Floors } from "./jumpRoute";
-import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
+import { finishMeal, halt, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint, Terrain } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
 import { slowDiggingAfloat, swimAtSurface } from "./water";
@@ -1773,7 +1773,14 @@ export async function executeGapJump(
 
   const g = Math.min(10, Math.max(1, Math.round(gap)));
   report?.({ done: 0, total: 1, label: `parkur ${g} blok atlama → ${landing.x},${landing.y},${landing.z}` });
+  // Steps may come two or three at once. The loop below looks too late then: it flew over the landing, or hopped on from it.
+  let steer = () => false;
+  const onTick = () => {
+    if (steer()) clearControls(bot);
+  };
+  bot.on("physicsTick", onTick);
   try {
+    await stopOnBlock(bot, token);
     await handoffToManualControl(bot);
     // plan from the ground: a bot still in the air (a jump already under way) has no lip
     for (let i = 0; i < 20 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
@@ -1877,6 +1884,27 @@ export async function executeGapJump(
     const airDeadline = Date.now() + 800 + g * 160 + drop * 90;
     const jumpHoldUntil = Date.now() + 220;
     let fellPast = false;
+    steer = () => {
+      const { onGround, position: p } = bot.entity;
+      const held = Date.now() <= jumpHoldUntil;
+      if (onGround) {
+        if (Math.hypot(p.x - lx, p.z - lz) < 2.1 && Math.abs(p.y - ly) < Math.max(1.8, drop + 1)) return true;
+        // touched down on the far side at the landing height: stop running on
+        return !held && crossed(p) && Math.abs(p.y - ly) < 0.6;
+      }
+      // Dropping onto the landing: let go of forward once over it, and pull back if
+      // still drifting past (what a player does landing on a narrow beam below).
+      if (brake && !held && p.y > ly + 0.05) {
+        const proj = p.x * dir.ux + p.z * dir.uz;
+        if (!braking && proj > landProj - 0.35) {
+          braking = true;
+          bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
+        }
+        if (braking) bot.setControlState("back", proj > landProj + 0.05);
+      }
+      return false;
+    };
     while (Date.now() < airDeadline && !token.cancelled) {
       const ent = bot.entity;
       if (!ent) break;
@@ -1894,24 +1922,10 @@ export async function executeGapJump(
         clearControls(bot);
         break;
       }
-      // Dropping onto the landing: let go of forward once over it, and pull back if
-      // still drifting past (what a player does landing on a narrow beam below).
-      if (!ent.onGround && brake && Date.now() > jumpHoldUntil && pos.y > ly + 0.05) {
-        const proj = pos.x * dir.ux + pos.z * dir.uz;
-        if (!braking && proj > landProj - 0.35) {
-          braking = true;
-          bot.setControlState("forward", false);
-          bot.setControlState("sprint", false);
-        }
-        if (braking) bot.setControlState("back", proj > landProj + 0.05);
-      }
-      const d = Math.hypot(pos.x - lx, pos.z - lz);
-      if (ent.onGround && d < 2.1 && Math.abs(pos.y - ly) < Math.max(1.8, drop + 1)) break;
-      // touched down on the far side at the landing height: stop running on
-      if (ent.onGround && Date.now() > jumpHoldUntil && crossed(pos) && Math.abs(pos.y - ly) < 0.6) break;
-      if (ent.onGround && Date.now() > airDeadline - 400) break;
+      if (steer() || (ent.onGround && Date.now() > airDeadline - 400)) break;
       await sleep(30);
     }
+    steer = () => false;
 
     clearControls(bot);
     if (fellPast) {
@@ -1919,6 +1933,7 @@ export async function executeGapJump(
       await yieldFallToMlg(instance, bot, token);
       return false;
     }
+    await stopOnBlock(bot, token);
     await sleep(60);
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
@@ -1943,6 +1958,7 @@ export async function executeGapJump(
   } finally {
     if (ownsLock) parkourLocks.delete(bot);
     bot.removeListener("caya_teleported" as never, onTeleport as never);
+    bot.removeListener("physicsTick", onTick);
   }
 }
 
@@ -1953,6 +1969,17 @@ export async function executeGapJump(
 function ownBlock(bot: Bot): { x: number; z: number } | null {
   const f = bot.entity?.onGround ? new Floors(bot).floorBehind(bot.entity.position) : null;
   return f && { x: f.cx + 0.5, z: f.cz + 0.5 };
+}
+
+/** Nothing but the bot's own crouch keeps it on a block it runs over the end of. */
+async function stopOnBlock(bot: Bot, token: TaskToken): Promise<void> {
+  const over = () => !parkourOff(bot) && Boolean(bot.entity) && slidesOff(bot);
+  if (!over()) {
+    bot.pathfinder.setGoal(null); // at once, or the route finder is off in the next step
+    await null; // a walk that ended in this step gets its speed back when the step is over
+    if (!over()) return;
+  }
+  await halt(bot, { cancelled: () => token.cancelled });
 }
 
 /** Back onto that block. */
