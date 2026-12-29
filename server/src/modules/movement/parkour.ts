@@ -70,10 +70,10 @@ export function unlockParkour(bot: Bot): void {
   parkourLocks.delete(bot);
 }
 
-/** circular import yok — parkour kendi Movements kurar */
 /** Bots on a course that is to stay as it is: no block broken, none put down. */
 const handsOff = new WeakSet<Bot>();
 
+/** circular import yok — parkour kendi Movements kurar */
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
   if (!bot || instance.status !== "online") throw new Error("Bot offline");
