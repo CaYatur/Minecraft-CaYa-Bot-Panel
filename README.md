@@ -677,8 +677,8 @@ Survival behavior can be configured separately for each bot:
 - Optional water-bucket use during hazard escape
 - Empty-bucket water/lava collection
 - Fall-risk estimation
-- MLG-style landing attempts when suitable items and surfaces are available
-- Optional recovery of placed water, boats or blocks
+- MLG-style landing with a water or powder snow bucket, scaffolding, a ladder or vine on a wall, hay, slime or a cobweb; a totem in the other hand when nothing fits
+- Optional recovery of placed water, powder snow and blocks
 
 Fall protection is best-effort and depends on latency, available inventory, the server tick rate, anti-cheat behavior, and the geometry below the bot.
 
