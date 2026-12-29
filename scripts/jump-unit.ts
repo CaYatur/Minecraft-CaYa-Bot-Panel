@@ -421,6 +421,9 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   for (const [floor, onto] of [["packed_ice", "packed_ice"], ["blue_ice", "blue_ice"], ["stone", "ice"]] as const)
     lands(`from ${floor} onto a single block of ${onto}, gap of 3 and up 1`, [...row(-4, 0, -1, 0, floor), [4, 0, 0, onto]], [0, 0, 0], [4, 1, 0], { x: [4, 5], y: 1 });
   lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
+  // half a block higher and beyond a hole: a hop from up there would do, but the bot never gets there
+  const starts = (["packed_ice", "stone"] as const).map((floor) => solve([[0, -1, 0, floor], [-3, -1, 0, "oak_fence"], ...far(4, 0)], [0, 0, 0], [4, 1, 0]).plan?.start);
+  assert("no run-up begins on a post beyond a hole", starts.every((start) => start?.y === 64), JSON.stringify(starts));
 
   // ladders and vines
   const ladder = (x: number, z: number, y0: number, y1: number, facing: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, facing === "vine" ? "vine[east=true]" : `ladder[facing=${facing}]`]);

@@ -1534,7 +1534,8 @@ export class JumpSolver {
       const on = this.terrain.platform({ x: s.x, y: s.y, z: s.z }, 0)[0];
       if (!on || Math.abs(on.h - s.y) > 0.6 || Math.abs(on.h - s.y) < 1e-6) return false;
       s.y = on.h;
-      return stands();
+      // (and not beyond a hole, on a post nobody gets onto)
+      return stands() && this.groundAlong(s.x, s.z, r.lip.x, r.lip.z, s.y);
     }
     if (r.stride.hops > 0) return this.groundAlong(s.x, s.z, r.lip.x, r.lip.z, s.y);
     return r.stride.ticks === 0 || this.clearRun(s.x, s.z, r.lip.x, r.lip.z, s.y);
