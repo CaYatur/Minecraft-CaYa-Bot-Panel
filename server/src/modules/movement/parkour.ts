@@ -2966,7 +2966,8 @@ export function installParkourKick(instance: BotInstance): void {
   const stayOn = () => {
     rolling--;
     const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
-    if (!e || braking.has(bot)) return;
+    // (a second stop lets go of the crouch of the first as well)
+    if (!e || (braking.has(bot) && bot.getControlState("sneak"))) return;
     // somebody has the keys again, or crouches for a reason of his own
     if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
     if (!rolling || !e.onGround) return;

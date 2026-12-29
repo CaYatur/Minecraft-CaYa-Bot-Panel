@@ -629,6 +629,20 @@ async function main() {
     const wide = letGo(row(-3, 6));
     assert("a bot whose walk ends in the air stays on the single block it lands on", small.y === 0 && small.crouched > 0 && !small.still, JSON.stringify(small));
     assert("and does not crouch where it has room", wide.y === 0 && wide.crouched === 0, JSON.stringify(wide));
+    // a search that finds nothing stops it, and right after that the end of the task does so again
+    const bot = botIn(row(-12, 0, -1, 0, "packed_ice"), [-0.3, 0, 0.5]);
+    const { live, tick } = alive(bot);
+    pathfinder(bot as never);
+    installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+    live.entity.velocity.set(0.24, -0.0784, 0);
+    dropPath(bot as never, { path: [1] });
+    live.clearControlStates();
+    for (let t = 0; t < 60; t++) {
+      tick();
+      live.emit("physicsTick");
+    }
+    const { x, y } = live.entity.position;
+    assert("a bot that is stopped twice on ice does not slide over its end", y === 64 && x > 0.5 && x < 1.3 && !live.getControlState("sneak"), `${x} ${y}`);
   }
 
   {
