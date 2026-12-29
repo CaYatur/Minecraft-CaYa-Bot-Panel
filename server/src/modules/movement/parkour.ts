@@ -70,6 +70,9 @@ export function unlockParkour(bot: Bot): void {
   parkourLocks.delete(bot);
 }
 
+/** Bots on a course that is to stay as it is: no block broken, none put down. */
+const handsOff = new WeakSet<Bot>();
+
 /** circular import yok — parkour kendi Movements kurar */
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
@@ -78,8 +81,9 @@ function ensureParkourBot(instance: BotInstance): Bot {
   if (!anyBot.pathfinder) bot.loadPlugin(pathfinder);
   const cfg = instance.config.movement;
   const movements = new Movements(bot);
-  const placeOk = cfg.allowPlace !== false && !handsTied(bot);
-  movements.canDig = cfg.canDig !== false && !handsTied(bot);
+  const hands = !handsTied(bot) && !handsOff.has(bot);
+  const placeOk = cfg.allowPlace !== false && hands;
+  movements.canDig = cfg.canDig !== false && hands;
   movements.allowSprinting = cfg.parkourSprint !== false && cfg.allowSprint !== false;
   movements.allowParkour = cfg.allowParkour !== false;
   movements.allow1by1towers = placeOk && Boolean(cfg.allowTower);
@@ -452,6 +456,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneImpossibleLadderMoves(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneParkourWithoutRunUp(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo }, node, neighbors);
     pruneJumpsOnThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
+    pruneBridgesFromThinTops(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } }, node, neighbors);
     pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
@@ -532,6 +537,29 @@ export function pruneJumpsOnThinTops(
     if (!mv.parkour) continue;
     from ??= thin(node);
     if (from || thin(mv)) neighbors.splice(i, 1);
+  }
+}
+
+/**
+ * To put a block against the side of the one it stands on, pathfinder creeps out until the bot is within
+ * 0.4 of the middle of the next cell. The thin top of a pane, a post or a rod ends too early for that:
+ * the bot waited at its edge for good, and slipped off when the keys were let go.
+ */
+export function pruneBridgesFromThinTops(
+  m: { getBlock: (node: PathNode, dx: number, dy: number, dz: number) => { shapes?: number[][] } },
+  node: PathNode,
+  neighbors: unknown[]
+) {
+  let shapes: number[][] | undefined;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const { toPlace } = neighbors[i] as { toPlace?: Array<{ x: number; y: number; z: number; dx: number; dy: number; dz: number; useOne?: boolean }> };
+    const side = toPlace?.find((p) => !p.useOne && p.dy === 0 && (p.dx || p.dz) && p.x === node.x && p.y === node.y - 1 && p.z === node.z);
+    if (!side) continue;
+    shapes ??= m.getBlock(node, 0, -1, 0)?.shapes ?? [];
+    if (!shapes.length) continue; // put down on the way
+    const top = Math.max(...shapes.map((s) => s[4]!));
+    const ends = shapes.filter((s) => s[4]! > top - 0.6).map((s) => (side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!));
+    if (Math.hypot(Math.max(0, 1.5 - Math.max(...ends) - 0.3), top - 1) > 0.38) neighbors.splice(i, 1);
   }
 }
 
@@ -2666,6 +2694,29 @@ export async function runParkourGoto(
 ): Promise<void> {
   const bot = instance.bot;
   if (!bot?.entity) throw new Error("Bot offline");
+  // Digging through the wall in the way of a jump counted as a way, and so did a bridge beside it.
+  // Blocks are touched only where neither a walk nor a jump leads on.
+  const { canDig, allowPlace } = instance.config.movement;
+  const may = !handsTied(bot) && (canDig !== false || allowPlace !== false);
+  if (may && opts?.route && parkourFromMovement(instance.config.movement).enabled) handsOff.add(bot);
+  try {
+    await overTheCourse(instance, bot, x, y, z, range, token, report, opts);
+  } finally {
+    handsOff.delete(bot);
+  }
+}
+
+async function overTheCourse(
+  instance: BotInstance,
+  bot: Bot,
+  x: number,
+  y: number,
+  z: number,
+  range: number,
+  token: TaskToken,
+  report: ProgressFn,
+  opts?: ParkourGotoOpts
+): Promise<void> {
   const cfg = parkourFromMovement(instance.config.movement);
 
   ensureParkourBot(instance);
@@ -2767,8 +2818,17 @@ export async function runParkourGoto(
 
       if (!refreshTarget()) return;
       if (cfg.enabled) {
+        const from = bot.entity.position.clone();
         if (await opts?.route?.(new goals.GoalNear(gx, gy, gz, Math.max(1, range)))) continue;
         if (token.cancelled) break;
+        if (handsOff.has(bot)) {
+          // the search has seen everything, and from here no jump leads on either
+          if (/^(noPath|path timeout)$/.test(msg) && bot.entity && bot.entity.position.distanceTo(from) < 1) {
+            handsOff.delete(bot);
+            attempts--;
+          }
+          continue;
+        }
         if (opts?.liveTarget) {
           const live = {
             get position() {
