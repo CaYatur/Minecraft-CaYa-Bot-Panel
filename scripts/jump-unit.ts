@@ -608,6 +608,21 @@ async function main() {
     assert("a stop also forgets a jump that was only just pressed, a tap still jumps", stopped === 64 && live.entity.position.y > 64.3, `${stopped} ${live.entity.position.y}`);
   }
 
+  /** Where the server checks every step, a stop does not take the speed away. */
+  const keepSpeed = (live: ReturnType<typeof alive>["live"]) => {
+    const clear = live.clearControlStates.bind(live);
+    let was: readonly [number, number, number, number] | null = null;
+    live.clearControlStates = () => {
+      clear();
+      const { position: p, velocity: v } = live.entity;
+      was ??= [p.x, p.z, v.x, v.z];
+      queueMicrotask(() => {
+        if (was && !v.x && !v.z && Math.hypot(p.x - was[0], p.z - was[1]) < 0.75) [p.x, p.z, v.x, v.z] = was;
+        was = null;
+      });
+    };
+  };
+
   {
     // where the server checks every step nothing takes the speed of the jump away when the walk is over
     const letGo = (cells: Cell[]) => {
@@ -629,6 +644,49 @@ async function main() {
     const wide = letGo(row(-3, 6));
     assert("a bot whose walk ends in the air stays on the single block it lands on", small.y === 0 && small.crouched > 0 && !small.still, JSON.stringify(small));
     assert("and does not crouch where it has room", wide.y === 0 && wide.crouched === 0, JSON.stringify(wide));
+    // searches that find nothing stop it, and the end of the task does so again: once in each of the next steps
+    const ends = ["packed_ice", "blue_ice"].map((ice) => {
+      const bot = botIn(row(-12, 0, -1, 0, ice), [0.3, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      live.entity.velocity.set(0.24, -0.0784, 0);
+      dropPath(bot as never, { path: [1] });
+      for (let t = 0; t < 60; t++) {
+        if (t < 8) live.clearControlStates();
+        tick();
+        live.emit("physicsTick");
+      }
+      const { x, y } = live.entity.position;
+      return [x, y, live.getControlState("sneak")] as const;
+    });
+    assert("a bot that is stopped again and again on ice does not slide over its end", ends.every(([x, y, crouched]) => y === 64 && x > 0.5 && x < 1.3 && !crouched), JSON.stringify(ends));
+    // it arrives in full run and nobody asks for anything more; then somebody stops it where it hangs over the edge
+    const last = [];
+    for (const [ice, again] of [["packed_ice", -1], ["packed_ice", 34], ["blue_ice", -1], ["blue_ice", 34]] as const) {
+      const bot = botIn(row(-12, 0, -1, 0, ice), [-10.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      keepSpeed(live);
+      pathfinder(bot as never);
+      installParkourKick({ bot, status: "online", controlEpoch: 0 } as never);
+      live.pathfinder.setMovements(new Movements(bot as never));
+      live.pathfinder.setGoal(new goals.GoalBlock(0, 64, 0));
+      let after = 0;
+      for (let t = 0; t < 400 && after < 90; t++) {
+        tick();
+        live.emit("physicsTick");
+        if (after || !live.pathfinder.goal) after++;
+        await null;
+        if (after === again) {
+          live.pathfinder.setGoal(null);
+          live.entity.velocity.set(0, live.entity.velocity.y, 0);
+          live.clearControlStates();
+          await null;
+        }
+      }
+      last.push([after, +live.entity.position.x.toFixed(2), live.entity.position.y - 64, live.getControlState("sneak")]);
+    }
+    assert("nor one whose walk ended there, whoever stops it", last.every(([after, x, y, crouched]) => after === 90 && Number(x) > 0.5 && y === 0 && !crouched), JSON.stringify(last));
   }
 
   {
@@ -1201,12 +1259,13 @@ async function main() {
 
   {
     // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
-    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number] } = {}) => {
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number } = {}) => {
       const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
       const { live, tick } = alive(bot);
       const world = bot.scene as Blocks;
       const dug: string[] = [];
       const put: string[] = [];
+      let refused = opts.refused ?? 0;
       let ticks = 0;
       let first = 0;
       let ends: ((broken: boolean) => void) | null = null;
@@ -1241,11 +1300,17 @@ async function main() {
         },
         stopDigging: () => ends?.(false),
         placeBlock: async (on: { position: Vec3 }, face: Vec3) => {
+          if (refused-- > 0) {
+            // an anti-cheat took it back and tells nobody
+            await new Promise((end) => setTimeout(end, 5_000));
+            throw new Error("Server did not answer the placement");
+          }
           dirt.count--;
           put.push(`${on.position.plus(face)}`);
           change(on.position.plus(face), "dirt");
         }
       });
+      if (opts.checked) keepSpeed(live);
       pathfinder(bot as never);
       const quiet = () => {};
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, allowTower: true, humanize: false, scaffoldBlocks: ["dirt"], ...opts.movement }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
@@ -1265,8 +1330,12 @@ async function main() {
         await new Promise((next) => setImmediate(next));
       }
       await work;
+      for (let t = 0; t < 50 && opts.checked; t++) {
+        tick();
+        live.emit("physicsTick");
+      }
       time.end();
-      return end;
+      return { ...end, after: live.entity.position.y - 64 };
     };
     const quiet = () => {};
     const token = () => ({ cancelled: false }) as never;
@@ -1281,8 +1350,19 @@ async function main() {
     const wide = [...row(-6, 0), ...row(9, 14)];
     const bridge = await across(course, wide, new Vec3(11, 64, 0), { dirt: 64, secs: 20 });
     assert("over a gap too wide for a jump it still builds", bridge.put.length > 0, JSON.stringify(bridge));
+    // it leans out over the edge to put the block down, and stands there while no answer comes
+    const leans = [];
+    for (const refused of [1, 2, 3]) leans.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-6, 0), ...row(5, 9, -1, 0, "stone_slab[type=bottom]")], new Vec3(6, 63, 0), { dirt: 64, refused, movement: { canDig: false } }));
+    assert("where the server refuses its block it does not jump from the edge it leans over", leans.every((r) => r.there === true && r.y === -0.5), leans.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
     const off = await across(course, neo, goal, { movement: { allowParkour: false } });
     assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
+    // it runs to the edge to have a look from there, finds no jump and gives up
+    const touchNothing = { canDig: false, allowPlace: false };
+    const ends = [];
+    for (const ice of ["packed_ice", "blue_ice"])
+      for (const from of [-11.5, -11.4, -11.3, -11.2])
+        ends.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-13, 0, -1, 0, ice), ...far(6)], new Vec3(7, 64, 0), { movement: touchNothing, at: [from, 0, 0.5], checked: true }));
+    assert("in front of a gap too wide for it a bot stays on the ice", ends.every((r) => r.there === false && r.x > 0 && r.after === 0), ends.map((r) => `${r.there} ${r.x} ${r.after}`).join(" | "));
 
     // A walk somebody asked for, and the same one as part of a job.
     const walk = (options?: GotoOptions) => (instance: never, to: Vec3) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, options);

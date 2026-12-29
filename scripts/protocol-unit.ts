@@ -383,6 +383,59 @@ async function main() {
     assert("a block that breaks at once takes one packet, on a side in view", digs.length === 1 && digs[0]?.params.face === 2, JSON.stringify(digs));
   }
 
+  // a bridge: the library turns the head and clicks in the same moment
+  {
+    const { bot, client, sent, tick } = fakeBot("1.21.11");
+    const ent = bot.entity as { yaw: number; pitch: number; velocity: Vec3 };
+    const still = { control: control(), pitch: 0, onGround: true, isCollidedHorizontally: false };
+    const b = bot as unknown as { activateBlock(): Promise<void>; placeBlock(yaw: number): Promise<void>; emit(name: string): void };
+    b.activateBlock = async () => {};
+    b.placeBlock = async (yaw) => {
+      ent.yaw = yaw;
+      client.write("block_place", { location: { x: 1, y: 63, z: 0 }, sequence: 0 });
+      client.write("arm_animation", { hand: 0 });
+    };
+    b.emit("inject_allowed");
+    tick({ ...still, yaw: 0 });
+    await flush();
+    sent.length = 0;
+    await b.placeBlock(Math.PI / 2);
+    assert("a block is not placed before the server knows the look", sent.length === 0, JSON.stringify(sent));
+    tick({ ...still, yaw: Math.PI / 2 });
+    await flush();
+    const names = sent.map((q) => q.name).join();
+    assert("it goes out with the step that carries the look", names === "block_place,arm_animation,look,tick_end" && sent[2]?.params.yaw === Math.fround(90), names);
+    sent.length = 0;
+    await b.placeBlock(Math.PI / 2);
+    assert("with the look known already it is not held up", sent.map((q) => q.name).join() === "block_place,arm_animation", JSON.stringify(sent));
+    sent.length = 0;
+    ent.velocity.y = -0.9;
+    await b.placeBlock(0);
+    assert("nor in a deep fall, where every moment counts", sent[0]?.name === "block_place", JSON.stringify(sent));
+  }
+  // on the edge of a bridge the bot slides on while it turns its head
+  {
+    const { bot, tick } = fakeBot("1.21.11");
+    const ent = bot.entity as { yaw: number; pitch: number; position: Vec3; velocity: Vec3 };
+    ent.position = new Vec3(1.1, 64, 0.5);
+    const how: object[] = [];
+    const b = bot as unknown as { activateBlock(): Promise<void>; placeBlock(block: object, face: Vec3): Promise<void>; look: unknown; _placeBlockWithOptions: unknown; emit(name: string): void };
+    b.activateBlock = async () => {};
+    b.placeBlock = async () => {};
+    b.look = async (yaw: number, pitch: number, atOnce: boolean) => {
+      [ent.yaw, ent.pitch] = [yaw, pitch];
+      if (!atOnce) ent.position.x += 0.12;
+    };
+    b._placeBlockWithOptions = async (_b: object, _f: Vec3, options: object) => void how.push(options);
+    b.emit("inject_allowed");
+    tick({ control: control(), yaw: 0, pitch: 0, onGround: true, isCollidedHorizontally: false });
+    await flush();
+    await b.placeBlock({ position: new Vec3(0, 63, 0) }, new Vec3(1, 0, 0));
+    const seenAt = 64 + 1.62 + (ent.position.x - 1) * (Math.tan(ent.pitch));
+    assert("it looks at the side of the block from where it is by then", seenAt > 63.1 && seenAt < 64 && Math.abs(ent.yaw - Math.PI / 2) < 1e-6, `${seenAt} ${ent.yaw}`);
+    assert("and the library does not turn the head again", (how[0] as { forceLook?: string })?.forceLook === "ignore");
+  }
+
   // a chest, door or furnace is used at the start of a step, a block that is placed goes out at once
   {
     const { bot, client, sent, tick } = fakeBot("1.21.11");

@@ -492,6 +492,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
 
   /** calls under way that use a block; a block that is placed goes another way */
   let using = 0;
+  let placing = 0;
   bot.once("inject_allowed", () => {
     const activate = bot.activateBlock?.bind(bot);
     if (!activate) return;
@@ -503,7 +504,42 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
         using--;
       }
     };
+    const place = bot.placeBlock?.bind(bot);
+    if (!place) return;
+    const placeWith = (bot as unknown as { _placeBlockWithOptions?: (block: unknown, face: Vec3, how: object) => Promise<void> })._placeBlockWithOptions?.bind(bot);
+    bot.placeBlock = async (block, face) => {
+      placing++;
+      try {
+        const p = block?.position;
+        if (!info?.tickEnd || !placeWith || !p || !face || !bot.entity || fallsFast()) return await place(block, face);
+        // The library aims once and then turns slowly. On the edge of a bridge the bot has moved on by then, and
+        // looking almost straight down a hand's breadth is enough to look past the block.
+        await aimAt(p, face, false);
+        await aimAt(p, face, true);
+        await placeWith(block, face, { swingArm: "right", forceLook: "ignore" });
+      } finally {
+        placing--;
+      }
+    };
   });
+  /**
+   * The library clicks as soon as the bot has turned, before a step has told the server of it: a server that
+   * checks took one block in seven of a bridge back. Falling fast there is no time to wait.
+   */
+  const fallsFast = () => (bot.entity?.velocity?.y ?? 0) < -0.6;
+  const aimAt = async (block: Cell3, face: Cell3, atOnce: boolean) => {
+    const { position: p, velocity: v } = bot.entity;
+    const eye = { x: p.x + v.x, y: p.y + ((bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62), z: p.z + v.z };
+    // the upper part of a side: whoever moves outwards still sees it
+    const [dx, dy, dz] = [block.x + 0.5 + face.x / 2 - eye.x, block.y + (face.y ? 0.5 + face.y / 2 : 0.8) - eye.y, block.z + 0.5 + face.z / 2 - eye.z];
+    await bot.look(Math.atan2(-dx, -dz), Math.atan2(dy, Math.hypot(dx, dz)), atOnce);
+  };
+  const unseen = () => {
+    const e = bot.entity;
+    if (!placing || !e || sentYaw === null || sentPitch === null || fallsFast()) return false;
+    const now = degrees(e.yaw, e.pitch);
+    return Math.abs(now.yaw - sentYaw) > 0.5 || Math.abs(now.pitch - sentPitch) > 0.5;
+  };
 
   client.write = (name: string, params: Params) => {
     if (name === "window_click" && params) awaitConfirm(params);
@@ -548,7 +584,7 @@ export function installProtocolCompat(bot: Bot): ProtocolCompatHandle {
       }
     }
     // what comes after something that waits has to wait too, or the hand would change before the blow
-    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig" || (using > 0 && name === "block_place");
+    const waits = handle.stats.careful || inFight.has(bot) || waiting.length > 0 || AT_TICK.has(name) || name === "block_dig" || (name === "block_place" && (using > 0 || unseen()));
     if (waits && info.tickEnd && !inTick && playing() && ACTIONS.has(name)) {
       waiting.push({ name, params: { ...params }, look: AIMED.has(name) && bot.entity ? { yaw: bot.entity.yaw, pitch: bot.entity.pitch } : null });
       waitForTick();
