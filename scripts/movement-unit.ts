@@ -11,7 +11,7 @@ import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
 import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
 import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
-import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
+import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, putBackRoom, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
 import { SurvivalService } from "../server/src/modules/survival";
 import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -459,6 +459,22 @@ async function main() {
     const run = stairs.slice(2);
     putBackSteps(run, stairs, 64, true);
     assert("running down a stair the bot does not turn round", run.length === 1);
+    {
+      // up a wall: back to 0,1, a block onto 0,0 where the bot stands now, and up on it
+      const block = { x: 0, y: 63, z: 0, dx: 0, dy: 1, dz: 0 };
+      const next = (way: ReturnType<typeof step>[], x: number, y: number, z: number, from = 1) => {
+        const left = way.slice(from);
+        putBackRoom(left as never, way as never, new Vec3(x, y, z));
+        return way.indexOf(left[0]!);
+      };
+      const way = [step(0, 64, 1), step(0, 65, 0, { toPlace: [block] })];
+      assert("the bot first makes room for a block that goes where it stands", next(way, 0.5, 64, 0.6) === 0 && next(way, 0.5, 64, 0.9) === 0);
+      assert("where it does not stand in the way it puts it down at once", next(way, 0.5, 64, 1.1) === 1);
+      const tower = [step(0, 64, 1), step(0, 65, 0, { toPlace: [{ ...block, jump: true }] })];
+      assert("a block under a jumping bot needs no room", next(tower, 0.5, 64, 0.5) === 1);
+      const dug = [step(0, 64, 1, { toBreak: [{}] }), way[1]!];
+      assert("no way back over a step that has something to dig", next(dug, 0.5, 64, 0.6) === 1);
+    }
 
     const plants = (names: Record<string, string>) => (x: number, y: number, z: number) => ({ name: names[`${x},${y},${z}`] ?? "air", boundingBox: (names[`${x},${y},${z}`] ?? "vine") === "vine" ? "empty" : "block" });
     const wall = plants({ "0,65,0": "vine", "1,65,0": "stone", "0,66,0": "vine", "0,67,0": "vine" });

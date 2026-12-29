@@ -523,6 +523,27 @@ async function main() {
   }
 
   {
+    // a pole with something to climb on its east side; a block put down beside the feet hangs on the cell below them
+    const beside = (climb: string, feet: number) => {
+      const pole = Array.from({ length: 7 }, (_, y): Cell => [0, y - 1, 0]);
+      const rungs = Array.from({ length: 4 }, (_, y): Cell => [1, y, 0, climb]);
+      const bot = botIn([...pole, ...rungs, ...[-1, 0, 1].flatMap((z) => row(1, 3, -1, z))], [1.5, feet, 0.5]);
+      pathfinder(bot as never);
+      const walk = new Movements(bot as never);
+      walk.allow1by1towers = false;
+      walk.climbables.add(registry.blocksByName.vine.id);
+      patchMovementsForTurningLadders(walk);
+      const from = { x: 1, y: 64 + feet, z: 0, remainingBlocks: 8 };
+      return (walk.getNeighbors(from as never) as unknown as Array<{ toPlace: Array<{ x: number; y: number; z: number; dy: number }> }>)
+        .filter((n) => n.toPlace.some((p) => p.dy === 0 && p.x === 1 && p.y === from.y - 1 && p.z === 0)).length;
+    };
+    const ladder = "ladder[facing=east]";
+    const vine = "vine[west=true]";
+    assert("no block is put down beside the feet from a rung in the air", beside(ladder, 2) === 0 && beside(vine, 2) === 0);
+    assert("from the end of a ladder it is, from the end of vines not", beside(ladder, 4) > 0 && beside(vine, 4) === 0);
+  }
+
+  {
     const lower = [...run, ...row(3, 9, -9)];
     const stop = (bot: ReturnType<typeof botIn>) => (bot as unknown as { entity: { velocity: Vec3 } }).entity.velocity.set(0, -0.0784, 0);
     assert("a planned jump lands", (await take(lower, [0, 0, 0], [3, -8, 0])).landed);

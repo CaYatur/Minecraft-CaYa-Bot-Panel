@@ -16,6 +16,7 @@ const GONE_MS = 250;
 
 interface Cell {
   position?: unknown;
+  height?: number;
 }
 interface Movements {
   getBlock(pos: { x: number; y: number; z: number } | null, dx: number, dy: number, dz: number): Cell;
@@ -54,7 +55,7 @@ export class SearchBudget {
 }
 
 /** What the search asked about a place, while it runs: the world does not change in between. */
-let asking: Map<number, Cell> | null = null;
+let asking: Map<number, { cell: Cell; height?: number }> | null = null;
 let nobodyInTheWay = false;
 const prepared = new WeakSet<Movements>();
 
@@ -69,10 +70,14 @@ export function rememberCells(m: Movements): void {
     if (!asking || !pos || !Number.isInteger(pos.y + dy)) return getBlock.call(this, pos, dx, dy, dz);
     const key = cellKey(Math.floor(pos.x + dx), Math.floor(pos.y + dy), Math.floor(pos.z + dz));
     const known = asking.get(key);
-    if (known) return known;
+    if (known) {
+      // a step that would put a block there makes the cell one higher, but only for itself
+      known.cell.height = known.height;
+      return known.cell;
+    }
     const block = getBlock.call(this, pos, dx, dy, dz);
     // outside the loaded world the answer depends on the question
-    if (block?.position) asking.set(key, block);
+    if (block?.position) asking.set(key, { cell: block, height: block.height });
     return block;
   };
   const entities = m.getNumEntitiesAt;
