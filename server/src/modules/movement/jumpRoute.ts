@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { goals, Movements } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
-import { jumpHeight, JumpSolver, Terrain, type JumpPlan, type Point, type Rungs, type Surface } from "./jumpSolver";
+import { HALF, jumpHeight, JumpSolver, Terrain, type JumpPlan, type Point, type Rungs, type Surface } from "./jumpSolver";
 
 /**
  * A route made of walks and exactly planned jumps, for a goal pathfinder finds no way to.
@@ -308,17 +308,17 @@ export class Floors {
     }
   }
 
-  /** The floor that carries the bot now. */
-  floorUnder(p: Point): Floor | null {
+  /** The floor that carries the bot now, or the first one within so far below it. */
+  floorUnder(p: Point, below = 0): Floor | null {
     let best: Floor | null = null;
     let most = -1;
-    for (let x = Math.floor(p.x - 0.3); x <= Math.floor(p.x + 0.3); x++)
-      for (let z = Math.floor(p.z - 0.3); z <= Math.floor(p.z + 0.3); z++)
-        for (const f of this.floors(x, z, p.y - 0.01, p.y + 0.01)) {
-          const w = Math.min(p.x + 0.3, f.x1) - Math.max(p.x - 0.3, f.x0);
-          const d = Math.min(p.z + 0.3, f.z1) - Math.max(p.z - 0.3, f.z0);
-          if (w <= 0 || d <= 0) continue;
-          if (w * d > most) {
+    for (let x = Math.floor(p.x - HALF); x <= Math.floor(p.x + HALF); x++)
+      for (let z = Math.floor(p.z - HALF); z <= Math.floor(p.z + HALF); z++)
+        for (const f of this.floors(x, z, p.y - 0.01 - below, p.y + 0.01)) {
+          const w = Math.min(p.x + HALF, f.x1) - Math.max(p.x - HALF, f.x0);
+          const d = Math.min(p.z + HALF, f.z1) - Math.max(p.z - HALF, f.z0);
+          if (w <= 0 || d <= 0 || (best && f.h < best.h - 0.01)) continue;
+          if (w * d > most || (best && f.h > best.h + 0.01)) {
             most = w * d;
             best = f;
           }
@@ -328,7 +328,7 @@ export class Floors {
 
   /** The floor that carries the bot where its feet are over the edge: not one in their own cell. */
   floorBehind(p: Point): Floor | null {
-    for (const f of this.floors(Math.floor(p.x), Math.floor(p.z), p.y - 0.01, p.y + 0.01)) if (p.x + 0.3 > f.x0 && p.x - 0.3 < f.x1 && p.z + 0.3 > f.z0 && p.z - 0.3 < f.z1) return null;
+    for (const f of this.floors(Math.floor(p.x), Math.floor(p.z), p.y - 0.01, p.y + 0.01)) if (p.x + HALF > f.x0 && p.x - HALF < f.x1 && p.z + HALF > f.z0 && p.z - HALF < f.z1) return null;
     return this.floorUnder(p);
   }
 

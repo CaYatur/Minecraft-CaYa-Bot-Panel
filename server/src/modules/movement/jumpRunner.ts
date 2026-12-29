@@ -64,7 +64,7 @@ function groundHelper(bot: Bot, terrain: Terrain): () => void {
 }
 
 const now = (bot: Bot) => ({ pos: bot.entity.position, vel: bot.entity.velocity, yaw: bot.entity.yaw });
-const slow = (bot: Bot) => Math.abs(bot.entity.velocity.x) < 0.003 && Math.abs(bot.entity.velocity.z) < 0.003;
+const slow = (bot: Bot) => Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) < 0.003;
 
 /** Does the bot stand? On slime its feet touch the ground only every other tick. */
 function stands(bot: Bot): boolean {
@@ -111,12 +111,16 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
 
 /** Does the bot stand on something and slide off it when nobody touches the keys? */
 export function slidesOff(bot: Bot): boolean {
-  return bot.entity.onGround && new JumpSolver(bot, bot.entity.position).slidesOff(now(bot));
+  const { x, z } = bot.entity.velocity;
+  return bot.entity.onGround && Boolean(x || z) && new JumpSolver(bot, bot.entity.position).slidesOff(now(bot));
 }
 
 /** Take the keys from pathfinder and come to a stand, crouched where the bot would slide off (out of a run on ice). */
 export async function halt(bot: Bot, hooks: RunnerHooks): Promise<void> {
+  // (asked before the stop: that lets go of the crouch, and the speed may be gone for a moment)
+  const over = slidesOff(bot);
   clearPath(bot);
+  if (over) cling(bot);
   await onTicks(bot, hooks, 60, () => {
     if (!bot.entity.onGround) return false;
     if (!slow(bot) && !bot.getControlState("sneak") && slidesOff(bot)) cling(bot);
@@ -417,8 +421,10 @@ export async function takePlannedJump(instance: BotInstance, landing: Point, tok
   const floors = new Floors(bot);
   const from = stands(bot) ? floors.floorUnder(bot.entity.position) : hangs(bot, floors.terrain) ? floors.placeUnder(bot.entity.position) : null;
   const cell = [Math.floor(landing.x), Math.floor(landing.y), Math.floor(landing.z)] as const;
+  // (the older jump names a slab by the cell it is in)
+  const half = floors.floorAt(cell[0], cell[1] + 1, cell[2]);
   // from a ladder also onto the next one; pathfinder means the cell above its top rung at times
-  const to = floors.floorAt(...cell) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
+  const to = floors.floorAt(...cell) ?? (half && half.h < cell[1] + 1 ? half : null) ?? (from?.rungs ? (floors.rungAt(...cell) ?? floors.rungAt(cell[0], cell[1] - 1, cell[2])) : null);
   if (!from || !to || fallOf(from, to) > safeFall(bot.health)) return null;
   if (isRefused(bot, floors.terrain, from, to, 4)) return "none";
   const r = await leap(instance, from, to, floors.terrain, token, null);
@@ -439,9 +445,10 @@ export function outOfReach(bot: Bot, landing: Point): boolean {
  * carry past a narrow landing. Called in the tick it presses jump, or lets go of the keys in the
  * air: when that would miss the landing, take over from this very tick with a flight that hits it.
  * `over`: there is no way on from the landing any more, so it is not enough to touch it in passing.
+ * `stays`: it has to stop there, and nothing takes its speed away.
  * Null when its own jump is fine or there is no better one; nothing was done then.
  */
-export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined, over = false): Promise<boolean> | null {
+export function saveJump(instance: BotInstance, landing: Point, next: Point | undefined, over = false, stays = false): Promise<boolean> | null {
   const bot = instance.bot;
   if (!bot?.entity || instance.status !== "online" || instance.config.movement.allowSprint === false || !canSprint(bot)) return null;
   const e = bot.entity;
@@ -450,7 +457,7 @@ export function saveJump(instance: BotInstance, landing: Point, next: Point | un
   const solver = new JumpSolver(bot, e.position);
   const pads = solver.terrain.platform({ x: landing.x, y: landing.y + 1e-3, z: landing.z }, 2);
   if (!pads.length) return null;
-  const good = (p: Point | null) => p !== null && p.y > landing.y - 0.6 && Math.hypot(p.x - landing.x, p.z - landing.z) < 3;
+  const good = (p: Point | null) => p !== null && p.y > landing.y - 0.6 && Math.hypot(p.x - landing.x, p.z - landing.z) < 3 && (!stays || solver.terrain.carries(p.x, p.y, p.z, 0.02));
   const keys = { jump: !flying, sprint: bot.getControlState("sprint") };
   // in the air pathfinder has already let go of the keys; on the ground either may happen
   if (!over && good(solver.comesDown(from, landing, keys, true, next))) return null;

@@ -7,7 +7,7 @@ import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
 import { Floors } from "./jumpRoute";
-import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
+import { finishMeal, halt, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint, Terrain } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
 import { slowDiggingAfloat, swimAtSurface } from "./water";
@@ -173,18 +173,27 @@ export const isBraking = (bot: Bot): boolean => braking.has(bot);
  */
 export function brake(bot: Bot): void {
   bot.clearControlStates();
-  const speed = () => Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
-  if (!bot.entity?.onGround || speed() < 0.05) return;
+  if (bot.entity?.onGround && (speedOf(bot) >= 0.05 || slidesOff(bot))) stopCrouched(bot);
+}
+
+const speedOf = (bot: Bot) => Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
+
+/** Crouches until the bot stands. */
+function stopCrouched(bot: Bot): void {
   bot.setControlState("sneak", true);
   if (braking.has(bot)) return;
   braking.add(bot);
   let n = 0;
+  let still = 0;
   const onTick = () => {
+    // in the step of another stop the speed may only be gone for a moment
+    still = bot.entity && speedOf(bot) > 0.003 ? 0 : still + 1;
     // on ice a stop takes two seconds
-    if (!isSteered(bot) && bot.entity?.onGround && speed() > 0.003 && ++n < 45) return;
+    if (!isSteered(bot) && bot.entity?.onGround && still < 2 && ++n < 45) return;
     bot.removeListener("physicsTick", onTick);
     braking.delete(bot);
-    if (!parkourLocks.has(bot)) bot.setControlState("sneak", false);
+    // (it creeps to an edge to put a block down there: that crouch is the route finder's)
+    if (!parkourLocks.has(bot) && !bot.pathfinder?.isBuilding?.()) bot.setControlState("sneak", false);
   };
   bot.on("physicsTick", onTick);
 }
@@ -468,6 +477,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;
     swimAtSurface(m as unknown as Parameters<typeof swimAtSurface>[0], node, neighbors, goal ? (cell) => goal.isEnd(cell) : undefined);
     if (m.bot) leaveOutFailed(m.bot, node, neighbors);
+    if (m.bot) pruneRefusedBlocks(m.bot, neighbors);
     return neighbors;
   };
 }
@@ -563,6 +573,53 @@ export function pruneBridgesFromThinTops(
     const top = Math.max(...shapes.map((s) => s[4]!));
     const ends = shapes.filter((s) => s[4]! > top - 0.6).map((s) => (side.dx > 0 ? s[3]! : side.dx < 0 ? 1 - s[0]! : side.dz > 0 ? s[5]! : 1 - s[2]!));
     if (Math.hypot(Math.max(0, 1.5 - Math.max(...ends) - 0.3), top - 1) > 0.38) neighbors.splice(i, 1);
+  }
+}
+
+/** Places where the server took three blocks in a row back again, and until when that is taken for granted. */
+const protectedLand = new WeakMap<Bot, { places: Vec3[]; until: number; close?: boolean }>();
+
+/** How many blocks of the route finder the server has refused one after the other, with nobody in the way. */
+const refusedBlocks = new WeakMap<Bot, number>();
+
+/** The server has refused a block the route finder put down there: the third time in a row tells protected land. */
+function noteRefusal(instance: BotInstance, bot: Bot, cell: Vec3, refusal: unknown): void {
+  // (no block goes where somebody stands, and the bot itself has to be above it)
+  const inTheWay = Object.values(bot.entities).some(({ position: p, width = 0.6, height = 1.8, name }) => {
+    const w = width / 2;
+    return !/^(item|experience_orb|.*arrow)$/.test(name ?? "") && p.x + w > cell.x && p.x - w < cell.x + 1 && p.z + w > cell.z && p.z - w < cell.z + 1 && p.y < cell.y + 1 && p.y + height > cell.y;
+  });
+  if (!bot.entity || inTheWay || bot.entity.position.y < cell.y + 0.9 || !/refused to place/.test(String((refusal as Error)?.message))) return;
+  const n = (refusedBlocks.get(bot) ?? 0) + 1;
+  refusedBlocks.set(bot, n % 3);
+  if (n < 3) return;
+  const now = Date.now();
+  const land = protectedLand.get(bot);
+  const known = land && now < land.until ? land : { places: [] };
+  protectedLand.set(bot, { ...known, places: [...known.places, cell], until: now + 60_000 });
+  instance.getLogger().info("Path", `the server takes every block back at ${cell}, looking for a way without them`);
+}
+
+/** Neither a way without blocks nor a jump was found: only part of the land may be protected, so they are tried away from those places. */
+export function blocksElsewhere(bot: Bot, may: boolean): void {
+  const land = protectedLand.get(bot);
+  if (land) land.close = may;
+}
+
+/** No way leads over blocks of the bot's own there: it clicked for minutes in front of a jump it can make. */
+function pruneRefusedBlocks(bot: Bot, neighbors: unknown[]): void {
+  const land = protectedLand.get(bot);
+  if (!land) return;
+  if (Date.now() > land.until) {
+    protectedLand.delete(bot);
+    return;
+  }
+  // each further place shows that there is more of it
+  const reach = land.close ? 3 : 4 * 2 ** land.places.length;
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    // (a door is opened with a step of that kind too)
+    const { toPlace } = neighbors[i] as { toPlace?: Array<PathNode & { useOne?: boolean }> };
+    if (toPlace?.some((p) => !p.useOne && land.places.some((at) => Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z) < reach))) neighbors.splice(i, 1);
   }
 }
 
@@ -1773,7 +1830,14 @@ export async function executeGapJump(
 
   const g = Math.min(10, Math.max(1, Math.round(gap)));
   report?.({ done: 0, total: 1, label: `parkur ${g} blok atlama → ${landing.x},${landing.y},${landing.z}` });
+  // Steps may come two or three at once. The loop below looks too late then: it flew over the landing, or hopped on from it.
+  let steer = () => false;
+  const onTick = () => {
+    if (steer()) clearControls(bot);
+  };
+  bot.on("physicsTick", onTick);
   try {
+    await stopOnBlock(bot, token);
     await handoffToManualControl(bot);
     // plan from the ground: a bot still in the air (a jump already under way) has no lip
     for (let i = 0; i < 20 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
@@ -1877,6 +1941,27 @@ export async function executeGapJump(
     const airDeadline = Date.now() + 800 + g * 160 + drop * 90;
     const jumpHoldUntil = Date.now() + 220;
     let fellPast = false;
+    steer = () => {
+      const { onGround, position: p } = bot.entity;
+      const held = Date.now() <= jumpHoldUntil;
+      if (onGround) {
+        if (Math.hypot(p.x - lx, p.z - lz) < 2.1 && Math.abs(p.y - ly) < Math.max(1.8, drop + 1)) return true;
+        // touched down on the far side at the landing height: stop running on
+        return !held && crossed(p) && Math.abs(p.y - ly) < 0.6;
+      }
+      // Dropping onto the landing: let go of forward once over it, and pull back if
+      // still drifting past (what a player does landing on a narrow beam below).
+      if (brake && !held && p.y > ly + 0.05) {
+        const proj = p.x * dir.ux + p.z * dir.uz;
+        if (!braking && proj > landProj - 0.35) {
+          braking = true;
+          bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
+        }
+        if (braking) bot.setControlState("back", proj > landProj + 0.05);
+      }
+      return false;
+    };
     while (Date.now() < airDeadline && !token.cancelled) {
       const ent = bot.entity;
       if (!ent) break;
@@ -1894,24 +1979,10 @@ export async function executeGapJump(
         clearControls(bot);
         break;
       }
-      // Dropping onto the landing: let go of forward once over it, and pull back if
-      // still drifting past (what a player does landing on a narrow beam below).
-      if (!ent.onGround && brake && Date.now() > jumpHoldUntil && pos.y > ly + 0.05) {
-        const proj = pos.x * dir.ux + pos.z * dir.uz;
-        if (!braking && proj > landProj - 0.35) {
-          braking = true;
-          bot.setControlState("forward", false);
-          bot.setControlState("sprint", false);
-        }
-        if (braking) bot.setControlState("back", proj > landProj + 0.05);
-      }
-      const d = Math.hypot(pos.x - lx, pos.z - lz);
-      if (ent.onGround && d < 2.1 && Math.abs(pos.y - ly) < Math.max(1.8, drop + 1)) break;
-      // touched down on the far side at the landing height: stop running on
-      if (ent.onGround && Date.now() > jumpHoldUntil && crossed(pos) && Math.abs(pos.y - ly) < 0.6) break;
-      if (ent.onGround && Date.now() > airDeadline - 400) break;
+      if (steer() || (ent.onGround && Date.now() > airDeadline - 400)) break;
       await sleep(30);
     }
+    steer = () => false;
 
     clearControls(bot);
     if (fellPast) {
@@ -1919,6 +1990,7 @@ export async function executeGapJump(
       await yieldFallToMlg(instance, bot, token);
       return false;
     }
+    await stopOnBlock(bot, token);
     await sleep(60);
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
@@ -1943,6 +2015,7 @@ export async function executeGapJump(
   } finally {
     if (ownsLock) parkourLocks.delete(bot);
     bot.removeListener("caya_teleported" as never, onTeleport as never);
+    bot.removeListener("physicsTick", onTick);
   }
 }
 
@@ -1950,9 +2023,42 @@ export async function executeGapJump(
  * The middle of the block that carries the bot while its feet are over the edge of it: it leaned out to
  * put a block down, and the server took that one back. A gap begins at the block, and so does a run-up.
  */
-function ownBlock(bot: Bot): { x: number; z: number } | null {
+function ownBlock(bot: Bot): Vec3 | null {
   const f = bot.entity?.onGround ? new Floors(bot).floorBehind(bot.entity.position) : null;
-  return f && { x: f.cx + 0.5, z: f.cz + 0.5 };
+  return f && new Vec3(f.cx + 0.5, f.y, f.cz + 0.5);
+}
+
+/**
+ * A goal counts as reached from the cell the middle of the bot is in. From the block it leans over the way
+ * there may be empty, and nothing moved the bot then: the step back onto that block is still to make.
+ */
+function* ontoBlock(search: ReturnType<Bot["pathfinder"]["getPathFromTo"]>, own: Vec3): ReturnType<Bot["pathfinder"]["getPathFromTo"]> {
+  for (const found of search) {
+    const { status, path } = found.result;
+    if (status === "success" && !path.length) path.push(Object.assign(own.clone(), { remainingBlocks: 0, cost: 0, toBreak: [], toPlace: [], parkour: false, hash: `${own.floored()}` }) as never);
+    yield found;
+  }
+}
+
+/** So far a hop takes the bot up from its block. */
+const HOP = 1.3;
+
+/** Where a bot that hops on the spot (it wants a block under itself) comes down again. */
+function underHop(bot: Bot): Vec3 | null {
+  if (!isAirborne(bot) || speedOf(bot) > 0.1) return null;
+  const f = new Floors(bot).floorUnder(bot.entity.position, HOP);
+  return f && new Vec3(f.cx + 0.5, f.y, f.cz + 0.5);
+}
+
+/** Nothing but the bot's own crouch keeps it on a block it runs over the end of. */
+async function stopOnBlock(bot: Bot, token: TaskToken): Promise<void> {
+  const over = () => !parkourOff(bot) && Boolean(bot.entity) && slidesOff(bot);
+  if (!over()) {
+    bot.pathfinder.setGoal(null); // at once, or the route finder is off in the next step
+    await null; // a walk that ended in this step gets its speed back when the step is over
+    if (!over()) return;
+  }
+  await halt(bot, { cancelled: () => token.cancelled });
 }
 
 /** Back onto that block. */
@@ -2930,9 +3036,15 @@ async function runPathOnce(
       }
     }, 200);
     const deadline = setTimeout(() => {
-      cleanup();
-      stop();
-      reject(new Error("parkour path timeout"));
+      const over = () => {
+        if (done) return;
+        cleanup();
+        stop();
+        reject(new Error("parkour path timeout"));
+      };
+      // a long course: not in the middle of a jump
+      if (isAirborne(bot)) whenGrounded(bot, over);
+      else over();
     }, timeoutMs);
     bot.on("goal_reached", onReached);
     bot.on("path_update", onPath);
@@ -2945,8 +3057,8 @@ async function runPathOnce(
   });
 }
 
-/** Is there something under the feet of a bot at this place? */
-const carriedAt = (bot: Bot, p: Vec3) => new Terrain((q) => bot.blockAt(q as never, false), p).carries(p.x, p.y, p.z);
+/** Is there something under the feet of a bot at this place? In the air: something a hop comes down on. */
+const carriedAt = (bot: Bot, p: Vec3) => (bot.entity.onGround ? new Terrain((q) => bot.blockAt(q as never, false), p).carries(p.x, p.y, p.z) : new Floors(bot).floorUnder(p, HOP) !== null);
 
 /**
  * Pathfinder plans 2–3 block parkour moves but cannot back up for a run-up. When the
@@ -2968,13 +3080,13 @@ export function installParkourKick(instance: BotInstance): void {
   let walking = false;
   let stood: Vec3 | null = null;
   bot.clearControlStates = () => {
-    if (walking && bot.entity?.onGround) stood ??= bot.entity.position.clone();
-    // A second stop while the first is under way: without its crouch the bot would slide over the edge after
-    // all. (Without speed it may only have been taken away for a moment, see below: the next step tells.)
+    if (walking && bot.entity) stood ??= bot.entity.position.clone();
+    // Crouched it leans out over the edge to put a block down, or comes to a stand there: without the crouch
+    // it would slide off. (Braking without speed: it may only have been taken away for a moment, see below.)
     const { x: vx, z: vz } = bot.entity?.velocity ?? { x: 0, z: 0 };
-    const holdsOn = braking.has(bot) && !parkourLocks.has(bot) && bot.getControlState("sneak") && ((!vx && !vz) || slidesOff(bot));
+    const holdsOn = bot.getControlState("sneak") && !parkourLocks.has(bot) && (vx || vz ? slidesOff(bot) : braking.has(bot));
     release();
-    if (holdsOn) bot.setControlState("sneak", true);
+    if (holdsOn) stopCrouched(bot);
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     rolling = 60;
   };
@@ -2992,6 +3104,8 @@ export function installParkourKick(instance: BotInstance): void {
   };
   // It does the same where it stops to dig or to put a block down.
   bot.prependListener("physicsTick", () => {
+    if (dropped) ways++;
+    dropped = false;
     stood = null;
     walking = true;
   });
@@ -2999,12 +3113,55 @@ export function installParkourKick(instance: BotInstance): void {
     walking = false;
     stay(stood);
   });
-  // And it plans from that cell. The empty one beside the block makes a gap look shorter than it is, and
-  // a bridge begin with a block against nothing.
+  // The wait for a block that the server took back without a word ends seconds later. The route finder is on
+  // another way by then and took that for its own: it dropped it in the middle of a jump, or walked on over
+  // a block it had not put down yet.
+  let ways = 0;
+  let drops = 0;
+  let dropped = false;
+  const drop = () => {
+    drops++;
+    dropped = true;
+  };
+  for (const ev of ["path_reset", "goal_updated", "path_stop"]) bot.on(ev as never, drop as never);
+  const byRouteFinder = () => (new Error().stack ?? "").includes("mineflayer-pathfinder");
+  const put = bot.placeBlock?.bind(bot);
+  const take = bot.equip?.bind(bot);
+  if (put && take) {
+    // It takes the block in hand again in every step and clicks after that, also when the way is gone by then.
+    bot.equip = (item, to) => {
+      if (!byRouteFinder()) return take(item, to);
+      const was = drops;
+      return take(item, to).then(() => {
+        if (was !== drops) throw new Error("The way was given up");
+      });
+    };
+    bot.placeBlock = (on, face) => {
+      if (!byRouteFinder()) return put(on, face);
+      const way = ways;
+      const late = () => {
+        if (!bot.pathfinder.isBuilding() && !braking.has(bot) && !parkourLocks.has(bot)) bot.setControlState("sneak", false);
+      };
+      return new Promise((done, fail) => {
+        put(on, face).then(() => {
+          refusedBlocks.delete(bot);
+          if (way === ways) done();
+          else late();
+        }, (e) => {
+          noteRefusal(instance, bot, on.position.plus(face), e);
+          if (way === ways) fail(e);
+          else late();
+        });
+      });
+    };
+  }
+  // And it plans from that cell. The empty one beside the block, or above it in a hop, makes a gap look
+  // shorter than it is, and a bridge begin with a block against nothing.
   const pathFrom = bot.pathfinder.getPathFromTo.bind(bot.pathfinder);
   bot.pathfinder.getPathFromTo = (movements, from, goal, options) => {
-    const own = from && from === bot.entity?.position ? ownBlock(bot) : null;
-    return pathFrom(movements, own ? new Vec3(own.x, from!.y, own.z) : from, goal, options);
+    const own = from && from === bot.entity?.position ? (ownBlock(bot) ?? underHop(bot)) : null;
+    const search = pathFrom(movements, own ?? from, goal, options);
+    return own && own.floored().xzDistanceTo(from!.floored()) > 0 ? ontoBlock(search, own) : search;
   };
   /**
    * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every
@@ -3018,12 +3175,14 @@ export function installParkourKick(instance: BotInstance): void {
     // somebody has the keys again, or crouches for a reason of his own
     if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
     if (!rolling || !e.onGround) return;
-    const speed = Math.hypot(e.velocity.x, e.velocity.z);
-    if (!speed && rolling === 59) return; // stopped in this very step: it gets its speed back when the step is over
-    if (speed >= 0.05 && slidesOff(bot)) brake(bot);
+    if (rolling === 59 && !speedOf(bot)) return; // stopped in this very step: it gets its speed back when the step is over
+    if (slidesOff(bot)) brake(bot);
     else rolling = 0;
   };
-  let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;
+  /** Does the server check every step? Then a stop does not take the speed away. */
+  const isChecked = () => Boolean(instance.protocolCompat?.stats.careful);
+  type Node = { x: number; y: number; z: number; parkour?: boolean; toBreak?: unknown[]; toPlace?: unknown[] };
+  let path: Node[] | null = null;
   let still = 0;
   let busy = false;
   let teleportCount = 0;
@@ -3034,7 +3193,7 @@ export function installParkourKick(instance: BotInstance): void {
   let declined: { key: string; until: number } | null = null;
   // a full route, or only pathfinder's best guess (still searching / no route found)
   let pathComplete = false;
-  bot.on("path_update", (r: { status?: string; path?: Array<{ x: number; y: number; z: number; parkour?: boolean }> }) => {
+  bot.on("path_update", (r: { status?: string; path?: Node[] }) => {
     path = r.path ?? null;
     pathComplete = r.status === "success";
     still = 0;
@@ -3074,7 +3233,7 @@ export function installParkourKick(instance: BotInstance): void {
       });
   };
   /** The node pathfinder is jumping to, until the bot stands on something again. */
-  let leaping: { x: number; y: number; z: number; parkour?: boolean } | null = null;
+  let leaping: Node | null = null;
   /** Would the jump pathfinder makes right now miss its landing? Then take it over in the same tick. */
   const watchLeap = (): boolean => {
     if (!path || !bot.entity) return false;
@@ -3093,14 +3252,30 @@ export function installParkourKick(instance: BotInstance): void {
     const to = leaping;
     if (!goal) return false;
     if (!bot.entity.onGround) leaping = null; // one try
-    const saved = saveJump(instance, to, n === to ? path[1] : n, over);
+    const next = n === to ? path[1] : n;
+    // where a stop does not take the speed away it has to come to a stand on the landing by itself
+    const stays = isChecked() && (!next || Boolean(next.toBreak?.length || next.toPlace?.length));
+    const saved = saveJump(instance, to, next, over, stays);
     if (!saved) return false;
     leaping = null;
     jumpInstead(saved, goal, goal.entity !== undefined, `${Math.floor(to.x)},${Math.floor(to.y)},${Math.floor(to.z)}`);
     return true;
   };
+  /** It hops up to put a block under itself while it is still on the move: that takes it off the block. */
+  const hopLater = () => {
+    if (!bot.entity || !bot.pathfinder.isBuilding()) return;
+    // nor does it lean out over an edge before it is down again: in the air no crouch holds it
+    if (isAirborne(bot) && bot.getControlState("sneak")) bot.setControlState("back", false);
+    if (!bot.entity.onGround || !bot.getControlState("jump") || (bot.entity as { isInWater?: boolean }).isInWater) return;
+    // (stopped in this very step it gets its speed back when the step is over)
+    if (speedOf(bot) < 0.003 && !(rolling === 60 && isChecked())) return;
+    bot.setControlState("jump", false);
+    (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
+    if (slidesOff(bot)) brake(bot);
+  };
   bot.on("physicsTick", () => {
     try {
+      hopLater();
       if (rolling) stayOn();
       if (busy || !path || !bot.entity || parkourLocks.has(bot)) {
         still = 0;

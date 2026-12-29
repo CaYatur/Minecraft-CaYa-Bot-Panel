@@ -45,7 +45,7 @@ export interface JumpPlan {
 }
 
 /** The game's body width is 0.6 as a float, a hair more than 0.6 (protocolCompat.ts sets the physics to it). */
-const HALF = Math.fround(0.6) / 2;
+export const HALF = Math.fround(0.6) / 2;
 const BODY = 1.8;
 const GRAVITY = 0.08;
 const DRAG = Math.fround(1 - 0.02);
@@ -1020,7 +1020,9 @@ export class JumpSolver {
 
   /** Would the bot slide off what it stands on if nobody touched the keys? */
   slidesOff(from: { pos: Point; vel: Point }): boolean {
-    return this.coast(from, null, false) === null;
+    const p = this.coast(from, null, false);
+    // (the last bit of its speed may be what takes it over the edge)
+    return p === null || (this.st.onGround && !this.terrain.carries(p.x, p.y, p.z));
   }
 
   /**
