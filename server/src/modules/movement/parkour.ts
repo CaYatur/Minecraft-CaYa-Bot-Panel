@@ -1135,7 +1135,8 @@ export function findGapLanding(
   const pos = bot.entity.position;
   const gdx = goal.x - pos.x;
   const gdz = goal.z - pos.z;
-  if (Math.hypot(gdx, gdz) < 2.4) return null;
+  // close by it can walk, but not over a hole and two down
+  if (Math.hypot(gdx, gdz) < (pos.y - goal.y > 1.5 ? 1.5 : 2.4)) return null;
 
   const sx = Math.abs(gdx) >= 0.25 ? (gdx > 0 ? 1 : -1) : 0;
   const sz = Math.abs(gdz) >= 0.25 ? (gdz > 0 ? 1 : -1) : 0;

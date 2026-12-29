@@ -1061,6 +1061,10 @@ async function main() {
     const jobs = [await job({}), await job({ allowParkour: false }, true), await job({ allowParkour: false })];
     assert("grass behind a landing is room to run out", jobs[0]!.there === true && !jobs[0]!.braked && jobs[0]!.x > 3.7, JSON.stringify(jobs));
     assert("with parkour switched off a job that jumps keeps the older rule, and a walk makes no jump", jobs[1]!.there === true && jobs[1]!.braked && jobs[1]!.x > 3.7 && jobs[2]!.there === false && jobs[2]!.x < 1.3, JSON.stringify(jobs));
+    const ledge = [[] as Cell[], [[0, 0, 0, "short_grass"], [2, -2, 0, "poppy"]] as Cell[]];
+    const downs = [];
+    for (const plants of ledge) downs.push(await job({}, true, [...lawn(-6, 0), ...lawn(2, 7, -3), ...plants], new Vec3(2, 62, 0)));
+    assert("a job gets over a hole and two down, also from the very edge", downs.every((r) => r.there === true && r.x > 1.7), JSON.stringify(downs));
   }
 
   {
