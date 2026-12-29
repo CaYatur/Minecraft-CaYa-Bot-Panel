@@ -2946,7 +2946,10 @@ export function installParkourKick(instance: BotInstance): void {
   /** Steps in which a bot whose keys were let go may still be on the move. */
   let rolling = 0;
   bot.clearControlStates = () => {
+    // a second stop while the first is under way: without its crouch the bot would slide over the edge after all
+    const holdsOn = braking.has(bot) && !parkourLocks.has(bot) && bot.getControlState("sneak") && slidesOff(bot);
     release();
+    if (holdsOn) bot.setControlState("sneak", true);
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     rolling = 60;
   };
