@@ -607,6 +607,9 @@ function atArm(bot: Bot, block: { position: { x: number; y: number; z: number } 
   return bot.canSeeBlock(block as never);
 }
 
+/** So many blocks are dug from one place before the bot goes and picks up what fell. */
+const AT_ONCE = 5;
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
@@ -679,6 +682,28 @@ async function runDirectWorldGather(
     } catch {
       // optional plugin
     }
+  };
+  const digNow = async (live: NonNullable<ReturnType<Bot["blockAt"]>>) => {
+    await equipFor(live);
+    const wait = typeof bot.digTime === "function" ? bot.digTime(live) : 1_000;
+    const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
+    await boundedOp(digCancelable(bot, live, token), token, ms, `dig ${live.name}`, () => {
+      try {
+        (bot as unknown as { stopDigging?(): void }).stopDigging?.();
+      } catch {
+        /* */
+      }
+    });
+  };
+  /**
+   * The next block the bot can dig from where it stands. One step down at most: from a deeper hole it
+   * would not get the drop.
+   */
+  const alsoInReach = () => {
+    if (!bot.entity?.onGround) return null;
+    const next = walkable(5);
+    if (!next || next.position.y < Math.floor(bot.entity.position.y + 0.01) - 1) return null;
+    return atArm(bot, next) && canGetDrop(bot, next) && bot.canDigBlock(next) && dropWithinReach(next, at) ? next : null;
   };
   let searched = false;
   let noWay = 0;
@@ -804,16 +829,17 @@ async function runDirectWorldGather(
     }
 
     try {
-      await equipFor(live);
-      const wait = typeof bot.digTime === "function" ? bot.digTime(live) : 1_000;
-      const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
-      await boundedOp(digCancelable(bot, live, token), token, ms, `dig ${live.name}`, () => {
+      await digNow(live);
+      for (let n = 1; n < AT_ONCE && got + n < target && !token.cancelled; n++) {
+        const next = alsoInReach();
+        if (!next) break;
         try {
-          (bot as unknown as { stopDigging?(): void }).stopDigging?.();
+          await digNow(next);
         } catch {
-          /* */
+          if (!token.cancelled) skipped.add(`${next.position.x},${next.position.y},${next.position.z}`);
+          break;
         }
-      });
+      }
       dug = Date.now() - startedAt - walked;
       await collectDropsAfterDig(instance, requested, token, true, hopeless);
     } catch (error) {
