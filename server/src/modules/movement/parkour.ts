@@ -1476,8 +1476,8 @@ async function prepareRunUp(
 /**
  * Sprint toward the committed landing and jump on the last half of the takeoff block.
  * Jumping at 0.16 is too late at sprint speed — we skip the window and walk off.
- * `lands`: does the jump work from where the bot stands? False when it does not and there is no
- * room for a run-up: then nothing was tried.
+ * `lands`: does the jump work from where the bot stands (`sliding`: with the speed it still has)?
+ * False when it does not: then nothing was tried.
  */
 async function sprintJumpAtEdge(
   bot: Bot,
@@ -1485,7 +1485,7 @@ async function sprintJumpAtEdge(
   gap: number,
   token: TaskToken,
   sprint: boolean,
-  lands: () => boolean
+  lands: (sliding?: boolean) => boolean
 ): Promise<boolean> {
   const maxTicks = Math.ceil((400 + gap * 220) / 50) + 6;
   // Where the last tick on the lip falls depends on where the run starts: from one
@@ -1512,6 +1512,8 @@ async function sprintJumpAtEdge(
   // tick made GrimAC (1.21.11) set the bot back every tick: it stood at the lip and
   // never ran. A player also takes a few ticks between the two.
   await waitTicks(bot, 3);
+  // The jump was worked out before the shift, from a stand. On ice the bot still slides: does it land from here, as it moves?
+  if (!parkourOff(bot) && !token.cancelled && bot.entity?.onGround && !lands(true)) return false;
   // Start the run on the ground: a bot still settling from a step or a landing was
   // read as "walked off already" and never jumped.
   // A setback during the run (an anti-cheat rejected a step) is followed by more of
@@ -1710,7 +1712,8 @@ export function rehearseGapJump(
   bot: Bot,
   landing: { x: number; y: number; z: number },
   sprint: boolean,
-  brake: boolean
+  brake: boolean,
+  sliding = false
 ): { lands: boolean; short: number } {
   if (!playerStateCtor) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -1738,8 +1741,7 @@ export function rehearseGapJump(
       jumpQueued: boolean;
       sneakedBefore?: boolean;
     };
-    st.vel.x = 0;
-    st.vel.z = 0;
+    if (!sliding) st.vel.x = st.vel.z = 0;
     // the real run waits a few ticks first: a jump cooldown from the last landing is gone, and it stands upright
     st.jumpTicks = 0;
     st.jumpQueued = false;
@@ -1762,6 +1764,15 @@ export function rehearseGapJump(
   if (leaveTick < 0) return { lands: false, short: 9 };
   // pass 2: jump on the last ground tick, then fly it out
   const st = make();
+  // Touching the landing is not enough: on ice the bot may slide over the end of it, also when it crouches at once.
+  const stays = () => {
+    Object.assign(st.control, { forward: false, back: false, sprint: false, sneak: true });
+    for (let t = 0; t < 60 && st.pos.y > landing.y - 3.5; t++) {
+      physics.simulatePlayer(st, world);
+      if (st.onGround && Math.hypot(st.vel.x, st.vel.z) < 0.003) break;
+    }
+    return st.pos.y > landing.y - 3.5;
+  };
   let airborne = false;
   let airTicks = 0;
   let braking = false;
@@ -1785,7 +1796,7 @@ export function rehearseGapJump(
       const fz = Math.floor(st.pos.z);
       const onLanding = Math.abs(st.pos.y - landing.y) < 0.6;
       const past = st.pos.x * ux + st.pos.z * uz >= landProj - 0.8;
-      if (onLanding && (fx === landing.x && fz === landing.z ? true : past)) return { lands: true, short: 0 };
+      if (onLanding && (fx === landing.x && fz === landing.z ? true : past)) return { lands: parkourOff(bot) || stays(), short: 0 };
       return { lands: false, short: Math.max(0, landProj - 0.5 - (st.pos.x * ux + st.pos.z * uz)) };
     }
     if (st.pos.y < landing.y - 2) {
@@ -1833,7 +1844,10 @@ export async function executeGapJump(
   // Steps may come two or three at once. The loop below looks too late then: it flew over the landing, or hopped on from it.
   let steer = () => false;
   const onTick = () => {
-    if (steer()) clearControls(bot);
+    if (!steer()) return;
+    clearControls(bot);
+    // down on ice, near the end of it: the next step would be over the edge
+    if (!parkourOff(bot) && slidesOff(bot)) bot.setControlState("sneak", true);
   };
   bot.on("physicsTick", onTick);
   try {
@@ -1916,7 +1930,7 @@ export async function executeGapJump(
       instance.getLogger().debug("Parkour jump skipped", `would not land (gap=${g} short=${plan.short.toFixed(2)} from ${bp.x.toFixed(2)},${bp.y.toFixed(2)},${bp.z.toFixed(2)} v=${bot.entity.velocity.x.toFixed(2)},${bot.entity.velocity.z.toFixed(2)} → ${landing.x},${landing.y},${landing.z} sprint=${sprintMode})`);
       return false;
     }
-    if (!(await sprintJumpAtEdge(bot, dir, g, token, sprintMode, () => rehearseGapJump(bot, landing, sprintMode, brake).lands))) {
+    if (!(await sprintJumpAtEdge(bot, dir, g, token, sprintMode, (sliding) => rehearseGapJump(bot, landing, sprintMode, brake, sliding).lands))) {
       clearControls(bot);
       instance.getLogger().debug("Parkour jump skipped", `no room for a run-up to ${landing.x},${landing.y},${landing.z}`);
       return false;

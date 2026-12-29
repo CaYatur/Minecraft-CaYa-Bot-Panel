@@ -247,6 +247,26 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
       const off = [got[0]![0]! - first, got[1]![0]! - second, got[1]![1]! - (want.keepsGround ? high : 0.42)];
       assert(`a jump from just past the edge of ${block} begins as in the game`, off.every((d) => Math.abs(d) < 1e-5), JSON.stringify({ got, first, second }));
     }
+  // With its middle over soul sand a player is still on the higher block beside it, and that one counts from 1.20 on.
+  if (!library) {
+    const bot = botIn([[0, -1, 0], [1, -1, 0, "soul_sand"]], [1.05, 0, 0.5]);
+    const s = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+    s.vel = new Vec3(0.1, -0.0784, 0);
+    s.yaw = -Math.PI / 2;
+    (bot.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(s, bot.world);
+    const want1 = (0.1 + 0.13 * 0.98) * 0.6 * 0.91 * (want.keepsGround || want.slowsPerBlock ? 1 : 0.4);
+    assert("on a full block beside soul sand it is as fast as in the game", s.pos.y === 64 && Math.abs(s.vel.x - want1) < 1e-5, `${s.pos.y} ${s.vel.x} ${want1}`);
+    // A step that ends past the edge is still one on the ground: when the next one touches the block behind the dip, it is a step onto it.
+    const over = [[[1, -1, 0, "soul_sand"]], []].map((dip) => {
+      const at = botIn([[0, -1, 0], ...(dip as Cell[]), [2, -1, 0]], [1.57, 0, 0.5]);
+      const b = new PlayerState(at, { forward: true, back: false, left: false, right: false, jump: false, sprint: true, sneak: false });
+      b.vel = new Vec3(0.15, -0.0784, 0);
+      b.yaw = -Math.PI / 2;
+      (at.physics as { simulatePlayer(a: unknown, b: unknown): void }).simulatePlayer(b, at.world);
+      return [b.pos.x - 1.57 - 0.15 - 0.13 * 0.98, b.pos.y - 64, b.onGround ? 0 : 1];
+    });
+    assert("a run crosses a dip that is no wider than its step", over.every((r) => r.every((d) => Math.abs(d) < 1e-5)), JSON.stringify(over));
+  }
   // the planner's own quick step against the engine, over random spots between random blocks
   {
     let seed = 7;
@@ -295,11 +315,12 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   }
 
   // the same for a step on the ground and for the tick that leaves it, also with the middle of the body past an edge
-  for (const [floor, top] of [["stone", 0], ["packed_ice", 0], ["blue_ice", 0], ["soul_sand", -0.125]] as const) {
+  for (const [floor, top] of [["stone", 0], ["packed_ice", 0], ["blue_ice", 0], ["soul_sand", -0.125], ["stone beside soul sand", 0], ["ice beside soul sand", 0]] as const) {
     if (!edge && floor !== "stone") continue; // the library's own rules are left to the check of the whole plan
+    const [base, side] = floor.includes(" ") ? [floor.split(" ")[0]!, "soul_sand"] : [floor, floor];
     let seed = 11;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
-    const bot = botIn([...row(-1, 1, -1, -1, floor), ...row(-1, 1, -1, 0, floor), ...row(-1, 1, -1, 1, floor)], [0.5, 0, 0.5]);
+    const bot = botIn([...row(-1, 1, -1, -1, base), ...row(-1, 1, -1, 0, side), ...row(-1, 1, -1, 1, base)], [0.5, 0, 0.5]);
     const solver = new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }) as never as {
       terrain: { carries(x: number, y: number, z: number, inset?: number): boolean };
       node(): number;
@@ -822,6 +843,13 @@ async function main() {
       off = await standAt(bot as never, new JumpSolver(bot as never, { x: 4, y: 64, z: 0 }), { x: 6.5, y: 64, z: 0.5 }, { cancelled: () => false });
     });
     assert("and so is a walk to a spot that something stands in front of", off > 0.7 && barred.x > 5.6 && barred.keys.length < 60 && barred.keys.at(-1) === "", `${off} ${barred.x} ${barred.keys.length}`);
+    // the crouch holds it back short of the spot, and on ice it still has the speed it pushed with
+    const leaning = [];
+    for (const [x, z, to] of [[0.699999988079071, 1.037852831250079, 1.2850000119209293], [0.7, 1.0379, 1.33]] as const) {
+      const { y, keys } = await run([[0, -1, 0, "blue_ice"]], [x, 0, z], 0, (bot) => standAt(bot as never, new JumpSolver(bot as never, { x: 0, y: 64, z: 0 }), { x: 0.5, y: 64, z: to }, { cancelled: () => false }, 0.02));
+      leaning.push([y, keys.at(-1)]);
+    }
+    assert("a bot held back at the edge of ice does not slip off as it stands up", leaning.every(([y, key]) => y === 0 && key === ""), JSON.stringify(leaning));
   }
 
   {
@@ -886,7 +914,7 @@ async function main() {
 
   {
     // The same jump on a busy computer, where the steps come three at a time.
-    const busy = async (cells: Cell[], landing: { x: number; y: number; z: number }, gap: number, shift: number, x = -1.5, vx = 0) => {
+    const busy = async (cells: Cell[], landing: { x: number; y: number; z: number }, gap: number, shift: number, x = -1.5, vx = 0, burst = 3) => {
       const bot = botIn(cells, [x, 0, 0.5]);
       const { live, tick } = alive(bot);
       pathfinder(bot as never);
@@ -902,8 +930,8 @@ async function main() {
       for (let t = shift; t < 400 && result === undefined && live.entity.position.y > 50; t++) {
         tick();
         live.emit("physicsTick");
-        if (t % 3 !== 2) continue;
-        time.pass(150);
+        if (t % burst !== burst - 1) continue;
+        time.pass(50 * burst);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       if (result !== undefined) await work;
@@ -920,6 +948,11 @@ async function main() {
     const edge = [];
     for (const x of [1.15, 1.2, 1.25, 1.28]) edge.push(await busy([...row(-9, 0, -1, 0, "ice"), ...row(5, 9)], { x: 5, y: 64, z: 0 }, 4, 0, x, 0.04));
     assert("nor does a bot that leans over the edge of ice slip off it as the jump begins", edge.every(([landed]) => landed), JSON.stringify(edge));
+    // where it comes down on ice it slides on, over the end of it if nothing holds it
+    const slides = [];
+    for (const burst of [1, 3]) for (const x of [0.35, 0.4, 0.45]) slides.push(await busy([...run, ...row(2, 4, -2, 0, "blue_ice")], { x: 2, y: 63, z: 0 }, 1, 0, x, 0, burst));
+    slides.push(await busy([...row(-5, 0, -1, 0, "ice"), [4, 0, 0, "packed_ice"]], { x: 4, y: 65, z: 0 }, 3, 0, 1.2, 0.04, 1));
+    assert("a jump onto ice stays on it, or is not taken", slides.every(([landed, , y]) => (landed ? Math.abs(Number(y)) === 1 : y === 0)), JSON.stringify(slides));
   }
 
   {
