@@ -48,6 +48,10 @@ function sleep(ms: number) {
 
 const parkourLocks = new WeakSet<Bot>();
 
+const parkourKicked = new WeakMap<Bot, BotInstance>();
+/** Switched off in the settings. Gathering, mining or a fight may ask for jumps all the same: those stay as they were. */
+const parkourOff = (bot: Bot) => parkourKicked.get(bot)?.config.movement.allowParkour === false;
+
 export function isParkourLocked(bot: Bot | null | undefined): boolean {
   return Boolean(bot && parkourLocks.has(bot));
 }
@@ -224,7 +228,7 @@ function isSolid(bot: Bot, x: number, y: number, z: number): boolean {
 /** These have no body, but they hold, hurt or drown the bot, or take it elsewhere. */
 const NO_AIR = /water|lava|kelp|seagrass|coral|bubble|frogspawn|vine|web$|powder_snow|fire$|berry|wither_rose|portal|gateway/;
 
-/** Nothing at all there. The checks that also work with parkour switched off ask for this. */
+/** Nothing at all there. */
 function isBare(bot: Bot, x: number, y: number, z: number): boolean {
   const b = bot.blockAt(v3(x, y, z));
   return !b || /^(minecraft:)?(air|cave_air|void_air|light)$/.test(b.name);
@@ -232,6 +236,7 @@ function isBare(bot: Bot, x: number, y: number, z: number): boolean {
 
 /** Room for a body: also with grass, flowers, a torch or rails in it. A meadow is no row of holes. */
 function isAirish(bot: Bot, x: number, y: number, z: number): boolean {
+  if (parkourOff(bot)) return isBare(bot, x, y, z);
   const b = bot.blockAt(v3(x, y, z));
   if (!b) return true;
   // older versions call a thin cover of snow a block, but it has no body either
@@ -1130,7 +1135,8 @@ export function findGapLanding(
   const pos = bot.entity.position;
   const gdx = goal.x - pos.x;
   const gdz = goal.z - pos.z;
-  if (Math.hypot(gdx, gdz) < 2.4) return null;
+  // close by it can walk, but not over a hole and two down
+  if (Math.hypot(gdx, gdz) < (pos.y - goal.y > 1.5 ? 1.5 : 2.4)) return null;
 
   const sx = Math.abs(gdx) >= 0.25 ? (gdx > 0 ? 1 : -1) : 0;
   const sz = Math.abs(gdz) >= 0.25 ? (gdz > 0 ? 1 : -1) : 0;
@@ -1754,7 +1760,7 @@ export async function executeGapJump(
     // A short hop down onto a beam: a sprint jump flew right over it (issue #34).
     const gentle = drop >= 1.5 && g <= 2;
     // nothing behind the landing, or one block only: a sprint jump over a short gap comes down there and runs off it
-    const narrow = [1, 2].some((n) => !isPlatformStand(bot, landing.x + Math.round(dir.ux * n), landing.y, landing.z + Math.round(dir.uz * n)));
+    const narrow = (parkourOff(bot) ? [1] : [1, 2]).some((n) => !isPlatformStand(bot, landing.x + Math.round(dir.ux * n), landing.y, landing.z + Math.round(dir.uz * n)));
     let planned: boolean | "none" | null = null;
     if (narrow) {
       // The keys have to change in the right step of the flight here, and the loop below looks every
@@ -2849,8 +2855,6 @@ async function runPathOnce(
   });
 }
 
-const parkourKicked = new WeakSet<Bot>();
-
 /** Is there something under the feet of a bot at this place? */
 const carriedAt = (bot: Bot, p: Vec3) => new Terrain((q) => bot.blockAt(q as never, false), p).carries(p.x, p.y, p.z);
 
@@ -2864,7 +2868,7 @@ const carriedAt = (bot: Bot, p: Vec3) => new Terrain((q) => bot.blockAt(q as nev
 export function installParkourKick(instance: BotInstance): void {
   const bot = instance.bot;
   if (!bot || parkourKicked.has(bot)) return;
-  parkourKicked.add(bot);
+  parkourKicked.set(bot, instance);
   // The engine remembers a press of jump until the next step, also when the key is up again by then:
   // a bot that was stopped in the step it pressed jump hopped into the gap with no other key down.
   const release = bot.clearControlStates.bind(bot);
