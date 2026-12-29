@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 import { isCalm, isHostileMob } from "../server/src/modules/combat/mobs";
 import { guessAttacker, offAim, ThreatBook } from "../server/src/modules/combat/threats";
-import { aimBow, bestAim, GoalAway, isDrawing, isSwelling, keysFor, rayToBody, safeStep, standOff, wayOut } from "../server/src/modules/combat/tactics";
+import { aimBow, bestAim, GoalAway, isDrawing, isSwelling, keysFor, rayToBody, safeStep, standOff, wasTeleported, wayOut } from "../server/src/modules/combat/tactics";
 
 const ok = (name: string, run: () => void) => {
   run();
@@ -73,6 +73,11 @@ ok("no step back into a hole, a wall or lava", () => {
   assert.equal(safeStep(world({ "1,0,0": { name: "stone", boundingBox: "block" } }), from, 1, 0), false);
   assert.equal(safeStep(world({ "1,-1,0": { name: "lava", boundingBox: "empty" } }), from, 1, 0), false);
   assert.equal(safeStep(() => null, from, 1, 0), false);
+  // an enemy who runs for some seconds is not one who was teleported, and the other way round
+  assert.equal(wasTeleported(15, 3_500), false);
+  assert.equal(wasTeleported(7, 80), false);
+  assert.equal(wasTeleported(10, 80), true);
+  assert.equal(wasTeleported(300, 9_000), true);
 });
 
 ok("away means away from all of them", () => {

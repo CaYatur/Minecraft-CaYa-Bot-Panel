@@ -59,7 +59,10 @@ export interface PhysState {
   depthStrider: number;
   /** the sneak key in the step before; the slow walk starts and ends one step after the key (1.15+) */
   sneakedBefore?: boolean;
+  /** the block that still counts as the ground after a step that ended past its edge (1.20+) */
+  leftBlock?: Column | null;
 }
+type Column = readonly [x: number, z: number];
 export interface GamePhysics {
   playerHalfWidth: number;
   playerHeight: number;
@@ -81,6 +84,8 @@ interface AttributeLib {
 }
 
 export interface GameRules {
+  /** a player whose step ended past the edge of its block keeps the surface of that one (1.20+) */
+  keepsGround?: boolean;
   /** the server tells jump strength, step height and the like (1.21+, see protocolCompat) */
   attributes: boolean;
   /** what a block does to a player inside it is applied at the end of the tick (1.21.2+) */
@@ -277,23 +282,38 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     return below?.name === "ladder" && String(t.open) === "true" && t.facing === below.getProperties().facing ? b : null;
   };
 
-  /** The block whose surface counts; at an edge the one that carries the player. */
+  /** The nearest block that carries the player; with `back` the one that did before a step that went this far. */
+  const carrier = ({ pos: { x, y, z } }: PhysState, world: PhysWorld, back?: (block: string) => [x: number, z: number]): Column | null => {
+    const w = physics.playerHalfWidth - 1e-7;
+    const far = w + (back ? 1 : 0);
+    const cy = Math.floor(y - 1e-5);
+    let best: Column | null = null;
+    let near = Infinity;
+    for (let cx = Math.floor(x - far); cx <= Math.floor(x + far); cx++)
+      for (let cz = Math.floor(z - far); cz <= Math.floor(z + far); cz++) {
+        const d = (cx + 0.5 - x) ** 2 + (cz + 0.5 - z) ** 2;
+        const q = d < near ? blockAt(world, cx, cy, cz) : null;
+        if (!q || !q.shapes.length) continue;
+        const [bx, bz] = back ? back(q.name) : [0, 0];
+        const [px, pz] = [x - bx - cx, z - bz - cz];
+        // (soul sand beside a full block does not reach up to the feet of somebody who stands on that one)
+        if (rules.keepsGround && !q.shapes.some((b) => Math.abs(cy + b[4] - y) < 1e-5 && b[0] < px + w && b[3] > px - w && b[2] < pz + w && b[5] > pz - w)) continue;
+        near = d;
+        best = [cx, cz];
+      }
+    return best;
+  };
+  /** How much of the way of a step on this block is left as speed after it. */
+  const leftOver = (block: string) => (SLIPPERY[block] ?? 0.6) * 0.91 * (block === "slime_block" ? 0.41568 : slowdown(block));
+  const left = (s: PhysState, world: PhysWorld, back: (block: string) => [x: number, z: number]) => (rules.keepsGround && s.onGround && !carrier(s, world) ? carrier(s, world, back) : null);
+
+  /** The block whose surface counts: the one that carries the player (before 1.20 only where there is none under the middle). */
   const ground = (s: PhysState, world: PhysWorld, down: number): PhysBlock | null => {
     const { x, y, z } = s.pos;
     const under = blockAt(world, x, y - down, z);
-    if (!s.onGround || (under && under.shapes.length)) return under;
-    let best: PhysBlock | null = null;
-    let near = Infinity;
-    const b = boxOf(s.pos);
-    for (let cx = Math.floor(b.minX + 1e-7); cx <= Math.floor(b.maxX - 1e-7); cx++)
-      for (let cz = Math.floor(b.minZ + 1e-7); cz <= Math.floor(b.maxZ - 1e-7); cz++) {
-        const q = blockAt(world, cx, y - 1e-5, cz);
-        const d = (cx + 0.5 - x) ** 2 + (cz + 0.5 - z) ** 2;
-        if (!q || !q.shapes.length || d >= near) continue;
-        near = d;
-        best = blockAt(world, cx, y - down, cz);
-      }
-    return best ?? under;
+    if (!s.onGround || (!rules.keepsGround && under && under.shapes.length)) return under;
+    const at = carrier(s, world) ?? s.leftBlock;
+    return at ? blockAt(world, at[0], y - down, at[1]) : under;
   };
   const surface = (s: PhysState, world: PhysWorld, factor: (name: string) => number, wet: boolean): number => {
     const own = blockAt(world, s.pos.x, s.pos.y, s.pos.z);
@@ -414,7 +434,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
       const heights = new Set<number>();
       for (const o of near) for (const y of [o.minY, o.maxY]) {
         const h = y - from.minY;
-        if (h > 0 && h <= step && Math.fround(h) !== Math.fround(dy)) heights.add(Math.fround(h));
+        // (0: over a dip that is as wide as one step, onto the block behind it)
+        if (h >= 0 && h <= step && Math.fround(h) !== Math.fround(dy)) heights.add(Math.fround(h));
       }
       for (const h of [...heights].sort((a, b) => a - b)) {
         const [x, y, z] = slide(near, from, wantX, h, wantZ);
@@ -433,6 +454,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     s.isCollidedHorizontally = Math.abs(dx - wantX) > 1e-5 || Math.abs(dz - wantZ) > 1e-5;
     s.isCollidedVertically = dy !== wantY;
     s.onGround = s.isCollidedVertically && wantY < 0;
+    s.leftBlock = left(s, world, () => [dx, dz]);
 
     if (Math.abs(dx - wantX) > 1e-5) vel.x = 0;
     if (Math.abs(dz - wantZ) > 1e-5) vel.z = 0;
@@ -534,6 +556,8 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
   physics.simulatePlayer = (s, world) => {
     if (s.elytraFlying || s.fireworkRocketDuration > 0) return original.call(physics, s, world);
     const { vel } = s;
+    // the state is made anew for every step: how far the last one went shows in the speed that is left of it
+    s.leftBlock = left(s, world, (block) => [vel.x / leftOver(block), vel.z / leftOver(block)]);
     const using = usingItem();
     if (using || (s.control.sprint && tooHungry())) s.control = { ...s.control, sprint: false };
     const depth = wade(s, world);

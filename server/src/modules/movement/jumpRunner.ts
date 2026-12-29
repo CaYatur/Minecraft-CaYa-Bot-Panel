@@ -102,6 +102,11 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
     return slow(bot) && ++quiet >= 2;
   });
   if (why === "stopped") return Infinity;
+  // held back at the edge of ice on the way: getting up with that speed would take it over
+  if (slidesOff(bot)) {
+    cling(bot);
+    await onTicks(bot, hooks, 60, () => slow(bot));
+  }
   // stand up before the run: getting up and sprinting off in one tick is no player's move
   press(bot, null);
   await onTicks(bot, hooks, 3, (t) => t >= 2);

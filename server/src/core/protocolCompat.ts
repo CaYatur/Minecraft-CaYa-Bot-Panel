@@ -214,7 +214,7 @@ export function compatInfoFor(version: string): CompatInfo {
     sneakAction: fullInput && entityActionNames === null,
     attributeFix,
     plainVelocity: mcData.supportFeature("entityVelocityIsLpVec3"),
-    rules: mcData.version[">="]("1.13") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), jointStop: mcData.version[">="]("1.21.5"), before115: !mcData.version[">="]("1.15") } : null
+    rules: mcData.version[">="]("1.13") ? { attributes: attributeFix !== null, lateEffects: mcData.version[">="]("1.21.2"), keepsGround: mcData.version[">="]("1.20"), jointStop: mcData.version[">="]("1.21.5"), before115: !mcData.version[">="]("1.15") } : null
   };
 }
 
