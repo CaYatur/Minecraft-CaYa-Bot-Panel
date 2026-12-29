@@ -54,7 +54,9 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Shut doors and gates one block above the ground.** The bot stood in front of such a door for about 12 seconds or did not get in at all. It now opens it and steps in, in about 2 seconds.
 - **Trees that were none.** When material ran out in the middle of a build, the bot could cut the log posts of the house it was building. Blocks of its own build are no longer gathered.
 - **A plank left under a roof corner.** While the bot climbed a tower of temporary blocks, the block for the roof could slip into its hand and end up at the foot of the tower, where it stayed; sometimes the corner was then reported as not placed.
-- **Following a player who cannot be reached** kept a processor core busy and made the other bots late. The bot rests a little between its searches now, and starts again at once when the player or a block near them moves.
+- **Following a player who cannot be reached** kept a processor core busy and made the other bots late. The bot rests a little between its searches now, repeats the long ones only when something has changed, and starts again at once when the player or a block near them moves. On a slow computer the searches right below such a player never came to an end.
+- **A build starts at once** when everything it needs is in the bag. Until now the bot first looked into every chest within 32 blocks. It does that when something is missing or runs out on the way, and then also fetches blocks to climb with; without any the build used to fail.
+- **A temporary block stayed behind** when a player who does not take part in the build stood near it.
 - **Falls at the edge of a hole.** In high grass or on a slope a following bot took a run-up where there was nothing to jump over, and could fly past the edge behind it. It walks there now.
 - **Falls while building.** The bot turned to a block beside its way in the middle of a jump and came down in the hole next to it.
 - **Picking up items** could end a step short of them: the bot stood beside an item until it gave up, and its own furnace or crafting table stayed behind. It steps onto them now.
