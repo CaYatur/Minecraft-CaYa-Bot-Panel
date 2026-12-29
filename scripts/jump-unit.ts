@@ -848,6 +848,17 @@ async function main() {
       off = await standAt(bot as never, new JumpSolver(bot as never, { x: 4, y: 64, z: 0 }), { x: 6.5, y: 64, z: 0.5 }, { cancelled: () => false });
     });
     assert("and so is a walk to a spot that something stands in front of", off > 0.7 && barred.x > 5.6 && barred.keys.length < 60 && barred.keys.at(-1) === "", `${off} ${barred.x} ${barred.keys.length}`);
+    // vines that hang down to the ground, as in a jungle: a crouch holds on to them
+    const grown: Cell[] = [...row(-3, 6), ...[0, 1, 2].flatMap((y): Cell[] => [[1, y, -1], [1, y, 0, "vine[north=true]"]])];
+    const among = [];
+    for (const [x, to] of [[1.44, 1.91], [1.9, 1.6], [0.6, 1.3], [1.7, 2.4], [0.4, 2.6]] as const) {
+      let left = 9;
+      const { keys } = await run(grown, [x, 0, 0.58], 0, async (bot) => {
+        left = await standAt(bot as never, new JumpSolver(bot as never, { x: Math.floor(x), y: 64, z: 0 }), { x: to, y: 64, z: 0.5 }, { cancelled: () => false }, 0.02);
+      });
+      among.push([left, keys.length]);
+    }
+    assert("nor does it hang in vines on the way", among.every(([left, steps]) => left! < 0.05 && steps! < 80), JSON.stringify(among));
     // the crouch holds it back short of the spot, and on ice it still has the speed it pushed with
     const leaning = [];
     for (const [x, z, to] of [[0.699999988079071, 1.037852831250079, 1.2850000119209293], [0.7, 1.0379, 1.33]] as const) {
