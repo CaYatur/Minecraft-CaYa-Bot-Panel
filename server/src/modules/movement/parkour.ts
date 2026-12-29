@@ -6,6 +6,7 @@ import type { BotInstance } from "../../core/BotInstance";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { MovementConfig } from "../../types";
 import { v3 } from "../build/vec3util";
+import { Floors } from "./jumpRoute";
 import { finishMeal, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint, Terrain } from "./jumpSolver";
 import { leaveOutFailed } from "./steps";
@@ -164,6 +165,8 @@ export function landed(bot: Bot): Promise<void> {
 
 const isSteered = (bot: Bot) => parkourLocks.has(bot) || (["forward", "back", "left", "right", "jump"] as const).some((k) => bot.getControlState(k));
 const braking = new WeakSet<Bot>();
+/** On its way to a stand, crouched: it lets go of that key by itself. */
+export const isBraking = (bot: Bot): boolean => braking.has(bot);
 /**
  * Let go of the keys and come to a stand. A bot that has just landed on a small block would slide on
  * over its far edge: crouched it stays on it, like any player.
@@ -1775,6 +1778,7 @@ export async function executeGapJump(
     // plan from the ground: a bot still in the air (a jump already under way) has no lip
     for (let i = 0; i < 20 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
     if (bot.entity) await finishMeal(bot, () => token.cancelled);
+    if (bot.entity && !parkourOff(bot)) await ontoOwnBlock(bot, token);
     if (!bot.entity?.onGround) return false;
 
     const lx = landing.x + 0.5;
@@ -1940,6 +1944,21 @@ export async function executeGapJump(
     if (ownsLock) parkourLocks.delete(bot);
     bot.removeListener("caya_teleported" as never, onTeleport as never);
   }
+}
+
+/**
+ * The middle of the block that carries the bot while its feet are over the edge of it: it leaned out to
+ * put a block down, and the server took that one back. A gap begins at the block, and so does a run-up.
+ */
+function ownBlock(bot: Bot): { x: number; z: number } | null {
+  const f = bot.entity?.onGround ? new Floors(bot).floorBehind(bot.entity.position) : null;
+  return f && { x: f.cx + 0.5, z: f.cz + 0.5 };
+}
+
+/** Back onto that block. */
+async function ontoOwnBlock(bot: Bot, token: TaskToken): Promise<void> {
+  const own = ownBlock(bot);
+  if (own) await settleOnBlock(bot, own.x, own.z, token);
 }
 
 /** Sneak-walk to a block centre (cannot step off an edge), at most ~0.6 s. */
@@ -2945,19 +2964,47 @@ export function installParkourKick(instance: BotInstance): void {
   const release = bot.clearControlStates.bind(bot);
   /** Steps in which a bot whose keys were let go may still be on the move. */
   let rolling = 0;
+  /** Pathfinder is at work in this step; where the bot stood when it let go of the keys. */
+  let walking = false;
+  let stood: Vec3 | null = null;
   bot.clearControlStates = () => {
+    if (walking && bot.entity?.onGround) stood ??= bot.entity.position.clone();
+    // A second stop while the first is under way: without its crouch the bot would slide over the edge after
+    // all. (Without speed it may only have been taken away for a moment, see below: the next step tells.)
+    const { x: vx, z: vz } = bot.entity?.velocity ?? { x: 0, z: 0 };
+    const holdsOn = braking.has(bot) && !parkourLocks.has(bot) && bot.getControlState("sneak") && ((!vx && !vz) || slidesOff(bot));
     release();
+    if (holdsOn) bot.setControlState("sneak", true);
     (bot as unknown as { jumpQueued: boolean }).jumpQueued = false;
     rolling = 60;
   };
   // Ending a walk, pathfinder moves the bot to the middle of the cell its feet are in. Where it stands
   // at the edge of a block, that is the air beside the block.
+  const stay = (was: Vec3 | null | undefined) => {
+    const p = bot.entity?.position;
+    if (was && p && (p.x !== was.x || p.z !== was.z) && carriedAt(bot, was) && !carriedAt(bot, p)) p.update(was);
+  };
   const setGoal = bot.pathfinder.setGoal.bind(bot.pathfinder);
   bot.pathfinder.setGoal = (goal, dynamic) => {
     const was = bot.entity?.position?.clone();
     setGoal(goal, dynamic);
-    const p = bot.entity?.position;
-    if (was && p && (p.x !== was.x || p.z !== was.z) && carriedAt(bot, was) && !carriedAt(bot, p)) p.update(was);
+    stay(was);
+  };
+  // It does the same where it stops to dig or to put a block down.
+  bot.prependListener("physicsTick", () => {
+    stood = null;
+    walking = true;
+  });
+  bot.on("physicsTick", () => {
+    walking = false;
+    stay(stood);
+  });
+  // And it plans from that cell. The empty one beside the block makes a gap look shorter than it is, and
+  // a bridge begin with a block against nothing.
+  const pathFrom = bot.pathfinder.getPathFromTo.bind(bot.pathfinder);
+  bot.pathfinder.getPathFromTo = (movements, from, goal, options) => {
+    const own = from && from === bot.entity?.position ? ownBlock(bot) : null;
+    return pathFrom(movements, own ? new Vec3(own.x, from!.y, own.z) : from, goal, options);
   };
   /**
    * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every
@@ -2966,11 +3013,14 @@ export function installParkourKick(instance: BotInstance): void {
   const stayOn = () => {
     rolling--;
     const e = bot.entity as (typeof bot.entity & { isInWater?: boolean }) | undefined;
-    if (!e || braking.has(bot)) return;
+    // (a second stop lets go of the crouch of the first as well)
+    if (!e || (braking.has(bot) && bot.getControlState("sneak"))) return;
     // somebody has the keys again, or crouches for a reason of his own
     if (isSteered(bot) || bot.getControlState("sneak") || e.isInWater) rolling = 0;
     if (!rolling || !e.onGround) return;
-    if (Math.hypot(e.velocity.x, e.velocity.z) >= 0.05 && slidesOff(bot)) brake(bot);
+    const speed = Math.hypot(e.velocity.x, e.velocity.z);
+    if (!speed && rolling === 59) return; // stopped in this very step: it gets its speed back when the step is over
+    if (speed >= 0.05 && slidesOff(bot)) brake(bot);
     else rolling = 0;
   };
   let path: Array<{ x: number; y: number; z: number; parkour?: boolean }> | null = null;
@@ -3013,7 +3063,7 @@ export function installParkourKick(instance: BotInstance): void {
         busy = false;
         path = null;
         try {
-          if (bot.entity && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
+          if (bot.entity && !braking.has(bot) && bot.getControlState("sneak")) bot.setControlState("sneak", false); // it held on to a ladder
           // a stop or a teleport meanwhile: the old goal is not ours to restore
           if (!bot.pathfinder.goal && instance.controlEpoch === kickEpoch && teleportCount === kickTeleports) {
             bot.pathfinder.setGoal(goal, dynamic);
@@ -3106,7 +3156,8 @@ export function installParkourKick(instance: BotInstance): void {
       const moving = (bot.pathfinder as unknown as { isMoving?: () => boolean }).isMoving?.();
       if (!moving) return;
       const landing = { x: Math.floor(n.x), y: Math.floor(n.y), z: Math.floor(n.z) };
-      const gap = Math.max(1, Math.round(d) - 1);
+      const own = hanging ? null : ownBlock(bot);
+      const gap = Math.max(1, Math.round(own ? Math.hypot(n.x - own.x, n.z - own.z) : d) - 1);
       // only a jump pathfinder could have planned from here: never a stale or far node
       const maxGap = parkourFromMovement(instance.config.movement).maxGap;
       if (gap > maxGap || Math.abs(n.y - p.y) > (hanging ? 3.2 : 1.6)) return;

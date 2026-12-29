@@ -326,6 +326,12 @@ export class Floors {
     return best;
   }
 
+  /** The floor that carries the bot where its feet are over the edge: not one in their own cell. */
+  floorBehind(p: Point): Floor | null {
+    for (const f of this.floors(Math.floor(p.x), Math.floor(p.z), p.y - 0.01, p.y + 0.01)) if (p.x + 0.3 > f.x0 && p.x - 0.3 < f.x1 && p.z + 0.3 > f.z0 && p.z - 0.3 < f.z1) return null;
+    return this.floorUnder(p);
+  }
+
   /** What the bot stands on or hangs on now. */
   placeUnder(p: Point): Floor | null {
     return this.floorUnder(p) ?? this.rungAt(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
