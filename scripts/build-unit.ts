@@ -60,7 +60,7 @@ import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } fr
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, closeOpened, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt } from "../server/src/modules/build/place";
+import { canPlaceFromHere, closeOpened, distToBlock, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt, PLACE_REACH, reachForCleanup } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -571,6 +571,21 @@ async function temporaryBlocks() {
       await w.finish(60_000);
       const { phase, placed, failed } = w.service.getRuntime();
       assert("a block that failed gets one more try at the end", phase === "done" && failed === 0 && placed === plan.length && busy < 0, say(w));
+    })(),
+    // to the place from where the block can be reached it is one step more
+    (async () => {
+      const w = fakeWorld();
+      const { bot } = w;
+      bot.entity.position = new Vec3(4.45, 64, 2);
+      bot.on("physicsTick", () => {
+        const { position: p, yaw } = bot.entity;
+        if (bot.controlState.forward) bot.entity.position = p.offset(0 - Math.sin(yaw) * 0.1, 0, 0 - Math.cos(yaw) * 0.1);
+      });
+      w.set(0, 67, 0, "dirt");
+      const far = () => distToBlock(w.instance as never, 0, 67, 0);
+      const before = far();
+      await reachForCleanup(w.instance as never, { x: 0, y: 67, z: 0 }, { cancelled: false } as never, new ScaffoldTracker(), 0);
+      assert("a walk to a temporary block goes on until it is in reach", before > PLACE_REACH && far() <= PLACE_REACH, `${before.toFixed(2)} ${far().toFixed(2)}`);
     })()
   ]);
 }

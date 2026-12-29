@@ -1385,9 +1385,14 @@ export async function walkToward(
 ): Promise<void> {
   if (stand === "unknown") await pathNear(instance, target.x + 0.5, target.y, target.z + 0.5, range, token, opts);
   else {
-    await pathNear(instance, stand.x + 0.5, stand.y, stand.z + 0.5, 0.6, token, opts);
+    const bot = instance.bot!;
+    const [x, z] = [stand.x + 0.5, stand.z + 0.5];
+    const tooFar = () => !token.cancelled && placeDist(bot, target.x + 0.5, target.y + 0.5, target.z + 0.5) > PLACE_REACH;
+    await pathNear(instance, x, stand.y, z, 0.6, token, opts);
+    // a step before that place the walk counts as done, and from there the block can still be out of reach
+    if (tooFar() && Math.hypot(bot.entity.position.x - x, bot.entity.position.z - z) < 1.3) await stepInto(bot, x, stand.y, z, token);
     // what came into reach on the way is done already
-    if (!token.cancelled && placeDist(instance.bot!, target.x + 0.5, target.y + 0.5, target.z + 0.5) > PLACE_REACH) noteStand(instance, target, stand);
+    if (tooFar()) noteStand(instance, target, stand);
   }
 }
 
