@@ -19,8 +19,19 @@ interface Step {
   z: number;
   hash: string;
   toBreak: unknown[];
-  toPlace: unknown[];
+  toPlace: Placing[];
   parkour?: boolean;
+}
+/** A block put down against the one at x, y, z; `jump`: under the bot, as it jumps. */
+interface Placing {
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  jump?: boolean;
+  useOne?: boolean;
 }
 interface Found {
   status?: string;
@@ -33,6 +44,8 @@ type Look = (x: number, y: number, z: number) => { name: string; boundingBox?: s
 
 /** What a jump gains in height. */
 const JUMP = 1.25;
+/** The bot's own. */
+const HEIGHT = 1.8;
 
 const cellOf = (hash: string) => hash.split(",").map(Number) as [number, number, number];
 
@@ -58,6 +71,21 @@ export function putBackSteps(path: Step[], whole: Step[], ground: number, inAir:
   } else if (low(next)) {
     while (i > 0 && low(whole[i - 1]!)) path.unshift(whole[--i]!);
   }
+}
+
+/**
+ * It cut off the step back, too, that makes room for a block: the way up a wall puts a block where the
+ * bot stands, from the cell behind it. The server refused that block, and the next plan was the same.
+ */
+export function putBackRoom(path: Step[], whole: Step[], at: Vec3): void {
+  const next = path[0];
+  const before = next && whole[whole.indexOf(next) - 1];
+  if (!before || before.toBreak.length || before.toPlace.length) return;
+  const inside = (b: Placing) => {
+    const y = b.y + b.dy;
+    return !b.jump && !b.useOne && Math.floor(at.x) === b.x + b.dx && Math.floor(at.z) === b.z + b.dz && at.y < y + 1 && at.y + HEIGHT > y;
+  };
+  if (next.toPlace.some(inside)) path.unshift(before);
 }
 
 /**
@@ -151,7 +179,10 @@ export function installStepGuard(instance: BotInstance): void {
     path = r.path ?? [];
     whole = r.whole ?? [];
     start = r.start ?? "";
-    if (bot.entity) putBackSteps(path, whole, ground, isAirborne(bot));
+    if (bot.entity) {
+      putBackSteps(path, whole, ground, isAirborne(bot));
+      putBackRoom(path, whole, bot.entity.position);
+    }
     aimInVines(path, at);
     // no way without the steps that did not work: better try them again
     if (r.status === "noPath" || r.status === "timeout") leftOut.clear();
