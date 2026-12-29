@@ -12,7 +12,7 @@ import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { Patience } from "../server/src/modules/movement/patience";
-import { runFollow, runGoto } from "../server/src/modules/movement";
+import { ensureMovement, runFollow, runGoto } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -1137,6 +1137,19 @@ async function main() {
     const downs = [];
     for (const plants of ledge) downs.push(await job({}, true, [...lawn(-6, 0), ...lawn(2, 7, -3), ...plants], new Vec3(2, 62, 0)));
     assert("a job gets over a hole and two down, also from the very edge", downs.every((r) => r.there === true && r.x > 1.7), JSON.stringify(downs));
+
+    const rules = (gameMode: string, opts: Parameters<typeof ensureMovement>[1]) => {
+      const bot = botIn(meadows, [-4.5, 0, 0.5]);
+      alive(bot);
+      pathfinder(bot as never);
+      Object.assign(bot, { game: { gameMode } });
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { canDig: true, allowPlace: true, scaffoldBlocks: ["dirt"] }, inventory: { bannedItems: [] } } } as never;
+      const { canDig, scafoldingBlocks } = ensureMovement(instance, opts).pathfinder.movements;
+      return `${canDig} ${scafoldingBlocks.length}`;
+    };
+    const asked = { mode: "goto", canDig: true, allowPlace: true } as const;
+    const may = [rules("survival", { mode: "goto" }), rules("survival", asked), rules("adventure", { mode: "goto" }), rules("adventure", asked)];
+    assert("in adventure mode no way leads through a block or over one the bot would have to place", may.join() === "true 1,true 1,false 0,false 0", may.join());
   }
 
   {

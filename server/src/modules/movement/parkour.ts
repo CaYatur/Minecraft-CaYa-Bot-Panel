@@ -52,6 +52,9 @@ const parkourKicked = new WeakMap<Bot, BotInstance>();
 /** Switched off in the settings. Gathering, mining or a fight may ask for jumps all the same: those stay as they were. */
 const parkourOff = (bot: Bot) => parkourKicked.get(bot)?.config.movement.allowParkour === false;
 
+/** Parkour maps and lobbies run in adventure mode: there nobody breaks or places a block, whatever the settings allow. */
+export const handsTied = (bot: Bot | null | undefined): boolean => /^(adventure|spectator)$/.test(String(bot?.game?.gameMode));
+
 export function isParkourLocked(bot: Bot | null | undefined): boolean {
   return Boolean(bot && parkourLocks.has(bot));
 }
@@ -75,8 +78,8 @@ function ensureParkourBot(instance: BotInstance): Bot {
   if (!anyBot.pathfinder) bot.loadPlugin(pathfinder);
   const cfg = instance.config.movement;
   const movements = new Movements(bot);
-  const placeOk = cfg.allowPlace !== false;
-  movements.canDig = cfg.canDig !== false;
+  const placeOk = cfg.allowPlace !== false && !handsTied(bot);
+  movements.canDig = cfg.canDig !== false && !handsTied(bot);
   movements.allowSprinting = cfg.parkourSprint !== false && cfg.allowSprint !== false;
   movements.allowParkour = cfg.allowParkour !== false;
   movements.allow1by1towers = placeOk && Boolean(cfg.allowTower);
