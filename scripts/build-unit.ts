@@ -621,6 +621,26 @@ async function temporaryBlocks() {
   ]);
 }
 
+/** A roof is built from below: what is over the walls goes in before the blocks beside it hide it. */
+async function roofs() {
+  const line = (n: number) => Array.from({ length: n }, (_, i) => i);
+  // the walls stand, there is no door, and the bot is inside
+  const rooms: Array<[number, number, number, number]> = [[5, 5, 2, 3], [6, 6, 4, 4], [7, 5, 2, 3], [8, 6, 6, 4]];
+  const left = await Promise.all(
+    rooms.map(async ([nx, nz, x, z]) => {
+      const w = fakeWorld({ strict: true, items: { oak_planks: nx * nz, dirt: 16 } });
+      const cells = line(nx).flatMap((dx) => line(nz).map((dz) => ({ dx, dz, walls: Number(dx % (nx - 1) === 0) + Number(dz % (nz - 1) === 0) })));
+      for (const c of cells) for (const y of [64, 65, 66]) if (c.walls) w.set(c.dx, y, c.dz, "stone_bricks");
+      const plan: PlannedBlock[] = cells.filter((c) => c.walls < 2).map(({ dx, dz }) => ({ dx, dy: 3, dz, name: "oak_planks" }));
+      w.bot.entity.position = new Vec3(x + 0.5, 64, z + 0.5);
+      w.order(plan);
+      await w.finish(40_000);
+      return `${w.wrong(plan).length} of ${plan.length}`;
+    })
+  );
+  assert("the roof of a room without a door is finished from inside", left.every((t) => t.startsWith("0 ")), `left over: ${left.join(", ")}`);
+}
+
 /** Where the server takes back what the bot does, and where the world ends. */
 /** Water is poured when its rim stands and before there is a lid on it, and into every cell the plan wants a source in. */
 async function pools() {
@@ -1478,6 +1498,7 @@ async function main() {
   await wholeBuilds();
   await stock();
   await temporaryBlocks();
+  await roofs();
   await pools();
   await notAllowed();
   await shown();
