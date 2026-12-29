@@ -44,6 +44,7 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Jobs survive a lost connection.** Gathering, mining, farming, hunting, crafting and storing go on where they stopped after the bot is back. After a death the bot does not gather again what it already had.
 - **Rivers and lakes.** A bot that had to cross deep water floated on the spot for ever; it now swims across at the surface.
 - **Under ice** the bot drowned. It now swims to the hole, or digs one.
+- **A job given while the bot swam ashore** lost its way when the bot reached land. It goes on now.
 - **Out of deep water.** The way out of a pool or lake with steep sides was found by luck only. The bot swims up, along the surface and out, and digs a step into the bank when there is none.
 - **Jungles.** The bot hopped at the foot of a tree with vines without end, and hung in the air on bamboo it did not see where it was.
 - **Fire, lava, falling.** Collecting stone or dirt no longer digs open a lava pocket or the ground above one, a bot does not slip into lava at a corner, and digs itself out of a shaft that lava ran into. A burning bot goes into water or pours some, gets out of lava, and puts out a bucket under itself when it falls.

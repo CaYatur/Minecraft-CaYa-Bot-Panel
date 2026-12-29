@@ -256,6 +256,7 @@ export class WaterGuardService {
       return;
     }
 
+    let goal: Bot["pathfinder"]["goal"] = null;
     this.busyLand = true;
     this.state.action = `karaya → ${land.x},${land.y},${land.z}`;
     this.log().info("Water guard: going to land", `${land.x} ${land.y} ${land.z}`);
@@ -275,9 +276,12 @@ export class WaterGuardService {
 
       ensureMovement(this.instance, { allowSprintNow: false });
       bot.pathfinder.setGoal(new goals.GoalNear(land.x + 0.5, land.y, land.z + 0.5, 1));
+      goal = bot.pathfinder.goal; // a long way is walked under a goal of its own
 
       const t0 = Date.now();
       while (Date.now() - t0 < 20_000 && this.instance.status === "online" && this.bot === bot) {
+        // a job that began meanwhile leads the bot somewhere else now
+        if (bot.pathfinder.goal && bot.pathfinder.goal !== goal) break;
         // combat başladı → path drop, silaha alan aç
         if (this.isCombatBusy() && readOxygen(bot) >= 8) {
           this.state.action = "karaya cancelled — combat";
@@ -299,7 +303,7 @@ export class WaterGuardService {
       this.log().debug("Land path", e instanceof Error ? e.message : String(e));
     } finally {
       try {
-        bot.pathfinder.setGoal(null);
+        if (goal && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null);
       } catch {
         /* */
       }
