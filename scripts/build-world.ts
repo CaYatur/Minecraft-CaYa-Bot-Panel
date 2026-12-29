@@ -147,10 +147,11 @@ export function fakeWorld(options: WorldOptions = {}) {
           return this.emit("goal_reached", goal);
         }
         for (const [dx, , dz] of Object.values(DIR)) {
-          for (const dy of [0, 1, -1, -2]) {
+          for (const dy of [0, 1, -1, -2, -3]) {
             const n = c.offset(dx, dy, dz);
             if (seen.has(String(n)) || solid(n.x, n.y, n.z) || solid(n.x, n.y + 1, n.z) || !solid(n.x, n.y - 1, n.z)) continue;
-            if ((dy === 1 && solid(c.x, c.y + 2, c.z)) || (dy < 0 && solid(n.x, c.y + 1, n.z))) continue;
+            // over the edge first, then down
+            if ((dy === 1 && solid(c.x, c.y + 2, c.z)) || (dy < 0 && (solid(n.x, c.y + 1, n.z) || solid(n.x, c.y, n.z)))) continue;
             seen.add(String(n));
             queue.push(n);
           }

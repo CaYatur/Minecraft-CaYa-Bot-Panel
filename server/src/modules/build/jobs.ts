@@ -225,6 +225,29 @@ export class JobBoard {
   }
 }
 
+/** As far, on the flat, as a bot goes on from where it is before it goes somewhere else. */
+const CLOSE_BY = 6;
+
+/**
+ * The next block of a layer: the first by rank of those close by, else of all. By rows alone the bot ran from one
+ * end of a house to the other, for every single block at its edges.
+ */
+export function nextInLayer<T extends { wx: number; wz: number }>(layer: readonly T[], at: { x: number; z: number }, rank: (job: T) => number): T | null {
+  let best: T | null = null;
+  let bestRank = Infinity;
+  let bestClose = false;
+  for (const job of layer) {
+    const close = Math.hypot(job.wx + 0.5 - at.x, job.wz + 0.5 - at.z) <= CLOSE_BY;
+    if (bestClose && !close) continue;
+    const r = rank(job);
+    if (close === bestClose && r >= bestRank) continue;
+    best = job;
+    bestRank = r;
+    bestClose = close;
+  }
+  return best;
+}
+
 /** How an open block stands at a moment when none can be placed the normal way. */
 export interface OpenBlock<T> {
   job: T;
