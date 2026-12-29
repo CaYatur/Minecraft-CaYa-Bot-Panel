@@ -6,7 +6,7 @@ import { runSmartCollectDrops } from "../gather/smartGather";
 import { nameOnServer, shouldSkipBlock } from "./blocks";
 import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { nameOf, namesToday, nameThere, viewOf } from "./oldNames";
-import { JobBoard, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
+import { JobBoard, nextInLayer, nextMove, orderBlocksPrinter, owe, settle, type BuildJob } from "./jobs";
 import { loadParsedSchematic, materialCounts } from "./library";
 import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
@@ -1976,21 +1976,15 @@ export class BuildService {
       if (!bot?.entity || !jobs.length) return null;
       const p = bot.entity.position;
       const printer = placeOrder === "printer";
-      const lowest = printer ? jobs.reduce((y, j) => Math.min(y, j.wy), Infinity) : 0;
-      let best: BuildJob | null = null;
-      let bestScore = Infinity;
-      for (const job of jobs) {
-        if (printer && job.wy !== lowest) continue;
+      const rank = (job: BuildJob) => {
         const d = Math.hypot(job.wx + 0.5 - p.x, job.wy + 0.5 - p.y, job.wz + 0.5 - p.z);
         // a roof in the air grows from the block that holds it
         const supportPen = hasSupport(job) ? 0 : hasNeighbor(job) ? 30_000 : 60_000;
-        const score = supportPen + (printer ? job.ord * 10 : 0) + d * 2;
-        if (score < bestScore) {
-          bestScore = score;
-          best = job;
-        }
-      }
-      return best;
+        return supportPen + (printer ? job.ord * 10 : 0) + d * 2;
+      };
+      if (!printer) return jobs.map((job) => ({ job, r: rank(job) })).reduce((a, b) => (b.r < a.r ? b : a)).job;
+      const lowest = jobs.reduce((y, j) => Math.min(y, j.wy), Infinity);
+      return nextInLayer(jobs.filter((j) => j.wy === lowest), p, rank);
     };
 
     /** Choose the next target according to the placement mode. */
