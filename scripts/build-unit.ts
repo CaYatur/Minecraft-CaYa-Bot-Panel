@@ -9,6 +9,7 @@ import { ChestStockIndex } from "../server/src/modules/build/stock";
 import { findStand, isShutIn, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import { pickUpAround } from "../server/src/modules/build/drops";
 import * as path from "path";
+import { runInThisContext } from "vm";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { isBedHead, isUpperHalf, nameOnServer, shouldSkipBlock } from "../server/src/modules/build/blocks";
@@ -542,6 +543,24 @@ async function temporaryBlocks() {
       w.order(pole(0));
       await w.finish(60_000);
       assert("without temporary blocks the build says what it needs", /out of reach without temporary blocks \(dirt\)/.test(w.service.getRuntime().error ?? ""), say(w));
+    })(),
+    // the route finder bridges with a block of dirt; somebody stands beside it and puts one down too
+    (async () => {
+      const plan: PlannedBlock[] = [0, 2, 4, 6].map((dx) => ({ dx, dy: 0, dz: 0, name: "oak_planks" }));
+      const w = fakeWorld({ items: { oak_planks: 4, dirt: 4 } });
+      w.bot.players = { Guest: { username: "Guest", entity: { position: new Vec3(1.5, 64, 2.5) } } };
+      const bridge = runInThisContext("(async (bot, dirt, guest, ground, up) => { await bot.equip(dirt, 'hand'); guest(); await bot.placeBlock(ground, up); })", { filename: "mineflayer-pathfinder.js" }) as (...args: unknown[]) => Promise<void>;
+      let bridged: Promise<void> | null = null;
+      w.bot.on("blockUpdate", () => {
+        bridged ??= sleep(1).then(() => bridge(w.bot, w.bot.inventory.items().find((i) => i.name === "dirt"), () => w.bot.put(3, 64, 1, w.bot.registry.blocksByName.dirt.defaultState), w.bot.blockAt(new Vec3(1, 63, 1)), new Vec3(0, 1, 0)));
+      });
+      let was = "";
+      w.bot.on("blockUpdate:(1, 64, 1)", (_old: unknown, now: { name: string }) => (was ||= now.name));
+      w.order(plan);
+      await w.finish(60_000);
+      await bridged;
+      assert("a block the route finder put down goes away again, also while somebody stands beside it", was === "dirt" && w.get(1, 64, 1).name === "air" && !w.wrong(plan).length, `${was} ${w.get(1, 64, 1).name} ${say(w)}`);
+      assert("the block that player put down stays", w.get(3, 64, 1).name === "dirt", w.get(3, 64, 1).name);
     })(),
     // somebody stands there for a while
     (async () => {

@@ -31,6 +31,7 @@ import {
   type SchematicBlock
 } from "./types";
 import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
+import { cellKey } from "./tower";
 import { v3 } from "./vec3util";
 
 /**
@@ -1191,27 +1192,39 @@ export class BuildService {
       // The pathfinder bridges with blocks of its own; they are temporary too. Taken from the world, not
       // from the place call: that one reports a failure when the server confirms late.
       const trackedBot = this.instance.bot!;
+      /** cells it has just clicked, and with what: whoever stands beside them, that block is the bot's own */
+      const bridged = new Map<string, { name: string; at: number }>();
       const trackPlaced = (old: Block | null, now: Block | null) => {
         if (!now || !old || old.boundingBox !== "empty") return;
         const name = nameOf(trackedBot, now);
-        if (trackedBot.heldItem?.name !== name || !this.instance.config.movement.scaffoldBlocks.includes(name)) return;
+        if (!this.instance.config.movement.scaffoldBlocks.includes(name)) return;
         const { x, y, z } = now.position;
+        const click = bridged.get(cellKey(now.position));
+        const own = click?.name === name && Date.now() - click.at < 5_000;
+        if (own) bridged.delete(cellKey(now.position));
+        else if (trackedBot.heldItem?.name !== name) return;
         if (placeDist(trackedBot, x + 0.5, y + 0.5, z + 0.5) > 6) return;
         // a dirt or cobblestone block of the structure itself
         if (this.scaffolds.plannedName(x, y, z) === name) return;
         // somebody else may have put it there
-        const others = Object.values(trackedBot.players).some(
-          (p) =>
-            p.entity &&
-            p.entity !== trackedBot.entity &&
-            p.entity.position.distanceTo(now.position) < 7 &&
-            !this.isTeammate(p.username)
-        );
+        const others =
+          !own &&
+          Object.values(trackedBot.players).some(
+            (p) =>
+              p.entity &&
+              p.entity !== trackedBot.entity &&
+              p.entity.position.distanceTo(now.position) < 7 &&
+              !this.isTeammate(p.username)
+          );
         if (!others && (!team || team.claimTemp(this.instance.config.id, x, y, z))) this.scaffolds.record(x, y, z, name);
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
-      const freePlacing = guardRoutePlacing(trackedBot, (name) => this.instance.config.movement.scaffoldBlocks.includes(name));
+      const freePlacing = guardRoutePlacing(
+        trackedBot,
+        (name) => this.instance.config.movement.scaffoldBlocks.includes(name),
+        (cell, name) => bridged.set(cellKey(cell), { name, at: Date.now() })
+      );
       stopTracking = () => {
         freePlacing();
         trackedBot.removeListener("blockUpdate", trackPlaced);

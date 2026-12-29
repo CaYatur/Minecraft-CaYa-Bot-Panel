@@ -1590,9 +1590,10 @@ async function bridgeBlockAtHand(instance: BotInstance, bot: Bot): Promise<void>
 /**
  * The route finder bridges while the build places what comes into reach, both with the same hand: it turns
  * to its block, the build takes a plank, and the plank hangs in the air on the way. So they take turns, and
- * the route finder never clicks with anything but its own blocks. Returns how to undo it.
+ * the route finder never clicks with anything but its own blocks. `clicked` hears which cell it fills with what.
+ * Returns how to undo it.
  */
-export function guardRoutePlacing(seen: Bot, allowed: (name: string) => boolean): () => void {
+export function guardRoutePlacing(seen: Bot, allowed: (name: string) => boolean, clicked: (cell: Cell, name: string) => void): () => void {
   const bot = rawOf(seen);
   const place = bot.placeBlock;
   const equip = bot.equip;
@@ -1611,6 +1612,8 @@ export function guardRoutePlacing(seen: Bot, allowed: (name: string) => boolean)
     return withHand(bot, "route", async () => {
       const held = bot.heldItem?.name;
       if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
+      const [ref, face] = args;
+      clicked(ref.position.plus(face), held);
       return place.apply(bot, args);
     });
   } as Bot["placeBlock"];
