@@ -12,7 +12,7 @@ import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
 import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
 import { Patience } from "../server/src/modules/movement/patience";
-import { ensureMovement, runFollow, runGoto, runParkourGoto } from "../server/src/modules/movement";
+import { ASKED_FOR, ensureMovement, runFollow, runGoto, runParkourGoto, type GotoOptions } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
 
@@ -1257,6 +1257,25 @@ async function main() {
     assert("over a gap too wide for a jump it still builds", bridge.put.length > 0, JSON.stringify(bridge));
     const off = await across(course, neo, goal, { movement: { allowParkour: false } });
     assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
+
+    // A walk somebody asked for, and the same one as part of a job.
+    const walk = (options?: GotoOptions) => (instance: never, to: Vec3) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, options);
+    const job = [await across(walk(), neo, goal), await across(walk(ASKED_FOR), neo, goal, { movement: { allowParkour: false } }), await across(walk(), shut, goal)];
+    assert("a job digs, and so does a walk with parkour switched off", job.every((r) => r.there === true && r.dug.length === 2), JSON.stringify(job));
+    const asked = [];
+    const closed = [];
+    for (glance of [FAST, FAST * 5, SLOW]) {
+      asked.push(await across(walk(ASKED_FOR), neo, goal));
+      closed.push(await across(walk(ASKED_FOR), shut, goal));
+    }
+    glance = FAST;
+    assert("a walk somebody asked for jumps round a wall that takes long to dig, on a slow computer too", asked.slice(0, 2).every((r) => r.there === true && !r.dug.length && r.secs < 8), JSON.stringify(asked));
+    assert("where no jump leads on it digs as soon as a job does, however slow the computer is", closed.every((r) => r.dug.length === 2 && r.first <= job[2]!.first && r.secs < job[2]!.secs + 0.5), JSON.stringify([closed, job[2]]));
+    const soft = neo.map(([x, y, z]): Cell => (x === 1 && y >= 0 ? [x, y, z, "dirt"] : [x, y, z]));
+    const quick = await across(walk(ASKED_FOR), soft, goal);
+    assert("a wall that takes a moment to dig is dug", quick.there === true && quick.dug.length === 2, JSON.stringify(quick));
+    const later = await across(walk(ASKED_FOR), [...row(-26, 0), ...wall(1), ...far(2)], goal, { at: [-24.5, 0, 0.5] });
+    assert("a wall far along the way is seen from the start", later.there === true && !later.dug.length && later.secs < 13, JSON.stringify(later));
   }
 
   {
