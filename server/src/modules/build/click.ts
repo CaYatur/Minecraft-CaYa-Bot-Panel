@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { numbersClicks, ON_NUMBER } from "../../core/digAnswer";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import type { Click } from "./aim";
 import { sleep } from "./maneuver";
@@ -116,6 +117,7 @@ export async function clickAndHear(
   lastClick.set(bot, clickedAt);
 
   return new Promise<Answer>((resolve, reject) => {
+    /** the number of the click, once it has left */
     let sequence: number | null = null;
     let dealtWith = false;
     const end = (answer: Answer | null) => {
@@ -150,23 +152,20 @@ export async function clickAndHear(
     (bot as unknown as Listens).on(`blockUpdate:${ref}`, onRef);
     (bot as unknown as Listens).on(`blockUpdate:${cell}`, onCell);
     client?.on("acknowledge_player_digging", onNumber);
-    (opts.pour ? pour(bot) : send(bot, click, opts.swing !== false)).then((n) => {
-      sequence = n;
-    }, () => end("silent"));
+    (opts.pour ? pour(bot) : send(bot, click, opts.swing !== false, (n) => (sequence = n))).catch(() => end("silent"));
   });
 }
 
 /** Empties the bucket in the hand where the bot looks. Nobody holds the button for that, so nothing is let go. */
-export async function pour(bot: Bot): Promise<null> {
+export async function pour(bot: Bot): Promise<void> {
   bot.activateItem(false);
   bot.usingHeldItem = false;
-  return null;
 }
 
 type Placing = { _genericPlace(block: unknown, face: Vec3, options: Record<string, unknown>): Promise<unknown> };
 
-/** Sends the click; its number where the version has numbers. The look was made before. */
-async function send(bot: Bot, { way, point }: Click, swing: boolean): Promise<number | null> {
+/** Sends the click, and tells its number where the version has numbers. The look was made before. */
+async function send(bot: Bot, { way, point }: Click, swing: boolean, onNumber: (n: number) => void): Promise<void> {
   const ref = way.ref.position as Vec3;
   const face = v3(0 - way.at[0], 0 - way.at[1], 0 - way.at[2]);
   const spot = v3(point.x - ref.x, point.y - ref.y, point.z - ref.z);
@@ -175,10 +174,14 @@ async function send(bot: Bot, { way, point }: Click, swing: boolean): Promise<nu
     // mineflayer places with an item only
     if (bot.heldItem) await (bot as unknown as Placing)._genericPlace(way.ref, face, { delta: spot, forceLook: "ignore", swingArm: swing ? "right" : undefined });
     else await bot.activateBlock(way.ref, face, spot);
-    return null;
+    return;
   }
-  const sequence = (sequences.get(bot) ?? 0) + 1;
-  sequences.set(bot, sequence);
+  let sequence = 0;
+  if (!numbersClicks(bot)) {
+    sequence = (sequences.get(bot) ?? 0) + 1;
+    sequences.set(bot, sequence);
+    onNumber(sequence);
+  }
   client.write("block_place", {
     location: ref,
     direction: face.y < 0 ? 0 : face.y > 0 ? 1 : face.z < 0 ? 2 : face.z > 0 ? 3 : face.x < 0 ? 4 : 5,
@@ -188,10 +191,10 @@ async function send(bot: Bot, { way, point }: Click, swing: boolean): Promise<nu
     cursorZ: spot.z,
     insideBlock: false,
     sequence,
-    worldBorderHit: false
+    worldBorderHit: false,
+    [ON_NUMBER]: onNumber
   });
   if (swing) bot.swingArm("right");
-  return sequence;
 }
 
 function hasNumbers(bot: Bot): boolean {

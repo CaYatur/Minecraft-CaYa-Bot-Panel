@@ -24,7 +24,7 @@
     "test:auth": "tsx scripts/auth-unit.ts",
     "test:platform": "tsx scripts/platform-unit.ts",
     "test:movement": "tsx scripts/movement-unit.ts && tsx scripts/jump-unit.ts && tsx scripts/fall-unit.ts",
-    "test:protocol": "tsx scripts/protocol-unit.ts",
+    "test:protocol": "tsx scripts/protocol-unit.ts && tsx scripts/dig-unit.ts",
     "test:build-rules": "tsx scripts/build-unit.ts",
     "test:gather-craft-deposit": "tsx scripts/gather-craft-deposit-unit.ts",
     "test:search": "tsx scripts/search-unit.ts",

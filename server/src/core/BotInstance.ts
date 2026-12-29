@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
+import { installDigAnswer } from "./digAnswer";
 import { installLibraryFixes } from "./libraryFixes";
 import { installOldDoors } from "./oldDoors";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
@@ -1244,6 +1245,8 @@ export class BotInstance extends EventEmitter {
     bot!.setMaxListeners(60);
     // what a server checks it still checks after a new connection: no need to have blocks refused once more
     const checked = this.protocolCompat?.stats.careful && this.carefulAt === this.config.serverId;
+    // first, so that its numbers rise in the order in which the packets leave
+    installDigAnswer(bot!, (text) => this.log.debug("Dig", text));
     this.protocolCompat = installProtocolCompat(bot!);
     this.carefulAt = this.config.serverId;
     if (checked) this.protocolCompat.stats.careful = true;

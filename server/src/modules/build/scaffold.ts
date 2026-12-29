@@ -1,4 +1,5 @@
 import type { BotInstance } from "../../core/BotInstance";
+import { digsSettled } from "../../core/digAnswer";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
 import { withHand } from "./hands";
@@ -214,6 +215,8 @@ export async function cleanupScaffolds(
       }
       if (rechecks++ >= 3) break;
       await sleep(500);
+      // a server that lags may still say that the last ones stand
+      await digsSettled(bot, token);
       const back = tracker.recheck((x, y, z) => bot.blockAt(v3(x, y, z))?.name);
       if (!back) break;
       cleared -= back;
