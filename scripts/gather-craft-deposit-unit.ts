@@ -712,13 +712,23 @@ console.log("dropping");
   await dropFrom(bot as never, { slot: 36, count: 20 }, 20);
   assert("looking straight ahead a thrown item lies about four blocks away", throwDistance(0) > 3 && throwDistance(0) < 4.6, String(throwDistance(0)));
   let look = [0, 0];
-  const thrower = { entity: { position: new Vec3(0, 64, 0), yaw: 0 }, look: async (y: number, p: number) => void (look = [y, p]), waitForTicks: async () => {} };
+  let jerk = 0;
+  const head = { position: new Vec3(0, 64, 0), yaw: 0, pitch: 0 };
+  const thrower = {
+    entity: head,
+    look: async (y: number, p: number) => {
+      jerk = Math.max(jerk, Math.abs(p - head.pitch));
+      [head.yaw, head.pitch] = look = [y, p];
+    },
+    waitForTicks: async () => {}
+  };
   for (const [x, z, y] of [[2, 0, 64], [0, -1.3, 64], [-2.5, 1, 63]] as const) {
     await aimThrow(thrower as never, { x, y, z });
     const off = Math.abs(throwDistance(look[1]!, 64 - y) - Math.max(1.9, Math.hypot(x, z)));
     const way = Math.abs(-Math.sin(look[0]!) * Math.hypot(x, z) - x) + Math.abs(-Math.cos(look[0]!) * Math.hypot(x, z) - z);
     assert(`thrown to the feet at ${x} ${y} ${z}, but never into the bot's own reach`, off < 0.15 && way < 1e-6, `${off} ${way}`);
   }
+  assert("the head tilts step by step: a single jerk went unheard, and the stacks flew past", jerk > 0 && jerk < 0.27, String(jerk));
   const wall = new Set(["3,64,0", "0,64,1"]);
   const land = { entity: { position: new Vec3(0.6, 64, 0.5) }, blockAt: (p: Vec3) => (p.y < 64 || wall.has(`${p.x},${p.y},${p.z}`) ? { name: "stone", boundingBox: "block" } : { name: "air", boundingBox: "empty" }) };
   const back = stepBackFrom(land as never, { x: 0.5, y: 64, z: 0.5 });

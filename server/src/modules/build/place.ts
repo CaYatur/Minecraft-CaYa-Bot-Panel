@@ -7,6 +7,7 @@ import { handFree, handUser, takeHand, withHand } from "./hands";
 import { nameOf, planOf, rawOf, setPlan } from "./oldNames";
 import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
+import { holdAgainstCurrent } from "../movement/current";
 import { isClickingDoor } from "../movement/doors";
 import { isParkourLocked } from "../movement/parkour";
 import { cutPathAtDrop } from "../movement/trail";
@@ -136,15 +137,19 @@ export async function digCancelable(bot: Bot, block: Block, token: TaskToken): P
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
   let settled = false;
   let digErr: unknown = null;
-  const digP = bot.dig(block, true).then(
-    () => {
-      settled = true;
-    },
-    (e) => {
-      settled = true;
-      digErr = e;
-    }
-  );
+  const letGo = holdAgainstCurrent(bot);
+  const digP = bot
+    .dig(block, true)
+    .then(
+      () => {
+        settled = true;
+      },
+      (e) => {
+        settled = true;
+        digErr = e;
+      }
+    )
+    .finally(letGo);
   while (!settled) {
     if (token.cancelled) {
       try {
@@ -152,6 +157,7 @@ export async function digCancelable(bot: Bot, block: Block, token: TaskToken): P
       } catch {
         /* */
       }
+      letGo();
       forceStopPath(bot);
       // don't wait forever for dig promise after stopDigging
       await Promise.race([digP, sleep(400)]);

@@ -4,6 +4,7 @@
  */
 import { EventEmitter } from "node:events";
 import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat, swimAtSurface } from "../server/src/modules/movement/water";
+import { holdAgainstCurrent } from "../server/src/modules/movement/current";
 import { underRoof, wayToAir } from "../server/src/modules/survival/air";
 import { installDoorMovementAssist, isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
@@ -841,6 +842,43 @@ async function main() {
   const out = wayToAir(river, { x: 0, y: 60, z: 0 });
   assert("the way out ends below the hole", out?.at(-1)?.x === 9 && out?.at(-1)?.z === 2 && out?.at(-1)?.y === 63);
   assert("no way out of a closed pool", wayToAir((x, y, z) => (y === 64 ? { name: "ice", boundingBox: "block" } : river(x, y, z)), { x: 0, y: 60, z: 0 }) === null);
+
+  // flowing water carries the bot along while it digs, unless it swims against it
+  const inCurrent = (yaw: number, hold: boolean, others: string[] = [], wet = true) => {
+    const keys: Record<string, boolean> = Object.fromEntries(others.map((k) => [k, true]));
+    const swimmer = Object.assign(new EventEmitter(), {
+      entity: { position: new Vec3(0.5, 60, 0.5), velocity: new Vec3(0, 0, 0), yaw, isInWater: wet },
+      getControlState: (k: string) => Boolean(keys[k]),
+      setControlState: (k: string, on: boolean) => void (keys[k] = on)
+    });
+    const letGo = hold ? holdAgainstCurrent(swimmer as never) : () => undefined;
+    let far = 0;
+    for (let i = 0; i < 80; i++) {
+      const { position: p, velocity: v } = swimmer.entity;
+      const [ahead, left] = [Number(keys.forward ?? 0) - Number(keys.back ?? 0), Number(keys.left ?? 0) - Number(keys.right ?? 0)];
+      const n = Math.max(1, Math.hypot(ahead, left));
+      v.x += (0.0196 * (-Math.sin(yaw) * ahead - Math.cos(yaw) * left)) / n - (wet ? 0.014 : 0);
+      v.z += (0.0196 * (-Math.cos(yaw) * ahead + Math.sin(yaw) * left)) / n;
+      p.x += v.x;
+      p.z += v.z;
+      v.x *= 0.8;
+      v.z *= 0.8;
+      far = Math.max(far, Math.hypot(p.x - 0.5, p.z - 0.5));
+      swimmer.emit("physicsTick");
+    }
+    letGo();
+    return { far, keys, listeners: swimmer.listenerCount("physicsTick") };
+  };
+  assert("without a hold the current takes the bot out of reach", inCurrent(0, false).far > 3);
+  for (const yaw of [0, 0.7, Math.PI / 2, 2.6, -1.9]) {
+    const held = inCurrent(yaw, true);
+    assert(`it stays where it digs, looking along ${yaw.toFixed(1)}`, held.far < 0.35, held.far.toFixed(2));
+    assert(`and lets go of every key afterwards (${yaw.toFixed(1)})`, !Object.values(held.keys).some(Boolean) && held.listeners === 0);
+  }
+  const led = inCurrent(0, true, ["forward"]);
+  assert("whoever else steers keeps the keys", led.keys.forward === true && !led.keys.left && !led.keys.right && !led.keys.back);
+  assert("on land no key is pressed", inCurrent(0, true, [], false).far === 0);
+
   console.log(failures ? `\nFAILED ${failures}` : "\nmovement unit passed");
   process.exit(failures ? 1 : 0);
 }

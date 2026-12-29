@@ -60,6 +60,8 @@ export function stepBackFrom(bot: Bot, them: { x: number; y: number; z: number }
   return free.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(me) - b.offset(0.5, 0, 0.5).distanceTo(me))[0] ?? null;
 }
 
+const AIM_STEPS = 4;
+
 /** Looks so that what is thrown now lies at the feet of the other one; at eye height it flew past them. */
 export async function aimThrow(bot: Bot, to: { x: number; y: number; z: number }): Promise<void> {
   const me = bot.entity.position;
@@ -70,6 +72,12 @@ export async function aimThrow(bot: Bot, to: { x: number; y: number; z: number }
   for (let pitch = 0.5; pitch > -1.5; pitch -= 0.05) {
     if (Math.abs(throwDistance(pitch, me.y - to.y) - far) < Math.abs(throwDistance(best, me.y - to.y) - far)) best = pitch;
   }
-  await bot.look(away > 0.1 ? Math.atan2(-dx, -dz) : bot.entity.yaw, best, true);
-  await bot.waitForTicks(2); // the server throws where it last saw the bot look
+  const yaw = away > 0.1 ? Math.atan2(-dx, -dz) : bot.entity.yaw;
+  const from = bot.entity.pitch;
+  // the way a head turns: a single jerk of it an anti-cheat has let pass unheard, and the stacks flew past the other one
+  for (let i = 1; i <= AIM_STEPS; i++) {
+    await bot.look(yaw, from + ((best - from) * i) / AIM_STEPS, true);
+    await bot.waitForTicks(1);
+  }
+  await bot.waitForTicks(1); // the server throws where it last saw the bot look
 }

@@ -18,6 +18,7 @@ import {
   findElevatedApproach,
   findReplayJump,
   GoalFollowAtHeight,
+  handsTied,
   isParkourLocked,
   installParkourKick,
   installSpiralLadderAssist,
@@ -174,7 +175,8 @@ function requireBot(instance: BotInstance): Bot {
 }
 
 function moveCfg(instance: BotInstance): MovementConfig {
-  return instance.config.movement;
+  const cfg = instance.config.movement;
+  return handsTied(instance.bot) ? { ...cfg, canDig: false, allowPlace: false } : cfg;
 }
 
 /** How far we may drop without dying. Config is a floor; health raises it. */
