@@ -312,6 +312,9 @@ async function visit(
   }
 }
 
+/** The containers the bot can see around it, without looking into them. */
+export const containersAround = (bot: Bot, radius: number) => bot.findBlocks({ matching: (b) => isStorageBlockName(b.name), maxDistance: radius, count: 128 });
+
 /**
  * Scan nearby containers: walk to each, open, snapshot, close.
  * Marks stock WITHOUT withdrawing anything.
@@ -319,7 +322,8 @@ async function visit(
 export async function scanNearbyStorage(
   instance: BotInstance,
   index: ChestStockIndex,
-  opts: { radius?: number; maxContainers?: number; budgetMs?: number },
+  /** `also` = containers seen before, however far away they are by now */
+  opts: { radius?: number; maxContainers?: number; budgetMs?: number; also?: readonly Vec3[] },
   token: TaskToken,
   onActivity: (label: string) => void = () => {}
 ): Promise<{ scanned: number; found: number }> {
@@ -329,18 +333,14 @@ export async function scanNearbyStorage(
   const deadline = Date.now() + (opts.budgetMs ?? 90_000);
   const dimension = instance.runtime.dimension;
 
-  const positions = bot.findBlocks({
-    matching: (b) => isStorageBlockName(b.name),
-    maxDistance: radius,
-    count: 128
-  });
+  const positions = containersAround(bot, radius);
   // include seeded (world-memory) containers within radius that findBlocks missed (unloaded)
   const known = index
     .list()
     .filter((c) => c.seeded && c.dimension === dimension)
     .map((c) => v3(c.x, c.y, c.z))
     .filter((p) => bot.entity.position.distanceTo(p) <= radius);
-  for (const p of known) {
+  for (const p of [...known, ...(opts.also ?? [])]) {
     if (!positions.some((q) => q.equals(p))) positions.push(p);
   }
   positions.sort((a, b) => bot.entity.position.distanceTo(a) - bot.entity.position.distanceTo(b));

@@ -14,7 +14,7 @@ import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacin
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { comesBack } from "./tools";
 import { pickUpAround, type PickUpOptions } from "./drops";
-import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, remembered, scanNearbyStorage } from "./stock";
+import { ChestStockIndex, containersAround, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, remembered, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
 import { materialsOf } from "./finish";
@@ -31,6 +31,7 @@ import {
   type SchematicBlock
 } from "./types";
 import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
+import { cellKey } from "./tower";
 import { v3 } from "./vec3util";
 
 /**
@@ -88,6 +89,9 @@ interface BuildSession {
   reclaimed: number;
   reclaimedAt: number;
   saidNoTemp: boolean;
+  /** it knows what is in the containers around; before that `containers` = those it saw from where it began */
+  looked: boolean;
+  containers: ReturnType<typeof containersAround>;
 }
 
 const jobKey = (job: BuildJob) => `${job.wx},${job.wy},${job.wz}`;
@@ -128,6 +132,10 @@ const STALL_RECOVERY_MS = 10_000;
 const RECOVERY_PATH_MS = 4_000;
 const RECOVERY_COLLECT_MS = 5_000;
 const REPAIR_TICK_MS = 12_000;
+/** How far from the bot containers count as storage of the build. */
+const STORAGE_RADIUS = 32;
+/** What it takes from a chest to climb and bridge with. */
+const TEMPORARY_STACK = 64;
 /** World-search budget per material — an unfindable block must not eat the whole build (issue #3 "loop" feel). */
 const MATERIAL_GATHER_BUDGET_MS = 120_000;
 /** In a team the others may be waiting for this bot: no search for one material goes on longer. */
@@ -464,6 +472,49 @@ export class BuildService {
     for (const r of stuck) this.scaffolds.record(r.x, r.y, r.z, r.name);
     session.reclaimed += cleared;
     return cleared > 0;
+  }
+
+  /**
+   * Looks into the containers around, once in a build. That takes a while: a bot that has everything with it
+   * does it only when something runs out, and then goes to those it saw at the beginning too.
+   */
+  private async lookAround(token: TaskToken): Promise<void> {
+    const { session, runtime } = this;
+    if (!session || session.looked || isCreativeMode(this.instance.bot)) return;
+    const { phase, label } = runtime;
+    this.setPhase("acquiring", "marking nearby storage…");
+    this.stock.tryAllAgain();
+    try {
+      await scanNearbyStorage(
+        this.instance,
+        this.stock,
+        { radius: STORAGE_RADIUS, maxContainers: 24, budgetMs: 60_000, also: session.containers },
+        token,
+        (l) => this.setActivity(l)
+      );
+      this.lastScanAt = Date.now();
+    } catch (e) {
+      if (token.cancelled) throw e;
+    }
+    session.looked = true;
+    if (session.begun) this.setPhase(phase, label);
+  }
+
+  /** Something to climb and bridge with from the containers around. */
+  private async fetchTemporary(token: TaskToken): Promise<boolean> {
+    const { bot, config } = this.instance;
+    if (!bot || isCreativeMode(bot)) return false;
+    const names = config.movement.scaffoldBlocks.filter((n) => !config.inventory.bannedItems?.includes(n));
+    await this.lookAround(token);
+    if (this.stock.stockOf(names) <= 0) return false;
+    if (bot.inventory.emptySlotCount() < 1) await makeInventoryRoom(this.instance, this.stock, new Set(names), 1, token, (l) => this.setActivity(l));
+    return (await fetchFromStorage(this.instance, this.stock, names, TEMPORARY_STACK, token, (l) => this.setActivity(l))) > 0;
+  }
+
+  /** The build needs nothing that is not in the bag; bots that build together share theirs. */
+  private allInTheBag(need: Map<string, number>, team: BuildTeam | null): boolean {
+    const crew = team ? team.memberIds.map((id) => services.get(id)) : [this];
+    return [...need].every(([name, n]) => crew.reduce((left, s) => left - (s?.countHaveItem([...new Set([...itemNameForBlock(name), name])]) ?? 0), n) <= 0);
   }
 
   /** Picks up what was just dug. */
@@ -1085,6 +1136,8 @@ export class BuildService {
         reclaimed: 0,
         reclaimedAt: -1,
         saidNoTemp: false,
+        looked: false,
+        containers: [],
         dimension: this.instance.runtime.dimension,
         ...(sameSession ? this.session : {}),
         schematicId: opts.schematicId,
@@ -1135,24 +1188,15 @@ export class BuildService {
 
       this.scaffolds.needs = (item) => [...needLedger].reduce((sum, [name, n]) => (n > 0 && itemNameForBlock(name).includes(item) ? sum + n : sum), 0);
 
-      if (!creative && !session.begun) {
+      // blocks that only stand the wrong way round give their item back
+      const toGet = new Map([...needLedger].map(([n, c]) => [n, c - (comesBack.get(n) ?? 0)]));
+      if (!creative && !session.begun && (team?.materials === "ok" || this.allInTheBag(toGet, team))) {
+        // it can begin at once, and looks into the chests when something runs out
+        session.containers = containersAround(this.instance.bot!, STORAGE_RADIUS);
+        if (team) team.materials = "ok";
+      } else if (!creative && !session.begun) {
         // mark nearby storage so chest stock counts as available material
-        this.setPhase("acquiring", "marking nearby storage…");
-        this.stock.tryAllAgain();
-        try {
-          await scanNearbyStorage(
-            this.instance,
-            this.stock,
-            { radius: 32, maxContainers: 24, budgetMs: 60_000 },
-            token,
-            (label) => this.setActivity(label)
-          );
-          this.lastScanAt = Date.now();
-        } catch (e) {
-          if (token.cancelled) throw e;
-        }
-        // blocks that only stand the wrong way round give their item back
-        const toGet = new Map([...needLedger].map(([n, c]) => [n, c - (comesBack.get(n) ?? 0)]));
+        await this.lookAround(token);
         this.refreshMaterialsFromLedger(toGet, true);
 
         // a team collects strip by strip, else every bot would fetch the material for all of it
@@ -1191,27 +1235,39 @@ export class BuildService {
       // The pathfinder bridges with blocks of its own; they are temporary too. Taken from the world, not
       // from the place call: that one reports a failure when the server confirms late.
       const trackedBot = this.instance.bot!;
+      /** cells it has just clicked, and with what: whoever stands beside them, that block is the bot's own */
+      const bridged = new Map<string, { name: string; at: number }>();
       const trackPlaced = (old: Block | null, now: Block | null) => {
         if (!now || !old || old.boundingBox !== "empty") return;
         const name = nameOf(trackedBot, now);
-        if (trackedBot.heldItem?.name !== name || !this.instance.config.movement.scaffoldBlocks.includes(name)) return;
+        if (!this.instance.config.movement.scaffoldBlocks.includes(name)) return;
         const { x, y, z } = now.position;
+        const click = bridged.get(cellKey(now.position));
+        const own = click?.name === name && Date.now() - click.at < 5_000;
+        if (own) bridged.delete(cellKey(now.position));
+        else if (trackedBot.heldItem?.name !== name) return;
         if (placeDist(trackedBot, x + 0.5, y + 0.5, z + 0.5) > 6) return;
         // a dirt or cobblestone block of the structure itself
         if (this.scaffolds.plannedName(x, y, z) === name) return;
         // somebody else may have put it there
-        const others = Object.values(trackedBot.players).some(
-          (p) =>
-            p.entity &&
-            p.entity !== trackedBot.entity &&
-            p.entity.position.distanceTo(now.position) < 7 &&
-            !this.isTeammate(p.username)
-        );
+        const others =
+          !own &&
+          Object.values(trackedBot.players).some(
+            (p) =>
+              p.entity &&
+              p.entity !== trackedBot.entity &&
+              p.entity.position.distanceTo(now.position) < 7 &&
+              !this.isTeammate(p.username)
+          );
         if (!others && (!team || team.claimTemp(this.instance.config.id, x, y, z))) this.scaffolds.record(x, y, z, name);
       };
       trackedBot.on("blockUpdate", trackPlaced);
       guardStructure(trackedBot, this.scaffolds);
-      const freePlacing = guardRoutePlacing(trackedBot, (name) => this.instance.config.movement.scaffoldBlocks.includes(name));
+      const freePlacing = guardRoutePlacing(
+        trackedBot,
+        (name) => this.instance.config.movement.scaffoldBlocks.includes(name),
+        (cell, name) => bridged.set(cellKey(cell), { name, at: Date.now() })
+      );
       stopTracking = () => {
         freePlacing();
         trackedBot.removeListener("blockUpdate", trackPlaced);
@@ -2046,7 +2102,8 @@ export class BuildService {
       cancelCheck();
       const now = Date.now();
       const window = watchdog.stalls > 0 ? STALL_RECOVERY_MS : STALL_MS;
-      if (now - watchdog.lastProgressAt < window) return;
+      // a round past the chests is no standstill
+      if (now - Math.max(watchdog.lastProgressAt, this.lastScanAt ?? 0) < window) return;
       watchdog.lastProgressAt = now; // new window per recovery step
       watchdog.stalls++;
       const stepLabel =
@@ -2227,7 +2284,7 @@ export class BuildService {
       });
       next.noTemp = !next.done && this.scaffolds.lacked > lacked;
       if (next.noTemp) {
-        if (await this.reclaim(token)) continue;
+        if ((await this.reclaim(token)) || (await this.fetchTemporary(token))) continue;
         if (this.session && !this.session.saidNoTemp) {
           this.session.saidNoTemp = true;
           this.log().warn("No temporary blocks", `to climb and bridge with, the bot needs ${this.temporaryNames()}`);
@@ -2376,6 +2433,7 @@ export class BuildService {
     const names = itemNameForBlock(job.name);
     const remainingNeed = Math.max(1, Math.min(needLedger.get(job.name) ?? 1, 256));
 
+    await this.lookAround(token);
     if (this.stock.stockOf(names) > 0) {
       const bot = this.instance.bot;
       if (bot && bot.inventory.emptySlotCount() < 2) {
@@ -2485,6 +2543,7 @@ export class BuildService {
     }
 
     // one storage round for the blocks that come next, not a walk per material (issue #19)
+    if (countAll() <= before) await this.lookAround(token);
     if (this.stock.stockOf(allNames) > 0) {
       if (bot.inventory.emptySlotCount() < 2) {
         await makeInventoryRoom(this.instance, this.stock, allNames, 3, token, (l) => this.setActivity(l));
