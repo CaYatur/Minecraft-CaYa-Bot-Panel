@@ -1267,7 +1267,10 @@ export class BuildService {
       const freePlacing = guardRoutePlacing(
         trackedBot,
         (name) => this.instance.config.movement.scaffoldBlocks.includes(name),
-        (cell, name) => bridged.set(cellKey(cell), { name, at: Date.now() })
+        (cell, name) => {
+          bridged.set(cellKey(cell), { name, at: Date.now() });
+          this.scaffolds.expect(cell.x, cell.y, cell.z, name);
+        }
       );
       stopTracking = () => {
         freePlacing();

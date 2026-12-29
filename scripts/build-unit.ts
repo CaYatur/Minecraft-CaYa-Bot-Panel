@@ -593,6 +593,30 @@ async function temporaryBlocks() {
       assert("a block the route finder put down goes away again, also while somebody stands beside it", was === "dirt" && w.get(1, 64, 1).name === "air" && !w.wrong(plan).length, `${was} ${w.get(1, 64, 1).name} ${say(w)}`);
       assert("the block that player put down stays", w.get(3, 64, 1).name === "dirt", w.get(3, 64, 1).name);
     })(),
+    // a zombie comes between the click and the answer of the server: once with the route finder's block, once with the bot's own tower
+    ...[false, true].map(async (tower) => {
+      const plan = tower ? pole(0) : [0, 2, 4, 6].map((dx): PlannedBlock => ({ dx, dy: 0, dz: 0, name: "stone_bricks" }));
+      const w = fakeWorld({ items: { stone_bricks: plan.length, dirt: 8 }, latency: 150 });
+      let fought = 0;
+      const fight = () => {
+        fought++;
+        w.instance.tasks.enqueue({ type: "defend", label: "self-defense: zombie", priority: 80, params: {}, requeueOnPreempt: false }, () => () => new Promise((r) => setTimeout(r, 300)));
+      };
+      const place = w.bot._genericPlace;
+      w.bot._genericPlace = async (...args) => {
+        if (w.bot.heldItem?.name === "dirt" && !fought) setTimeout(fight, 20);
+        return place(...args);
+      };
+      const bridge = runInThisContext("(async (bot, dirt, ground, up) => { await bot.equip(dirt, 'hand'); await bot.placeBlock(ground, up); })", { filename: "mineflayer-pathfinder.js" }) as (...args: unknown[]) => Promise<void>;
+      let bridged: Promise<void> | null = tower ? Promise.resolve() : null;
+      w.bot.on("blockUpdate", () => {
+        bridged ??= sleep(1).then(() => bridge(w.bot, w.bot.inventory.items().find((i) => i.name === "dirt"), w.bot.blockAt(new Vec3(1, 63, 1)), new Vec3(0, 1, 0)));
+      });
+      w.order(plan);
+      await w.finish(60_000);
+      await bridged;
+      assert(`a temporary block that lands after the build was interrupted is taken away too (${tower ? "tower" : "bridge"})`, fought === 1 && w.bag.get("dirt") === 8 && !w.wrong(plan).length, `${fought} ${say(w)}`);
+    }),
     // somebody stands there for a while
     (async () => {
       let busy = 6;

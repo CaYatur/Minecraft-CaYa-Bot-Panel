@@ -1061,6 +1061,7 @@ async function placeTemporary(instance: BotInstance, cell: Vec3, token: TaskToke
     if (!waysTo(bot, cell, item.name).length) return false;
     const how = (await comeToClick(instance, want, {}, token, scaffolds)) ?? ((await comeToBlind(instance, cell, token, scaffolds)) ? "blind" : null);
     if (!how) return false;
+    scaffolds.expect(cell.x, cell.y, cell.z, item.name);
     const { answer, click } = await press(instance, want, item, {}, how, token);
     if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
     if (answer === "changed") {
@@ -1669,6 +1670,7 @@ export async function climbWithScaffold(
       const cell = v3(fx, fy, fz);
       // a carpet the bot stands on was here before
       const before = bot.blockAt(cell)?.stateId;
+      scaffolds.expect(fx, fy, fz, scaffoldName);
       if (!(await placeUnderFeet(bot, cell, item, token)) && ++misses > 2) break;
       // whatever went in is temporary, unless the build wants exactly that here
       const now = bot.blockAt(cell);
