@@ -6,7 +6,8 @@ import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
 import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { ChestStockIndex } from "../server/src/modules/build/stock";
-import { findStand, isShutIn, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { findStand, isShutIn, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { pickUpAround } from "../server/src/modules/build/drops";
 import * as path from "path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -149,6 +150,10 @@ function towers() {
   assert("only when there is no other place", typeof inPit === "object" && inPit.x === 3 && inPit.y === 0, JSON.stringify(inPit));
   const terrace = findStand(raised((x) => x >= 2), { x: 5, y: 2, z: 0 }, from, undefined, sight);
   assert("a jump down from a terrace is no such thing", typeof terrace === "object" && terrace.x === 3 && terrace.y === 0, JSON.stringify(terrace));
+  const onFoot = [nearestOnFoot(world([]), me, 5, (c) => c.x === 3 || c.z === 4)?.x, nearestOnFoot(world([]), me, 5, (c) => c.x === 6)];
+  assert("the nearest place on foot, and none that is farther than asked for", onFoot[0] === 3 && onFoot[1] === null, JSON.stringify(onFoot));
+  const below = [pit, raised((x) => x >= 2)].map((w) => nearestOnFoot(w, from, 8, (c) => c.y === 0));
+  assert("down a terrace, but not into a pit", below[0] === null && below[1]?.x === 2, JSON.stringify(below));
   assert("and so it is with towers", towerSpots(world([]), target, me, 2, (c) => (c.x > target.x ? 0 : SHAKY)).every((s) => s.x > target.x) && towerSpots(world([]), target, me, 2, () => SHAKY).length === 2);
 
   {
@@ -304,6 +309,28 @@ async function placing() {
   await closeOpened(gate.instance as never, [{ wx: 0, wy: 64, wz: 0, name: "oak_fence_gate", props: { facing: "south", open: false } }], token, new ScaffoldTracker());
   await sleep(250);
   assert("a gate that opens only after the last walk is shut again too", String(gate.get(0, 64, 0).getProperties().open) === "false" && gate.stats.used === 2, `${gate.get(0, 64, 0).getProperties().open} after ${gate.stats.used} clicks`);
+
+  // what was dug lies around: beside the bot, some steps away, on a wall, in a pit, behind a wall, and one that never comes
+  const litter = (items: Record<number, [number, number, number]>, w = fakeWorld()) => {
+    const lying = w.bot.entities as Record<number, { id: number; name: string; position: Vec3 }>;
+    for (const [id, at] of Object.entries(items)) lying[Number(id)] = { id: Number(id), name: "item", position: new Vec3(...at) };
+    w.bot.on("physicsTick", () => {
+      const p = w.bot.entity.position;
+      for (const { id, position: i } of Object.values(lying)) if (id < 9 && Math.abs(i.x - p.x) < 1.4 && Math.abs(i.z - p.z) < 1.4 && i.y > p.y - 0.7 && i.y < p.y + 2.2) delete lying[id];
+    });
+    return { w, left: () => Object.keys(lying).join() };
+  };
+  const site = litter({ 1: [-2, 64, 1.2], 2: [1.6, 64, 0.4], 3: [2.5, 66, 2.5], 4: [-2.5, 62, 5.5], 5: [6.5, 64, 9.5], 9: [1.2, 64, 1.5] });
+  for (const y of [64, 65]) site.w.set(2, y, 2, "stone");
+  for (const y of [62, 63]) site.w.set(-3, y, 5, "air");
+  const began = Date.now();
+  await pickUpAround(site.w.instance as never, token, new ScaffoldTracker(), { steps: 7, maxMs: 8_000 });
+  assert("what was dug is picked up where a few steps lead to it", site.left() === "4,5,9", site.left());
+  assert("and nothing else is waited for", Date.now() - began < 2_500, `${Date.now() - began} ms`);
+  const wrongOne = litter({ 1: [4.5, 64, 4.5] }, fakeWorld({ items: { stone: 4, dirt: 8 } }));
+  wrongOne.w.set(2, 64, 2, "dirt");
+  wrongOne.w.order([{ dx: 2, dy: 0, dz: 2, name: "stone" }]);
+  assert("so it is when a build had to dig", (await wrongOne.w.finish()) && wrongOne.w.get(2, 64, 2).name === "stone" && wrongOne.left() === "", wrongOne.left());
 
   // closed in on all sides, and a walk ends a little beside the middle of a cell
   const shut = server({ items: { oak_log: 4, dirt: 16 } }, (w) => {

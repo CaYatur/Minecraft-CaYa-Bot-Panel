@@ -13,6 +13,7 @@ import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
 import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { comesBack } from "./tools";
+import { pickUpAround, type PickUpOptions } from "./drops";
 import { ChestStockIndex, fetchFromStorage, fetchManyFromStorage, inventorySpaceFor, makeInventoryRoom, remembered, scanNearbyStorage } from "./stock";
 import { withdrawBuildMaterials } from "./storage";
 import { planStage } from "./stage";
@@ -465,10 +466,10 @@ export class BuildService {
     return cleared > 0;
   }
 
-  /** Picks up what temporary blocks left behind. */
-  private async sweepUp(token: TaskToken): Promise<void> {
+  /** Picks up what was just dug. */
+  private async sweepUp(token: TaskToken, opts: Partial<PickUpOptions> = {}): Promise<void> {
     try {
-      await runSmartCollectDrops(this.raw, undefined, 8, token, () => {}, 6_000);
+      await pickUpAround(this.instance, token, this.scaffolds, { steps: 8, maxMs: 6_000, ...opts });
     } catch {
       /* what is out of reach stays */
     }
@@ -1272,6 +1273,7 @@ export class BuildService {
         }
       }
       await cleanup();
+      if (this.runtime.fixedWrong) await this.sweepUp(token);
       // in a team the last one looks once more and shuts the doors
       const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
       // out of a room it had closed the bot may have had to break a wall
@@ -1904,6 +1906,14 @@ export class BuildService {
       return processed;
     };
 
+    /** Places softly whatever comes into reach on the way. */
+    const onWalk = async () => {
+      const t = Date.now();
+      if (t - lastWalkTick < 200) return;
+      lastWalkTick = t;
+      await placeCluster({ stopFirst: false, maxCluster: 3 });
+    };
+
     /** The best of these blocks: from the lowest layer up, or the nearest one. */
     const bestOf = (jobs: BuildJob[]): BuildJob | null => {
       const bot = instance.bot;
@@ -2127,11 +2137,7 @@ export class BuildService {
 
       if (pendingFixSweep) {
         pendingFixSweep = false;
-        try {
-          await runSmartCollectDrops(this.raw, undefined, 7, token, () => {}, 5_000);
-        } catch {
-          /* */
-        }
+        await this.sweepUp(token, { steps: 5, maxMs: 4_000, onTick: onWalk });
       }
 
       if (ctx.team && !ctx.team.forced) {
@@ -2217,13 +2223,7 @@ export class BuildService {
         skipPath: false,
         props: next.block.properties,
         onFixedWrongBlock,
-        // places softly whatever comes into reach on the way
-        onWalk: async () => {
-          const t = Date.now();
-          if (t - lastWalkTick < 200) return;
-          lastWalkTick = t;
-          await placeCluster({ stopFirst: false, maxCluster: 3 });
-        }
+        onWalk
       });
       next.noTemp = !next.done && this.scaffolds.lacked > lacked;
       if (next.noTemp) {
