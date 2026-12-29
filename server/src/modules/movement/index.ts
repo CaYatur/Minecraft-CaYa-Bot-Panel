@@ -1698,7 +1698,9 @@ export async function runFollow(
 
           const d = bot.entity.position.distanceTo(cur.position);
           const pos = bot.entity.position;
-          if (budget > 0 && d <= holdDist + 1.5) {
+          // Caught up. Not right below a player out of reach, where the searches are still getting wider:
+          // started over here, they never came to an end when one took longer than this loop.
+          if (budget > 0 && d <= holdDist + 1.5 && (lastPathStatus === "success" || bot.pathfinder.goal?.isEnd(pos.floored() as never))) {
             budget = 0;
             setSearchBudget(bot, 0);
           }
