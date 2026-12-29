@@ -59,8 +59,8 @@ export interface PhysState {
   depthStrider: number;
   /** the sneak key in the step before; the slow walk starts and ends one step after the key (1.15+) */
   sneakedBefore?: boolean;
-  /** the block that still counts as the ground after a step that ended past its edge (1.20+) */
-  leftBlock?: Column | null;
+  /** the block it stands on, also just after a step that ended past the edge of it (1.20+) */
+  footing?: Column | null;
 }
 type Column = readonly [x: number, z: number];
 export interface GamePhysics {
@@ -294,10 +294,13 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
         const d = (cx + 0.5 - x) ** 2 + (cz + 0.5 - z) ** 2;
         const q = d < near ? blockAt(world, cx, cy, cz) : null;
         if (!q || !q.shapes.length) continue;
-        const [bx, bz] = back ? back(q.name) : [0, 0];
-        const [px, pz] = [x - bx - cx, z - bz - cz];
         // (soul sand beside a full block does not reach up to the feet of somebody who stands on that one)
-        if (rules.keepsGround && !q.shapes.some((b) => Math.abs(cy + b[4] - y) < 1e-5 && b[0] < px + w && b[3] > px - w && b[2] < pz + w && b[5] > pz - w)) continue;
+        if (rules.keepsGround) {
+          const gone = back?.(q.name);
+          const px = x - cx - (gone ? gone[0] : 0);
+          const pz = z - cz - (gone ? gone[1] : 0);
+          if (!q.shapes.some((b) => Math.abs(cy + b[4] - y) < 1e-5 && b[0] < px + w && b[3] > px - w && b[2] < pz + w && b[5] > pz - w)) continue;
+        }
         near = d;
         best = [cx, cz];
       }
@@ -305,14 +308,15 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
   };
   /** How much of the way of a step on this block is left as speed after it. */
   const leftOver = (block: string) => (SLIPPERY[block] ?? 0.6) * 0.91 * (block === "slime_block" ? 0.41568 : slowdown(block));
-  const left = (s: PhysState, world: PhysWorld, back: (block: string) => [x: number, z: number]) => (rules.keepsGround && s.onGround && !carrier(s, world) ? carrier(s, world, back) : null);
+  const footing = (s: PhysState, world: PhysWorld, back: (block: string) => [x: number, z: number]) => (rules.keepsGround && s.onGround ? carrier(s, world) ?? carrier(s, world, back) : null);
 
   /** The block whose surface counts: the one that carries the player (before 1.20 only where there is none under the middle). */
   const ground = (s: PhysState, world: PhysWorld, down: number): PhysBlock | null => {
     const { x, y, z } = s.pos;
+    if (s.onGround && s.footing) return blockAt(world, s.footing[0], y - down, s.footing[1]);
     const under = blockAt(world, x, y - down, z);
-    if (!s.onGround || (!rules.keepsGround && under && under.shapes.length)) return under;
-    const at = carrier(s, world) ?? s.leftBlock;
+    if (!s.onGround || rules.keepsGround || (under && under.shapes.length)) return under;
+    const at = carrier(s, world);
     return at ? blockAt(world, at[0], y - down, at[1]) : under;
   };
   const surface = (s: PhysState, world: PhysWorld, factor: (name: string) => number, wet: boolean): number => {
@@ -454,7 +458,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     s.isCollidedHorizontally = Math.abs(dx - wantX) > 1e-5 || Math.abs(dz - wantZ) > 1e-5;
     s.isCollidedVertically = dy !== wantY;
     s.onGround = s.isCollidedVertically && wantY < 0;
-    s.leftBlock = left(s, world, () => [dx, dz]);
+    s.footing = footing(s, world, () => [dx, dz]);
 
     if (Math.abs(dx - wantX) > 1e-5) vel.x = 0;
     if (Math.abs(dz - wantZ) > 1e-5) vel.z = 0;
@@ -557,7 +561,7 @@ export function installGamePhysics(physics: GamePhysics, attribute: AttributeLib
     if (s.elytraFlying || s.fireworkRocketDuration > 0) return original.call(physics, s, world);
     const { vel } = s;
     // the state is made anew for every step: how far the last one went shows in the speed that is left of it
-    s.leftBlock = left(s, world, (block) => [vel.x / leftOver(block), vel.z / leftOver(block)]);
+    s.footing = footing(s, world, (block) => [vel.x / leftOver(block), vel.z / leftOver(block)]);
     const using = usingItem();
     if (using || (s.control.sprint && tooHungry())) s.control = { ...s.control, sprint: false };
     const depth = wade(s, world);

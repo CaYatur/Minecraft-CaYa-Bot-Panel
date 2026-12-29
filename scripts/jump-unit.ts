@@ -418,7 +418,12 @@ function plans(version: string, want: EngineRules, byLibrary = false) {
   lands("from slabs up to a block", [...row(-4, 0, -1, 0, "oak_slab[type=bottom]"), ...far(4)], [0, -0.5, 0], [4, 0, 0], { x: [4, 10], y: 0 });
   lands("from soul sand", [...row(-4, 0, -1, 0, "soul_sand"), ...far(3)], [0, -0.125, 0], [3, 0, 0], { x: [3, 9], y: 0 });
   lands("from slime", [...row(-4, 0, -1, 0, "slime_block"), ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 });
+  for (const [floor, onto] of [["packed_ice", "packed_ice"], ["blue_ice", "blue_ice"], ["stone", "ice"]] as const)
+    lands(`from ${floor} onto a single block of ${onto}, gap of 3 and up 1`, [...row(-4, 0, -1, 0, floor), [4, 0, 0, onto]], [0, 0, 0], [4, 1, 0], { x: [4, 5], y: 1 });
   lands("a start fixed by the caller", [...run, ...far(3)], [0, 0, 0], [3, 0, 0], { x: [3, 9], y: 0 }, { from: { x: 0.4, y: 64, z: 0.55 } });
+  // half a block higher and beyond a hole: a hop from up there would do, but the bot never gets there
+  const starts = (["packed_ice", "stone"] as const).map((floor) => solve([[0, -1, 0, floor], [-3, -1, 0, "oak_fence"], ...far(4, 0)], [0, 0, 0], [4, 1, 0]).plan?.start);
+  assert("no run-up begins on a post beyond a hole", starts.every((start) => start?.y === 64), JSON.stringify(starts));
 
   // ladders and vines
   const ladder = (x: number, z: number, y0: number, y1: number, facing: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, facing === "vine" ? "vine[east=true]" : `ladder[facing=${facing}]`]);
@@ -843,6 +848,17 @@ async function main() {
       off = await standAt(bot as never, new JumpSolver(bot as never, { x: 4, y: 64, z: 0 }), { x: 6.5, y: 64, z: 0.5 }, { cancelled: () => false });
     });
     assert("and so is a walk to a spot that something stands in front of", off > 0.7 && barred.x > 5.6 && barred.keys.length < 60 && barred.keys.at(-1) === "", `${off} ${barred.x} ${barred.keys.length}`);
+    // vines that hang down to the ground, as in a jungle: a crouch holds on to them
+    const grown: Cell[] = [...row(-3, 6), ...[0, 1, 2].flatMap((y): Cell[] => [[1, y, -1], [1, y, 0, "vine[north=true]"]])];
+    const among = [];
+    for (const [x, to] of [[1.44, 1.91], [1.9, 1.6], [0.6, 1.3], [1.7, 2.4], [0.4, 2.6]] as const) {
+      let left = 9;
+      const { keys } = await run(grown, [x, 0, 0.58], 0, async (bot) => {
+        left = await standAt(bot as never, new JumpSolver(bot as never, { x: Math.floor(x), y: 64, z: 0 }), { x: to, y: 64, z: 0.5 }, { cancelled: () => false }, 0.02);
+      });
+      among.push([left, keys.length]);
+    }
+    assert("nor does it hang in vines on the way", among.every(([left, steps]) => left! < 0.05 && steps! < 80), JSON.stringify(among));
     // the crouch holds it back short of the spot, and on ice it still has the speed it pushed with
     const leaning = [];
     for (const [x, z, to] of [[0.699999988079071, 1.037852831250079, 1.2850000119209293], [0.7, 1.0379, 1.33]] as const) {
@@ -1565,6 +1581,9 @@ async function main() {
     // the block it leans over is near enough to the goal, the cell its middle is in is not
     const over = await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet), row(-6, 0), new Vec3(-1, 64, 0), { at: [1.25, 0, 0.5] });
     assert("a walk that ends on the block it leans over comes to its end", over.there === true && over.secs < 3 && over.x < 1, JSON.stringify(over));
+    // near enough as well, but the bot stands on the low half of a stair: its own cell is one too low
+    const low = await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet), row(0, 1, -1, 0, "stone_brick_stairs[facing=east,half=bottom]"), new Vec3(1, 64, 0), { at: [0.17, -0.5, 0.5] });
+    assert("and so does one that begins half a block below its goal", low.there === true && low.secs < 3, JSON.stringify(low));
     // two or three blocks lost one after the other: it stands there for a long time, and is on another way by then
     const lost = [];
     for (const [cells, to, checked] of [

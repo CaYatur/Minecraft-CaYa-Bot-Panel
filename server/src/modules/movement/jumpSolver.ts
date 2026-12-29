@@ -1055,11 +1055,11 @@ export class JumpSolver {
   /**
    * Key press that brings the bot nearer to a spot on its platform, or null once nothing
    * gets it closer. Every option is tried out first, so it never walks off an edge.
-   * `crouched`: it crouches already and stays so.
+   * `crouched`: it crouches already and stays so. `upright`: it must not crouch.
    */
-  approach(from: { pos: Point; vel: Point; yaw: number }, to: Point, close = 0.004, crouched = false): JumpInput | null {
+  approach(from: { pos: Point; vel: Point; yaw: number }, to: Point, close = 0.004, crouched = false, upright = false): JumpInput | null {
     const off = (p: Point | null) => (p ? Math.hypot(p.x - to.x, p.z - to.z) : Infinity);
-    const still = this.coast(from, null, true);
+    const still = this.coast(from, null, !upright);
     const now = off(still);
     if (!still) return null;
     if (now < close) return null;
@@ -1067,13 +1067,13 @@ export class JumpSolver {
     let best: { k: JumpInput; d: number } | null = null;
     const consider = (a: number, sneak: boolean) => {
       const k: JumpInput = { yaw: snapYaw(from.yaw, Math.atan2(-Math.sin(a), -Math.cos(a))), forward: true, back: false, sprint: false, jump: false, sneak };
-      const r = this.coast(from, k, true, crouched);
+      const r = this.coast(from, k, !upright, crouched);
       return { k, r, d: off(r) };
     };
     // far away: just walk, crouching near the end
     if (now > 0.3) {
       for (const a of [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]) {
-        for (const sneak of now > 0.9 && !crouched ? [false, true] : [true]) {
+        for (const sneak of upright ? [false] : now > 0.9 && !crouched ? [false, true] : [true]) {
           const c = consider(dir + a, sneak);
           if (c.r && c.d < (best?.d ?? now) - 0.005) best = c;
         }
@@ -1082,11 +1082,11 @@ export class JumpSolver {
       return best?.k ?? null;
     }
     // close: one tap straight at it, or two taps that add up to exactly the way left
-    const one = consider(dir, true);
+    const one = consider(dir, !upright);
     best = one.r && one.d < now - 0.002 ? one : null;
     const tap = one.r ? Math.hypot(one.r.x - still.x, one.r.z - still.z) : 0.06;
     for (let i = 0; i < 24; i++) {
-      const c = consider(dir + (i / 24) * 2 * Math.PI, true);
+      const c = consider(dir + (i / 24) * 2 * Math.PI, !upright);
       if (!c.r) continue;
       const d = Math.abs(c.d - tap) + 0.003;
       if (d < Math.min(best?.d ?? Infinity, now - 0.002)) best = { k: c.k, d };
@@ -1534,7 +1534,8 @@ export class JumpSolver {
       const on = this.terrain.platform({ x: s.x, y: s.y, z: s.z }, 0)[0];
       if (!on || Math.abs(on.h - s.y) > 0.6 || Math.abs(on.h - s.y) < 1e-6) return false;
       s.y = on.h;
-      return stands();
+      // (and not beyond a hole, on a post nobody gets onto)
+      return stands() && this.groundAlong(s.x, s.z, r.lip.x, r.lip.z, s.y);
     }
     if (r.stride.hops > 0) return this.groundAlong(s.x, s.z, r.lip.x, r.lip.z, s.y);
     return r.stride.ticks === 0 || this.clearRun(s.x, s.z, r.lip.x, r.lip.z, s.y);
@@ -1986,6 +1987,12 @@ export class JumpSolver {
       (t) => ({ yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: t < 2, sprint: false, jump: false, sneak: t >= 2 }),
       () => ({ yaw: yaw0, forward: false, back: false, sprint: false, jump: false, sneak: false })
     ];
+    // on ice two steps against the slide are not enough, and a crouch lets it slide to the very edge
+    if (this.terrain.under(from.x, from.y, from.z, 0.2, this.stands).kind & Kind.Ice)
+      ways.push(() => {
+        const slides = s.vel.x * from.vx + s.vel.z * from.vz > 0.012 * speed;
+        return { yaw: snapYaw(yaw0, back + Math.PI), forward: false, back: slides, sprint: false, jump: false, sneak: !slides };
+      });
     let best: { inputs: JumpInput[]; path: Point[]; score: number } | null = null;
     for (const w of ways) {
       s.pos.set(from.x, from.y, from.z);

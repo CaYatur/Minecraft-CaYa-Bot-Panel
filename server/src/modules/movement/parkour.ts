@@ -2044,7 +2044,7 @@ function ownBlock(bot: Bot): Vec3 | null {
 
 /**
  * A goal counts as reached from the cell the middle of the bot is in. From the block it leans over the way
- * there may be empty, and nothing moved the bot then: the step back onto that block is still to make.
+ * there may be empty, and nothing moved the bot then: the step (back) onto that block is still to make.
  */
 function* ontoBlock(search: ReturnType<Bot["pathfinder"]["getPathFromTo"]>, own: Vec3): ReturnType<Bot["pathfinder"]["getPathFromTo"]> {
   for (const found of search) {
@@ -3173,9 +3173,14 @@ export function installParkourKick(instance: BotInstance): void {
   // shorter than it is, and a bridge begin with a block against nothing.
   const pathFrom = bot.pathfinder.getPathFromTo.bind(bot.pathfinder);
   bot.pathfinder.getPathFromTo = (movements, from, goal, options) => {
-    const own = from && from === bot.entity?.position ? (ownBlock(bot) ?? underHop(bot)) : null;
+    if (!from || from !== bot.entity?.position) return pathFrom(movements, from, goal, options);
+    const own = ownBlock(bot) ?? underHop(bot);
     const search = pathFrom(movements, own ?? from, goal, options);
-    return own && own.floored().xzDistanceTo(from!.floored()) > 0 ? ontoBlock(search, own) : search;
+    const cell = from.floored();
+    if (own && own.floored().xzDistanceTo(cell) > 0) return ontoBlock(search, own);
+    // On a slab, a stair or in a hop the way begins in the cell above the bot's: there the goal may be reached already.
+    const unended = (goal as { entity?: unknown }).entity === undefined && !goal.isEnd(cell as never);
+    return unended ? ontoBlock(search, own ?? new Vec3(cell.x + 0.5, from.y, cell.z + 0.5)) : search;
   };
   /**
    * Pathfinder ends a walk by taking the speed away, also in the air. Where the server checks every

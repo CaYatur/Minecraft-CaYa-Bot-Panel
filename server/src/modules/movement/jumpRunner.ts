@@ -86,9 +86,14 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
     help();
     const moved = bot.entity.position.distanceTo(last);
     last = bot.entity.position.clone();
-    if (!bot.entity.onGround) return false;
+    if (!bot.entity.onGround) {
+      if (hangs(bot, solver.terrain)) press(bot, null), idle++;
+      return idle >= 10;
+    }
     const crouched = bot.getControlState("sneak");
-    const k = solver.approach(now(bot), to, close, crouched);
+    // Where vines reach down to the ground, who crouches holds on to them and does not stand any more.
+    const upright = [0, 0.25, 0.5, 0.75, 1].some((part) => solver.terrain.hangs(last.x + (to.x - last.x) * part, part < 1 ? last.y : to.y, last.z + (to.z - last.z) * part)) && !slidesOff(bot);
+    const k = solver.approach(now(bot), to, close, crouched, upright);
     if (k) {
       quiet = 0;
       // something is in the way that the plan does not know of
@@ -98,7 +103,7 @@ export async function standAt(bot: Bot, solver: JumpSolver, to: Point, hooks: Ru
       press(bot, k.sneak === crouched ? k : { ...k, forward: false });
       return false;
     }
-    press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: true });
+    press(bot, { yaw: bot.entity.yaw, forward: false, back: false, sprint: false, jump: false, sneak: !upright });
     return slow(bot) && ++quiet >= 2;
   });
   if (why === "stopped") return Infinity;
