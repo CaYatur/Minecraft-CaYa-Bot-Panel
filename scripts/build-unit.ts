@@ -759,6 +759,68 @@ async function stock() {
   await w.finish();
   assert("the build takes its planks from the chest", inside === 8 && w.service.getRuntime().phase === "done" && !w.wrong(hut).length, `${inside} ${w.service.getRuntime().label}`);
   assert("others hear what is left in it", JSON.stringify(told[told.length - 1]!.items) === JSON.stringify(planks(8)), JSON.stringify(told));
+
+  // the bot looks into the chests around when something is missing, now or later
+  const pole: PlannedBlock[] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((dy) => ({ dx: 0, dy, dz: 0, name: "stone_bricks" }));
+  const beside = (inside: Record<string, number>, items: Record<string, number>, at = new Vec3(5, 64, 9)) => {
+    const w = fakeWorld({ items });
+    const box = { opened: 0, inside };
+    w.set(at.x, at.y, at.z, "chest");
+    Object.assign(w.bot, {
+      findBlocks: ({ maxDistance }: { maxDistance: number }) => (w.bot.entity.position.distanceTo(at) <= maxDistance ? [at] : []),
+      openContainer: async () => {
+        box.opened++;
+        return {
+          containerItems: () => Object.entries(inside).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, type: w.bot.registry.itemsByName[name].id })),
+          items: () => w.bot.inventory.items(),
+          emptySlotCount: () => 30,
+          withdraw: async (type: number, _meta: null, n: number) => {
+            const { name } = w.bot.registry.items[type];
+            inside[name]! -= n;
+            w.bag.set(name, (w.bag.get(name) ?? 0) + n);
+          },
+          close() {}
+        };
+      }
+    });
+    const end = async (plan: PlannedBlock[]) => {
+      w.order(plan);
+      await w.finish(60_000);
+      const { phase, label, error } = w.service.getRuntime();
+      return { done: phase === "done" && !w.wrong(plan).length, say: `${phase}: ${label} / ${error} / opened ${box.opened} / left ${JSON.stringify(inside)}` };
+    };
+    return { w, box, end };
+  };
+  await Promise.all([
+    (async () => {
+      const { box, end } = beside({ oak_planks: 64 }, { oak_planks: 32, dirt: 4 });
+      const { done, say } = await end(hut);
+      assert("a bot with everything in its bag begins without a look into the chests", done && box.opened === 0, say);
+    })(),
+    (async () => {
+      const { box, end } = beside({ glass: 3 }, { oak_planks: 32 });
+      const { done, say } = await end([...hut.filter((b) => b.dy === 0), { dx: 1, dy: 0, dz: 5, name: "glass" }]);
+      assert("one kind that is not in the bag comes from the chest", done && box.inside.glass === 2, say);
+    })(),
+    (async () => {
+      const { w, box, end } = beside({ oak_planks: 64 }, { oak_planks: 32 });
+      // some of it is lost on the way
+      w.bot.on("blockUpdate", () => w.stats.placed === 12 && w.bag.set("oak_planks", Math.min(5, w.bag.get("oak_planks")!)));
+      const { done, say } = await end(hut);
+      assert("what gets lost on the way is looked for in the chests then", done && box.inside.oak_planks! < 64, say);
+    })(),
+    (async () => {
+      const { w, end } = beside({ oak_planks: 64 }, { oak_planks: 32 }, new Vec3(-30, 64, 9));
+      w.bot.on("blockUpdate", () => w.stats.placed === 12 && w.bag.set("oak_planks", Math.min(5, w.bag.get("oak_planks")!)));
+      const { done, say } = await end(hut.map((b) => ({ ...b, dx: b.dx + 12 })));
+      assert("also in one that was near where the bot began only", done, say);
+    })(),
+    (async () => {
+      const { box, end } = beside({ dirt: 40, cobblestone: 7 }, { stone_bricks: 9 });
+      const { done, say } = await end(pole);
+      assert("without blocks to climb with it fetches some from the chest", done && box.inside.dirt === 0 && box.inside.cobblestone === 7, say);
+    })()
+  ]);
 }
 
 /** A hungry bot eats while it builds: the server lets it eat only while the food stays in the hand. */
