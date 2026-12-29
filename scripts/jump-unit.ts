@@ -10,7 +10,8 @@ import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
 import { JumpRouter, safeFall } from "../server/src/modules/movement/jumpRoute";
 import { halt, playPlan, standAt, takePlannedJump, think, travelByJumps } from "../server/src/modules/movement/jumpRunner";
 import { canSprint, JumpSolver, rulesOfEngine, slowOnSoftGround, snapYaw, type EngineRules, type JumpPlan, type Moving, type SolveOptions } from "../server/src/modules/movement/jumpSolver";
-import { dropPath, executeGapJump, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack } from "../server/src/modules/movement/parkour";
+import { dropPath, executeGapJump, groundGoesOn, installParkourKick, patchMovementsForTurningLadders, planBackShift, pruneJumpsOnThinTops, sneakBack, tryJumpAcrossToPlayer } from "../server/src/modules/movement/parkour";
+import { Patience } from "../server/src/modules/movement/patience";
 import { runFollow } from "../server/src/modules/movement";
 import { installGamePhysics } from "../server/src/core/gamePhysics";
 import { compatInfoFor } from "../server/src/core/protocolCompat";
@@ -48,6 +49,10 @@ class Blocks {
   private readonly made = new Map<string, unknown>();
   constructor(cells: Cell[]) {
     for (const [x, y, z, s] of cells) this.spec.set(`${x},${y + 64},${z}`, s ?? "stone");
+  }
+  put([x, y, z, s]: Cell) {
+    this.spec.set(`${x},${y + 64},${z}`, s ?? "stone");
+    this.made.delete(`${x},${y + 64},${z}`);
   }
   at(p: { x: number; y: number; z: number }) {
     const x = Math.floor(p.x);
@@ -98,6 +103,7 @@ function botIn(cells: Cell[], at: [number, number, number]) {
     world: { getBlock: (p: Vec3) => world.at(p) },
     blockAt: (p: Vec3) => world.at(p),
     physics,
+    scene: world,
     lastStep,
     clearControlStates() {}, setControlState() {}
   });
@@ -844,6 +850,187 @@ async function main() {
       return bot.entity.position.x;
     };
     assert("a stop at the edge of a block does not push the bot off it", stopAt([[0, -1, 0]]) === 1.2 && stopAt([[0, -1, 0], [1, -1, 0]]) === 1.5);
+  }
+
+  {
+    // The player stands where no way leads: on a tower. The searches get rarer, the answer to a change does not.
+    const { prototype: search } = require("mineflayer-pathfinder/lib/astar") as { prototype: { compute(): { status: string } } };
+    const compute = search.compute;
+    const plain = [-3, -2, -1, 0, 1, 2, 3].flatMap((z) => row(-3, 12, -1, z));
+    const tower = (high: number) => Array.from({ length: high }, (_, y): Cell => [8, y, 0]);
+    /** Follows for `secs`; `then` happens at `at` seconds, `off` says how long the bot took to move after it. */
+    const below = async (cells: Cell[], high: number, secs: number, at = 99, then?: (bot: ReturnType<typeof botIn>, player: { position: Vec3 }) => void, each?: (now: number, player: { position: Vec3 }) => void) => {
+      const bot = botIn(cells, [0.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      const player = { position: new Vec3(8.5, 64 + high, 0.5), velocity: new Vec3(0, 0, 0), onGround: true, height: 1.8 };
+      Object.assign(bot, { players: { runner: { entity: player } } });
+      const out = { began: [] as number[], pauses: [] as number[], from: 99, x: 0, off: -1 };
+      let now = 0;
+      const seen = new Set<object>();
+      search.compute = function (this: object) {
+        if (!seen.has(this)) out.began.push(now);
+        seen.add(this);
+        return compute.call(this);
+      };
+      const quiet = () => {};
+      const debug = (what: string, more = "") => {
+        const pause = /next look in (\d+) s/.exec(more)?.[1];
+        if (!pause) return;
+        out.pauses.push(+pause);
+        out.from = Math.min(out.from, live.entity.position.x);
+      };
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug, info: quiet, warn: quiet }) } as never;
+      const token = { cancelled: false };
+      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet);
+      let rest = bot.entity.position;
+      for (let t = 0; t < secs * 20; t++) {
+        now = t / 20;
+        each?.(now, player);
+        if (now === at) {
+          rest = live.entity.position.clone();
+          then?.(bot, player);
+        }
+        tick();
+        if (now >= at && out.off < 0 && live.entity.position.distanceTo(rest) > 0.1) out.off = +(now - at).toFixed(2);
+        live.emit("physicsTick");
+        mock.timers.tick(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      token.cancelled = true;
+      for (let t = 0; t < 20; t++) {
+        mock.timers.tick(50);
+        await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      mock.timers.reset();
+      search.compute = compute;
+      return { ...out, x: +live.entity.position.x.toFixed(2) };
+    };
+    const place = (cell: Cell) => (b: ReturnType<typeof botIn>) => {
+      const at = new Vec3(cell[0], cell[1] + 64, cell[2]);
+      const was = b.blockAt(at);
+      (b as unknown as { scene: Blocks }).scene.put(cell);
+      (b as unknown as EventEmitter).emit("blockUpdate", was, b.blockAt(at));
+    };
+    const scene = [...plain, ...tower(2)];
+    const grown = "1,2,4,8";
+    const still = await below(scene, 2, 45, 44.5);
+    assert("below a player who cannot be reached the searches get rarer", still.pauses.slice(0, 5).join() === `${grown},8` && still.off < 0, JSON.stringify(still));
+    assert("but only at the place nearest to them", still.from > 7 && still.began.filter((t) => t < 3).length > 6, JSON.stringify(still));
+    const step = await below(scene, 2, 28, 22, (_, p) => p.position.set(9.5, 64, 0.5));
+    assert("a step of the player to a place that can be reached is answered within a second", step.pauses.join() === `${grown},8` && step.off >= 0 && step.off <= 1.2 && step.x > 8.7, JSON.stringify(step));
+    const away = await below([...plain, ...tower(4)], 4, 28, 22, (_, p) => p.position.set(10.5, 64, 2.5));
+    assert("a player who goes further away is followed at once", away.off >= 0 && away.off <= 0.3 && away.x > 9, JSON.stringify(away));
+    const stair = await below(scene, 2, 28, 22, place([7, 0, 0]));
+    assert("a new way beside them is taken at once", stair.off >= 0 && stair.off <= 0.4 && stair.x > 7.9, JSON.stringify(stair));
+    const moved = await below(scene, 2, 24, 22, (b) => {
+      b.entity.position = new Vec3(3.5, 64, 2.5);
+      (b as unknown as EventEmitter).emit("caya_teleported");
+    });
+    assert("a teleported bot looks at once", moved.began.some((t) => t >= 22 && t < 22.4) && moved.x > 7, JSON.stringify(moved));
+    const roof = [...plain, ...[-1, 0, 1].flatMap((z) => [...row(8, 14, 0, z), ...row(8, 14, 1, z)])];
+    const busy = await below(roof, 2, 30, 99, undefined, (now, p) => p.position.set(Math.floor(now / 2) % 2 ? 13.5 : 8.5, 66, 0.5));
+    assert("a player who walks about up there does not make the bot slow", Math.max(...busy.pauses) <= 2, JSON.stringify(busy));
+  }
+
+  {
+    // the same rules one by one
+    let now = 0;
+    const p = new Patience(() => now);
+    const [bot, player] = [new Vec3(0.5, 64, 0.5), new Vec3(4.5, 68, 0.5)];
+    const block = (name: string, x = 4, y = 67) => Object.assign(Block.fromStateId(registry.blocksByName[name].defaultState, 0), { position: new Vec3(x, y, 0) });
+    const round = (guess = 5) => {
+      p.aim(player, true);
+      now += 100;
+      return p.rest(bot, player, guess);
+    };
+    const wait = (ms: number, b = bot, q = player) => {
+      now += ms;
+      return p.next(b, q);
+    };
+    const grow = [round(), wait(900), wait(200), round(), wait(1900), wait(200), round(), wait(4100), round(), wait(8100), round()];
+    assert("the pauses are 1, 2, 4 and 8 seconds", grow.join() === "1,wait,round,2,wait,round,4,round,8,round,8", grow.join());
+    assert("a search called off starts none", (p.aim(player, true), !new Patience().resting) && wait(100) === "wait" && wait(100, bot.offset(2, 0, 0)) === "round" && !p.resting && round() === 1, String(p.resting));
+    p.wake();
+    round();
+    p.blockChanged(block("stone"), block("cobblestone"), [bot, player]);
+    p.blockChanged(block("air"), block("short_grass"), [bot, player]);
+    p.blockChanged(block("air", 30), block("stone", 30), [bot, player]);
+    const same = wait(200);
+    p.blockChanged(block("air"), block("stone"), [bot, player]);
+    assert("only a block near them that is walked differently ends it", same === "wait" && wait(50) === "round" && round() === 1);
+    p.wake();
+    p.aim(player, true);
+    now += 50;
+    p.blockChanged(block("stone"), block("air"), [bot, player]);
+    now += 50;
+    assert("no pause when that happened during the search", p.rest(bot, player, 5) === 0 && !p.resting && round() === 1);
+    p.wake();
+    const near = [round(3), round(3), round(3)];
+    p.wake();
+    assert("nor while the best guess leads nearer, unless the bot got nowhere with it", near.join() === "0,1,2" && (p.aim(player, true), p.rest(bot.offset(2, 0, 0), player, 2) === 0), near.join());
+    round();
+    wait(1100);
+    round(); // two seconds
+    const stepped = player.offset(1, 0, 0);
+    const small = [wait(300, bot, stepped), wait(800, bot, stepped), wait(300, bot, stepped), wait(300, bot, player.offset(0, 0, 3.5))];
+    assert("a step of the player gets one quick look, a longer way a new round", small.join() === "wait,look,wait,round", small.join());
+  }
+
+  {
+    // The player stands a few blocks on. Is there a gap to jump, or ground to walk on?
+    const hop = async (cells: Cell[], player: [number, number, number]) => {
+      const bot = botIn(cells, [-0.5, 0, 0.5]);
+      const { live, tick } = alive(bot);
+      pathfinder(bot as never);
+      for (let i = 0; i < 3; i++) tick();
+      const quiet = () => {};
+      const instance = { bot, status: "online", controlEpoch: 0, config: { movement: {} }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
+      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      let jumped: boolean | undefined;
+      const to = { position: { x: player[0] + 0.5, y: player[1] + 64, z: player[2] + 0.5 } };
+      const work = tryJumpAcrossToPlayer(instance, to, { cancelled: false } as never, quiet, { force: true }).then((r) => (jumped = r));
+      let low = 0;
+      for (let t = 0, rest = 0; t < 500 && rest < 15; t++) {
+        tick();
+        if (jumped !== undefined) rest++;
+        low = Math.min(low, live.entity.position.y - 64);
+        live.emit("physicsTick");
+        mock.timers.tick(50);
+        for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
+      }
+      await work;
+      mock.timers.reset();
+      return { jumped, low, x: +live.entity.position.x.toFixed(2) };
+    };
+    const lawn = (x0: number, x1: number, y = -1, z1 = 1) => Array.from({ length: z1 + 2 }, (_, i) => row(x0, x1, y, i - 1, "grass_block")).flat();
+    const stayed = (r: { jumped?: boolean; x: number }) => r.jumped === false && r.x === -0.5;
+    const meadow = await hop([...lawn(-4, 4), [0, 0, 0, "short_grass"], [1, 0, 0, "poppy"], [2, 0, 0, "torch"]], [4, 0, 0]);
+    const slope = await hop([...lawn(-4, 0), ...lawn(1, 5, -2, 3)], [4, -1, 2]);
+    assert("no run-up where the ground goes on: over grass and flowers, or a step down", stayed(meadow) && stayed(slope), JSON.stringify([meadow, slope]));
+    const goesOn = (cells: Cell[], to: [number, number, number]) => groundGoesOn(botIn(cells, [0.5, 0, 0.5]) as never, { x: 0.5, y: 64, z: 0.5 }, { x: to[0], y: to[1] + 64, z: to[2] });
+    const flat = lawn(-4, 5);
+    const pit = (deep: number) => [...lawn(-4, 1), ...lawn(2, 2, -1 - deep), ...lawn(3, 5)];
+    const ground = [goesOn(flat, [4, 0, 0]), goesOn([...flat, [2, 0, 0, "short_grass"]], [4, 0, 0]), goesOn(pit(1), [4, 0, 0]), goesOn([...lawn(-4, 1), ...lawn(2, 5, -3)], [4, -2, 0])];
+    const holes = [goesOn(pit(2), [4, 0, 0]), goesOn(pit(40), [4, 0, 0]), goesOn([...flat, [2, 0, 0, "oak_fence"]], [4, 0, 0]), goesOn([...flat, [2, 0, 0], [2, 1, 0]], [4, 0, 0])];
+    assert("ground goes on over a shallow hole and down a ledge, not over a pit, a fence or a wall", ground.every(Boolean) && !holes.some(Boolean), JSON.stringify([ground, holes]));
+    const gaps = [];
+    for (const [free, plant] of [[2, "short_grass"], [3, "short_grass"], [3, "snow[layers=1]"]] as const)
+      gaps.push(await hop([...lawn(-5, 0), ...lawn(free + 1, free + 6), [0, 0, 0, plant], [free + 1, 0, 0, plant], [free + 2, 0, 0, plant]], [free + 3, 0, 0]));
+    assert("a real gap is jumped, whatever grows at its edges", gaps.every((r, i) => r.jumped === true && r.low === 0 && r.x > [2, 3, 3][i]! + 0.7), JSON.stringify(gaps));
+    // below 1.20 or so the thin snow cover counts as a block, though it has no body
+    const [now, blocks, makes] = [VERSION, registry, Block];
+    VERSION = "1.16.5";
+    registry = require("prismarine-registry")(VERSION);
+    Block = require("prismarine-block")(registry);
+    const covered = (x0: number, x1: number) => [...lawn(x0, x1), ...[-1, 0, 1].flatMap((z) => row(x0, x1, 0, z, "snow[layers=1]"))];
+    const winter = await hop([...covered(-5, 0), ...covered(4, 9)], [6, 0, 0]);
+    [VERSION, registry, Block] = [now, blocks, makes];
+    assert("the same in thin snow on an older version", winter.jumped === true && winter.low === 0 && winter.x > 3.7, JSON.stringify(winter));
+    const short = await hop([...row(-5, 0), ...row(3, 4)], [4, 0, 0]);
+    assert("and onto a landing two deep without running off its end", short.jumped === true && short.low === 0 && short.x > 2.7 && short.x < 5.3, JSON.stringify(short));
   }
 
   {
