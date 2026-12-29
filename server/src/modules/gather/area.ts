@@ -6,6 +6,7 @@ import { PRIORITY, type ProgressFn, type TaskToken } from "../../core/TaskQueue"
 import { boundedOp, digCancelable, partOfBuild } from "../build/place";
 import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
+import { holdAgainstCurrent } from "../movement/current";
 import { canGetDrop, ensureToolFor, hasOpenSide, lavaBeside, safeUnder, toolToMake } from "./mine";
 import { isNaturalGround, runSmartCollectDrops } from "./smartGather";
 
@@ -25,6 +26,8 @@ export const MAX_SIDE = 128;
 export const MAX_CELLS = 32_768;
 const BAND = 3;
 const REACH = 4.3;
+/** so many blocks are dug in the water before the bot gathers up what came of them */
+const AFLOAT = 20;
 /** things in them would lie about, or a trap would go off */
 const KEEP = /chest|barrel|shulker_box|hopper|furnace|smoker|dispenser|dropper|crafter|brewing_stand|spawner|vault|^tnt$|^bedrock$|portal|_bed$|decorated_pot/;
 
@@ -172,6 +175,7 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
   const tell = () => report({ done: Math.min(dug, total), total: Math.max(total, dug), label: `area: ${dug} dug` });
   tell();
 
+  const wet = () => Boolean((bot.entity as unknown as { isInWater?: boolean }).isInWater);
   const digOne = async (b: Block): Promise<boolean> => {
     const key = keyOf(b.position);
     if (bot.game?.gameMode !== "creative" && !canGetDrop(bot, b)) {
@@ -194,8 +198,19 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
       const tools = bot as unknown as { tool?: { equipForBlock(block: unknown, o?: object): Promise<void> } };
       await boundedOp(tools.tool?.equipForBlock(b, {}) ?? Promise.resolve(), token, 3_000, "equip tool");
       // afloat a block takes five times as long: let the bot sink to the ground first
-      const wet = () => Boolean((bot.entity as unknown as { isInWater?: boolean }).isInWater);
-      for (let i = 0; i < 16 && wet() && !bot.entity.onGround; i++) await bot.waitForTicks(1);
+      if (wet() && !bot.entity.onGround) {
+        const letGo = holdAgainstCurrent(bot);
+        let y = Infinity;
+        for (let i = 0; i < 60 && wet() && !bot.entity.onGround && !token.cancelled; i++) {
+          if (i >= 16 && bot.entity.position.y > y - 0.01) break; // it does not sink any more
+          y = bot.entity.position.y;
+          await bot.waitForTicks(1);
+        }
+        letGo();
+        stop();
+        const eye = bot.entity.position.offset(0, 1.62, 0);
+        if (eye.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > REACH + 0.3) return false; // down here something else is nearer
+      }
       const wait = bot.digTime(b) * (wet() && bot.entity.onGround ? 5 : 1);
       await boundedOp(digCancelable(bot, b, token), token, Math.max(3_000, (Number.isFinite(wait) ? wait : 1_000) * 1.3 + 2_500), `dig ${b.name}`, () => bot.stopDigging());
       dug++;
@@ -250,6 +265,17 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
     }
   };
 
+  // in the water things drift about: going after each one takes longer than the digging, so they wait for the others
+  let owed = 0;
+  const pickUp = async (last: boolean) => {
+    if (!owed || full || (!last && wet() && owed < AFLOAT)) return;
+    // the current spreads them, and the more there are the longer it takes
+    const many = wet() || owed >= AFLOAT;
+    const ms = many ? Math.min(20_000, 5_000 + owed * 700) : 5_000;
+    owed = 0;
+    await runSmartCollectDrops(instance, undefined, many ? 9 : 5, token, () => {}, ms, true, many ? new Set() : hopeless);
+  };
+
   const [lowest, highest] = [box.min.y, box.max.y];
   for (let round = 0; round < 3; round++) {
     const before = dug;
@@ -272,7 +298,8 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
           if (bot.inventory.emptySlotCount() === 0 && !full) break;
         }
         stop();
-        if (here && !full) await runSmartCollectDrops(instance, undefined, 5, token, () => {}, 5_000, true, hopeless);
+        owed += here;
+        await pickUp(false);
         if (here) continue;
 
         if (Date.now() - scannedAt > 10_000) {
@@ -298,6 +325,8 @@ export async function runDigArea(instance: BotInstance, box: Box, token: TaskTok
           if (far < best) [best, target] = [far, p];
         }
         if (!target) {
+          await pickUp(true);
+          stop();
           if (!beyond() || !(await toBeyond())) break;
           open = scan(lo, highest);
           scannedAt = Date.now();
