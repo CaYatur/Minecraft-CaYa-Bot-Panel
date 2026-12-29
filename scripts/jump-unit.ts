@@ -1259,12 +1259,13 @@ async function main() {
 
   {
     // Digging and placing are allowed in the settings at first: what is broken or put down on the way?
-    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean } = {}) => {
+    const across = async (task: (instance: never, to: Vec3) => Promise<void>, cells: Cell[], to: Vec3, opts: { movement?: Record<string, unknown>; dirt?: number; secs?: number; at?: [number, number, number]; checked?: boolean; refused?: number } = {}) => {
       const bot = botIn(cells, opts.at ?? [-1.5, 0, 0.5]);
       const { live, tick } = alive(bot);
       const world = bot.scene as Blocks;
       const dug: string[] = [];
       const put: string[] = [];
+      let refused = opts.refused ?? 0;
       let ticks = 0;
       let first = 0;
       let ends: ((broken: boolean) => void) | null = null;
@@ -1299,6 +1300,11 @@ async function main() {
         },
         stopDigging: () => ends?.(false),
         placeBlock: async (on: { position: Vec3 }, face: Vec3) => {
+          if (refused-- > 0) {
+            // an anti-cheat took it back and tells nobody
+            await new Promise((end) => setTimeout(end, 5_000));
+            throw new Error("Server did not answer the placement");
+          }
           dirt.count--;
           put.push(`${on.position.plus(face)}`);
           change(on.position.plus(face), "dirt");
@@ -1344,6 +1350,10 @@ async function main() {
     const wide = [...row(-6, 0), ...row(9, 14)];
     const bridge = await across(course, wide, new Vec3(11, 64, 0), { dirt: 64, secs: 20 });
     assert("over a gap too wide for a jump it still builds", bridge.put.length > 0, JSON.stringify(bridge));
+    // it leans out over the edge to put the block down, and stands there while no answer comes
+    const leans = [];
+    for (const refused of [1, 2, 3]) leans.push(await across((instance, to) => runGoto(instance, to.x, to.y, to.z, 1, token(), quiet, ASKED_FOR), [...row(-6, 0), ...row(5, 9, -1, 0, "stone_slab[type=bottom]")], new Vec3(6, 63, 0), { dirt: 64, refused, movement: { canDig: false } }));
+    assert("where the server refuses its block it does not jump from the edge it leans over", leans.every((r) => r.there === true && r.y === -0.5), leans.map((r) => `${r.there} x ${r.x} y ${r.y} ${r.secs} s, ${r.put.length} put`).join(" | "));
     const off = await across(course, neo, goal, { movement: { allowParkour: false } });
     assert("with parkour switched off it digs at once, as before", off.dug.length === 2 && off.first < 1, JSON.stringify(off));
     // it runs to the edge to have a look from there, finds no jump and gives up
