@@ -30,6 +30,28 @@ let eating = false;
 /** a computer that takes so many ms for each step of the physics, by its own clock */
 let stepMs = 0;
 let clock = 0;
+/** What one look at the time costs in a scene with a time of its own, in ms. A slow computer has a higher one. */
+const FAST = 0.01;
+const SLOW = 0.3;
+let glance = FAST;
+let ownTime = 0;
+/** Time that only `pass` moves on, and a little every look at it: how far a search gets must not depend on the computer. */
+function ownClock() {
+  const real = performance.now;
+  ownTime = Math.max(ownTime, performance.now());
+  performance.now = () => (ownTime += glance);
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+  return {
+    pass(ms: number) {
+      ownTime += ms;
+      mock.timers.tick(ms);
+    },
+    end() {
+      mock.timers.reset();
+      performance.now = real;
+    }
+  };
+}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let registry: any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -801,7 +823,7 @@ async function main() {
         searches.set(this, asked);
         return searches.size > early && flying !== endsInAir && asked < 25 ? { ...r, status: "partial" } : r;
       };
-      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      const time = ownClock();
       let ended = false;
       const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet).finally(() => (ended = true));
       let low = 64;
@@ -815,11 +837,11 @@ async function main() {
         there = live.entity.position.x > to.x - 0.5 && live.entity.onGround ? there + 1 : 0;
         if (there > 10 || low < 60 || (gone && jumps && t > 200)) token.cancelled = true;
         live.emit("physicsTick");
-        mock.timers.tick(50);
+        time.pass(50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       await work;
-      mock.timers.reset();
+      time.end();
       search.compute = compute;
       return { low: low - 64, x: +live.entity.position.x.toFixed(2), jumps, there: there > 10 };
     };
@@ -866,7 +888,7 @@ async function main() {
       pathfinder(bot as never);
       const player = { position: new Vec3(8.5, 64 + high, 0.5), velocity: new Vec3(0, 0, 0), onGround: true, height: 1.8 };
       Object.assign(bot, { players: { runner: { entity: player } } });
-      const out = { began: [] as number[], pauses: [] as number[], from: 99, x: 0, off: -1 };
+      const out = { began: [] as number[], pauses: [] as number[], paused: [] as number[], from: 99, x: 0, off: -1 };
       let now = 0;
       const seen = new Set<object>();
       search.compute = function (this: object) {
@@ -879,11 +901,12 @@ async function main() {
         const pause = /next look in (\d+) s/.exec(more)?.[1];
         if (!pause) return;
         out.pauses.push(+pause);
+        out.paused.push(now);
         out.from = Math.min(out.from, live.entity.position.x);
       };
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { allowPlace }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug, info: quiet, warn: quiet }) } as never;
       const token = { cancelled: false };
-      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      const time = ownClock();
       let ended = false;
       const work = runFollow(instance, "runner", 1, token as never, quiet).catch(quiet).finally(() => (ended = true));
       let rest = bot.entity.position;
@@ -897,7 +920,7 @@ async function main() {
         tick();
         if (now >= at && out.off < 0 && live.entity.position.distanceTo(rest) > 0.1) out.off = +(now - at).toFixed(2);
         live.emit("physicsTick");
-        mock.timers.tick(50);
+        time.pass(50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       token.cancelled = true;
@@ -905,11 +928,11 @@ async function main() {
       for (let t = 0; t < 400 && !ended; t++) {
         tick();
         live.emit("physicsTick");
-        mock.timers.tick(50);
+        time.pass(50);
         await new Promise((next) => setImmediate(next));
       }
       await work;
-      mock.timers.reset();
+      time.end();
       search.compute = compute;
       return { ...out, x: +live.entity.position.x.toFixed(2) };
     };
@@ -920,18 +943,28 @@ async function main() {
       (b as unknown as EventEmitter).emit("blockUpdate", was, b.blockAt(at));
     };
     const scene = [...plain, ...tower(2)];
-    const still = await below(scene, 2, 45, 44.5);
     const during = (r: { began: number[] }, from: number, to: number) => r.began.filter((t) => t >= from && t < to).length;
-    assert("below a player who cannot be reached the searches get rarer", still.pauses.join() === "1,2,4,8" && during(still, 5.4, 32) <= 4 && during(still, 32, 44) >= 4 && still.off < 0, JSON.stringify(still));
+    const growing = (r: { pauses: number[] }) => r.pauses.length > 1 && r.pauses.every((s, i) => s > (r.pauses[i - 1] ?? 0));
+    /** All has been tried by then, and only quick looks follow until half a minute is over. */
+    const calm = (r: Awaited<ReturnType<typeof below>>, until = 28) => {
+      const all = r.paused.filter((t) => t < 15).at(-1)!;
+      return all < 9 && during(r, all + 1.2, until) <= 4;
+    };
+    const still = await below(scene, 2, 46, 45.5);
+    glance = SLOW;
+    const slow = await below(scene, 2, 46, 45.5);
+    glance = FAST;
+    for (const r of [still, slow])
+      assert(`below a player who cannot be reached the searches get rarer${r === slow ? ", also on a slow computer" : ""}`, growing(r) && calm(r) && during(r, 30, 46) >= 4 && r.off < 0, JSON.stringify(r));
     assert("but only at the place nearest to them", still.from > 7 && during(still, 0, 3) > 6, JSON.stringify(still));
     const hops = await below([...plain, ...tower(4)], 4, 40, 99, undefined, (now, p) => p.position.set(8.5, 68 + ([0, 0.42, 0.75, 1, 1.17, 1.25, 1.25, 1.17, 1.02, 0.79, 0.48, 0.1][Math.round(now * 20) % 13] ?? 0), 0.5));
-    assert("also when they hop on the spot", hops.pauses.join() === "1,2,4" && during(hops, 5.4, 32) <= 4, JSON.stringify(hops));
+    assert("also when they hop on the spot", growing(hops) && calm(hops), JSON.stringify(hops));
     allowPlace = true;
     const empty = await below(scene, 2, 20);
     allowPlace = false;
-    assert("nor is a bridge looked for without a block to build it with", empty.pauses.join() === "1,2,4" && during(empty, 0, 20) <= during(still, 0, 20) + 1, JSON.stringify(empty));
+    assert("nor is a bridge looked for without a block to build it with", growing(empty) && calm(empty, 20) && during(empty, 0, 20) <= during(still, 0, 20) + 1, JSON.stringify(empty));
     const step = await below(scene, 2, 28, 22, (_, p) => p.position.set(9.5, 64, 0.5));
-    assert("a step of the player to a place that can be reached is answered within a second", step.pauses.join() === "1,2,4" && step.off >= 0 && step.off <= 1.2 && step.x > 8.7, JSON.stringify(step));
+    assert("a step of the player to a place that can be reached is answered within a second", growing(step) && step.off >= 0 && step.off <= 1.2 && step.x > 8.7, JSON.stringify(step));
     // down the back of the tower, behind a wall with one end far off
     const long = [-24, -23, -22, -21, -20, -19, -18, -17, -16, -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3].flatMap((z) => row(-3, 12, -1, z));
     const fence = Array.from({ length: 27 }, (_, i) => i - 23).flatMap((z): Cell[] => [[9, 0, z], [9, 1, z], [9, 2, z]]);
@@ -1031,7 +1064,7 @@ async function main() {
       for (let i = 0; i < 3; i++) tick();
       const quiet = () => {};
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: {} }, getLogger: () => ({ debug: quiet, info: quiet, warn: quiet }) } as never;
-      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      const time = ownClock();
       let jumped: boolean | undefined;
       const to = { position: { x: player[0] + 0.5, y: player[1] + 64, z: player[2] + 0.5 } };
       const work = tryJumpAcrossToPlayer(instance, to, { cancelled: false } as never, quiet, { force: true }).then((r) => (jumped = r));
@@ -1041,11 +1074,11 @@ async function main() {
         if (jumped !== undefined) rest++;
         low = Math.min(low, live.entity.position.y - 64);
         live.emit("physicsTick");
-        mock.timers.tick(50);
+        time.pass(50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       await work;
-      mock.timers.reset();
+      time.end();
       return { jumped, low, x: +live.entity.position.x.toFixed(2) };
     };
     const lawn = (x0: number, x1: number, y = -1, z1 = 1) => Array.from({ length: z1 + 2 }, (_, i) => row(x0, x1, y, i - 1, "grass_block")).flat();
@@ -1084,17 +1117,17 @@ async function main() {
       const quiet = () => {};
       const says: string[] = [];
       const instance = { bot, status: "online", controlEpoch: 0, config: { movement: { ...movement, allowPlace: false }, inventory: { bannedItems: [] } }, getLogger: () => ({ debug: quiet, info: (what: string) => says.push(what), warn: quiet }) } as never;
-      mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+      const time = ownClock();
       let there: boolean | undefined;
       const work = runGoto(instance, to.x, to.y, to.z, 0, { cancelled: false } as never, quiet, { parkour, canDig: false, allowPlace: false, timeoutMs: 20_000 }).then(() => (there = true), () => (there = false));
       for (let t = 0; t < 900 && there === undefined; t++) {
         tick();
         live.emit("physicsTick");
-        mock.timers.tick(50);
+        time.pass(50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
       await work;
-      mock.timers.reset();
+      time.end();
       return { there, braked: says.includes("Parkour assist"), x: +live.entity.position.x.toFixed(2) };
     };
     const jobs = [await job({}), await job({ allowParkour: false }, true), await job({ allowParkour: false })];
