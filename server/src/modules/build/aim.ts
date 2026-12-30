@@ -131,9 +131,9 @@ export function shapesOf(bot: Bot, clicked?: Spot): ShapesAt {
   };
 }
 
-/** Blocks that open or switch when clicked instead of taking the new block. */
+/** Blocks that open, switch or take the thing in the hand when clicked, instead of letting the new block stand beside them. */
 export const CLICKABLE =
-  /(chest|barrel|shulker_box|crafting_table|furnace|smoker|_door|_trapdoor|_fence_gate|_button|lever|_bed|_table|loom|stonecutter|grindstone|anvil|hopper|dispenser|dropper|crafter|beacon|lectern|bell|repeater|comparator|note_block|jukebox|composter|_sign|cake|flower_pot|enchanting_table|brewing_stand|respawn_anchor)$/;
+  /(chest|barrel|shulker_box|crafting_table|furnace|smoker|_door|(?:^|_)trapdoor|(?:^|_)fence_gate|_button|lever|(?:^|_)bed|_table|loom|stonecutter|grindstone|anvil|hopper|dispenser|dropper|crafter|beacon|lectern|bell|repeater|comparator|note_?block|jukebox|composter|_sign|cake|flower_pot|^potted_\w+|decorated_pot|chiseled_bookshelf|_shelf|_statue|daylight_detector\w*|dragon_egg|enchanting_table|brewing_stand|respawn_anchor)$/;
 
 /** A neighbour a new block can be clicked against. */
 export interface Way {

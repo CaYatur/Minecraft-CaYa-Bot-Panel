@@ -3,6 +3,7 @@ import { installBlockCache } from "./blockCache";
 import { installShiftedBlocks } from "./shiftedBlocks";
 import { installNearestBlocks } from "./nearestBlocks";
 import { installSearchBudget } from "./searchBudget";
+import { CLICKABLE } from "../modules/build/aim";
 
 /**
  * Repairs of the bot library that have nothing to do with a certain server: recipes that bots of
@@ -123,8 +124,20 @@ export function installLostGround(bot: Bot, lost: () => void): void {
   bot.once("end", () => clearInterval(timer));
 }
 
+/**
+ * The route finder sneaks before it puts a block against one that reacts to a click. Its list is older than decorated
+ * pots, shelves and most trapdoors: a pot took the block in. Gates are left out, it takes those from the list to be opened.
+ */
+export function sneakAtClickable(names: readonly string[]): void {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const list = require("mineflayer-pathfinder/lib/interactable.json") as string[];
+  for (const name of names) if (CLICKABLE.test(name) && !name.includes("gate") && !list.includes(name)) list.push(name);
+}
+
 export function installLibraryFixes(bot: Bot): void {
   installSearchBudget();
+  const known = bot.registry?.blocksByName;
+  if (known) sneakAtClickable(Object.keys(known));
   installOwnAir(bot as unknown as AirBot);
   const b = bot as unknown as {
     registry: unknown;

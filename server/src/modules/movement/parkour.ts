@@ -1525,6 +1525,7 @@ async function sprintJumpAtEdge(
   // A setback during the run (an anti-cheat rejected a step) is followed by more of
   // them while the bot keeps pushing: stop, let it settle, run again (twice at most).
   let gaveUp = false;
+  let letGo = false;
   for (let attempt = 0; ; attempt++) {
   for (let i = 0; i < 10 && bot.entity && !bot.entity.onGround && !token.cancelled; i++) await waitTicks(bot, 1);
   const runStart = bot.entity.position.clone();
@@ -1557,6 +1558,11 @@ async function sprintJumpAtEdge(
         aborted = true;
         return done();
       }
+      // someone else let go of the keys: without the run the jump ends in the gap
+      if (ticks > 1 && bot.entity.onGround && !bot.getControlState("forward")) {
+        letGo = true;
+        return done();
+      }
       if (!bot.entity.onGround) {
         const ran = (bot.entity.position.x - runStart.x) * dir.ux + (bot.entity.position.z - runStart.z) * dir.uz;
         // walked off already: the air phase takes over (a bump in place is not that)
@@ -1583,6 +1589,10 @@ async function sprintJumpAtEdge(
   bot.setControlState("forward", false);
   bot.setControlState("sprint", false);
   await waitTicks(bot, 12);
+  }
+  if (letGo && !token.cancelled) {
+    clearControls(bot);
+    return false;
   }
   if (gaveUp || token.cancelled) {
     clearControls(bot); // stopped or teleported: no jump at all

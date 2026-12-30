@@ -31,7 +31,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isBoxedIn, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
+import { cellKey, findStand, isBoxedIn, isShutIn, SHAKY, bears, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
 import { climbOut, isLadderTop } from "./rungs";
 import { v3 } from "./vec3util";
 
@@ -137,7 +137,7 @@ const DEEP = 4;
 function dropBelow(bot: Bot, x: number, y: number, z: number): number {
   for (let deep = 1; deep <= 24; deep++) {
     const b = bot.blockAt(v3(x, y - deep, z));
-    if (!b || b.boundingBox === "block" || b.name === "water") return deep;
+    if (!b || bears(b) || b.name === "water") return deep;
   }
   return 25;
 }
@@ -151,14 +151,19 @@ export function carriesAlone(bot: Bot, block: Cell): boolean {
   if (!p || !bot.entity.onGround || isCreativeMode(bot)) return false;
   const y = Math.floor(p.y - 0.01);
   if (block.y !== y) return false;
-  let carries = false;
-  for (let x = Math.floor(p.x - 0.299); x <= Math.floor(p.x + 0.299); x++) {
-    for (let z = Math.floor(p.z - 0.299); z <= Math.floor(p.z + 0.299); z++) {
-      if (x === block.x && z === block.z) carries = true;
-      else if (bot.blockAt(v3(x, y, z))?.boundingBox === "block") return false;
-    }
-  }
-  return carries && dropBelow(bot, block.x, block.y, block.z) > DEEP;
+  const under: Array<[number, number]> = [];
+  for (let x = Math.floor(p.x - 0.299); x <= Math.floor(p.x + 0.299); x++) for (let z = Math.floor(p.z - 0.299); z <= Math.floor(p.z + 0.299); z++) under.push([x, z]);
+  if (!under.some(([x, z]) => x === block.x && z === block.z)) return false;
+  // a wall, a lantern or an open trapdoor in the cell is no help when the feet are beside it
+  const holds = (x: number, level: number, z: number) => {
+    const b = bot.blockAt(v3(x, level, z)) as (Block & { shapes?: number[][] }) | null;
+    if (!b) return level < y; // not known: as before
+    if (level < y && b.name === "water") return true;
+    return bears(b) && (b.shapes?.length ? b.shapes : [[0, 0, 0, 1, 1, 1]]).some((s) => x + s[0]! < p.x + 0.3 && x + s[3]! > p.x - 0.3 && z + s[2]! < p.z + 0.3 && z + s[5]! > p.z - 0.3);
+  };
+  if (under.some(([x, z]) => (x !== block.x || z !== block.z) && holds(x, y, z))) return false;
+  for (let deep = 1; deep <= DEEP; deep++) if (under.some(([x, z]) => holds(x, y - deep, z))) return false;
+  return true;
 }
 
 /**
@@ -381,6 +386,8 @@ export async function pathNear(
     bot.removeListener("goal_reached", onReached);
     resetSearchBudget(bot);
     if (opts?.clearGoal !== false || token.cancelled) {
+      // a jump over a gap is under way: let go of in the run-up or in the air it comes down in the gap
+      for (let i = 0; i < 100 && isParkourLocked(bot) && !token.cancelled && instance.status === "online"; i++) await sleep(25);
       forceStopPath(bot);
     }
   }
@@ -1330,7 +1337,7 @@ export async function stepAside(
     if (down) {
       const step = bot.blockAt(v3(nx, fy - 1, nz));
       const floor = bot.blockAt(v3(nx, fy - 2, nz));
-      if (!step || !isReplaceableBlock(step.name) || isLiquid(step.name) || !floor || floor.boundingBox !== "block") continue;
+      if (!step || !isReplaceableBlock(step.name) || isLiquid(step.name) || !bears(floor)) continue;
     }
     const ground = bot.blockAt(v3(nx, fy - 1 - down, nz));
     const atFeet = bot.blockAt(v3(nx, fy, nz));
@@ -1586,7 +1593,7 @@ export function firmStep(from: Cell, to: Cell, drop: (x: number, z: number) => n
 async function stepInto(bot: Bot, x: number, y: number, z: number, token: TaskToken): Promise<void> {
   const until = Date.now() + 1_000;
   const level = Math.floor(y + 0.01);
-  if (!isCreativeMode(bot) && !firmStep(bot.entity.position, { x, y, z }, (cx, cz) => (bot.blockAt(v3(cx, level, cz))?.boundingBox === "block" ? 0 : dropBelow(bot, cx, level, cz)))) return;
+  if (!isCreativeMode(bot) && !firmStep(bot.entity.position, { x, y, z }, (cx, cz) => (bears(bot.blockAt(v3(cx, level, cz))) ? 0 : dropBelow(bot, cx, level, cz)))) return;
   try {
     bot.setControlState("sprint", false);
     while (!token.cancelled && Date.now() < until) {
@@ -1681,7 +1688,7 @@ async function takeOutSlab(instance: BotInstance, x: number, y: number, z: numbe
   const pos = v3(x, y, z);
   const slab = bot.blockAt(pos);
   if (!slab || !slab.name.endsWith("_slab") || instance.config.movement.canDig === false || scaffolds.isPlanned(x, y, z)) return false;
-  if (bot.blockAt(v3(x, y - 1, z))?.boundingBox !== "block") return false;
+  if (!bears(bot.blockAt(v3(x, y - 1, z)))) return false;
   const props = slab.getProperties() as BlockProps;
   await withHand(bot, "build", async () => {
     await equipBestToolForBlock(bot, slab);

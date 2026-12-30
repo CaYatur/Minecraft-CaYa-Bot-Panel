@@ -129,6 +129,10 @@ export function shutInBy<T extends Cell>(world: TowerWorld, from: Cell, blocks: 
 /** Farthest a plain walk looks, from where it starts. */
 const RANGE = 16;
 
+/** An open hatch in the floor, a ladder that starts there (not water): a way down a plain walk does not know. */
+const wayDownBeside = (world: TowerWorld, c: Cell): boolean =>
+  ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).some(([dx, dz]) => world.passable(c.x + dx, c.y, c.z + dz) && world.special(c.x + dx, c.y - 1, c.z + dz) && !world.solid(c.x + dx, c.y - 1, c.z + dz) && !world.door?.(c.x + dx, c.y - 1, c.z + dz));
+
 /** All cells a plain walk reaches from `from`; null when it is not the whole truth (a ladder, water, too far). */
 function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<string> | null {
   if (Math.abs(target.x - from.x) > RANGE - SIDE || Math.abs(target.z - from.z) > RANGE - SIDE) return null;
@@ -136,6 +140,7 @@ function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<str
   const seen = new Set([cellKey(from)]);
   for (let i = 0; i < queue.length; i++) {
     const c = queue[i]!;
+    if (Math.hypot(c.x - target.x, c.z - target.z) <= RANGE && wayDownBeside(world, c)) return null;
     for (const next of walkSteps(world, c)) {
       if (!next) {
         if (Math.hypot(c.x - target.x, c.z - target.z) <= SIDE + 3) return null;
@@ -298,6 +303,12 @@ export function topOf(b: { shapes?: number[][] }): number {
   return Math.max(0, ...(b.shapes ?? []).map((s) => s[4] ?? 0));
 }
 
+/** A floor to stand on. An open trapdoor is none: the bot falls past it. */
+export function bears(b: { name: string; boundingBox: string; getProperties?: () => unknown } | null | undefined): boolean {
+  if (b?.boundingBox !== "block") return false;
+  return !b.name.endsWith("trapdoor") || String((b.getProperties?.() as { open?: unknown } | undefined)?.open) !== "true";
+}
+
 const SPECIAL = /^(ladder|vine|.*_vines|.*_vines_plant|scaffolding|water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant|.*_trapdoor)$/;
 const DOOR = /^(?!iron_door$).*_(door|fence_gate)$/;
 
@@ -317,7 +328,7 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
     return at(x, y, z)?.name === "water" && at(x, y - 1, z)?.boundingBox === "block" && above?.boundingBox === "empty" && !isLiquid(above.name);
   };
   return {
-    solid: (x, y, z) => at(x, y, z)?.boundingBox === "block",
+    solid: (x, y, z) => bears(at(x, y, z)),
     free: (x, y, z) => {
       const b = at(x, y, z);
       return Boolean(b) && b!.boundingBox === "empty" && isReplaceableBlock(b!.name) && !isLiquid(b!.name);

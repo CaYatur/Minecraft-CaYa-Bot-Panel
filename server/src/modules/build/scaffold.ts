@@ -4,7 +4,7 @@ import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
 import { withHand } from "./hands";
 import { digCancelable, NO_TRACES, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
-import { towerWorld } from "./tower";
+import { bears, towerWorld } from "./tower";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
 
@@ -220,7 +220,7 @@ export async function cleanupScaffolds(
   };
   const fallBelow = (r: ScaffoldRecord) => {
     for (let n = 1; n <= 24; n++) {
-      if (bot.blockAt(v3(r.x, r.y - n, r.z))?.boundingBox === "block") return n;
+      if (bears(bot.blockAt(v3(r.x, r.y - n, r.z)))) return n;
     }
     return 99;
   };

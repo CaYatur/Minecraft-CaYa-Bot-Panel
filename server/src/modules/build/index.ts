@@ -2280,7 +2280,13 @@ export class BuildService {
           continue;
         }
         if (move.kind === "giveUp") {
-          // nothing acquirable anymore
+          // nothing acquirable anymore: a turned block without a spare for it stays as it is, it is not missing
+          const standing = board.openJobs().filter((j) => {
+            const b = j.reopened ? instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
+            return b && stands(b, j.name);
+          });
+          for (const j of standing) markDone(j, "failed");
+          if (standing.length) continue;
           if (team) throw new OutOfMaterial("no material for what is left");
           const open = board.openJobs();
           if (ctx.allowPartial) {
