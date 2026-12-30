@@ -22,7 +22,7 @@ import {
 } from "../server/src/modules/gather/smartGather";
 import { recipeIngredients, runSmartCraftInline, selectRecipe, smartCanCraft, smartPreviewPlan } from "../server/src/modules/craft/smartCraft";
 import { portableSpots } from "../server/src/modules/craft/portable";
-import { installLibraryFixes, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
+import { installLibraryFixes, lostGround, modernEntityName, readDroppedItem } from "../server/src/core/libraryFixes";
 import { hasRoomFor, spareItems } from "../server/src/modules/inventory/makeRoom";
 import { GatherJob } from "../server/src/modules/gather/job";
 import { ResumeJobs } from "../server/src/core/resumeJobs";
@@ -591,6 +591,13 @@ console.log("library fixes: recipes per bot, dropped items, old entity names");
     ["Villager", "PigZombie", "CaveSpider", "EntityHorse", "Item", "zombie", "Fishing Hook"].map(modernEntityName).join() ===
       "villager,zombie_pigman,cave_spider,horse,item,zombie,fishing_bobber"
   );
+
+  const second = (world: ReturnType<typeof lostGround>, grounded: boolean, n: number) => Array.from({ length: n }, () => world.second(grounded)).filter(Boolean).length;
+  const look = lostGround();
+  assert("a bot that has not seen the world yet waits for it", second(look, false, 60) === 0);
+  look.sent();
+  assert("a teleport into a part the server still has to send is no loss", second(look, true, 3) + second(look, false, 9) + second(look, true, 1) + second(look, false, 9) === 0);
+  assert("no ground for ten seconds is, and it is told once", second(look, false, 1) === 1 && second(look, false, 60) === 0);
   const parse = (raw: unknown) => raw;
   const raw = { blockId: 4, itemCount: 2 };
   assert("a dropped item is found wherever the version keeps it", readDroppedItem({ name: "Item", metadata: { 0: 0, 10: raw } }, parse) === raw && readDroppedItem({ name: "item", metadata: [0, null, { itemId: 7, itemCount: 1 }] }, parse) !== null);

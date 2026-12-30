@@ -86,6 +86,43 @@ export function installOwnAir(bot: AirBot): void {
   client.on("respawn", () => (air = air === undefined ? air : 20));
 }
 
+/** Seconds without the ground under its feet before the bot gives that connection up. */
+const LOST_SECONDS = 10;
+
+/**
+ * A server before 1.9 can lose a player whom it teleports far away soon after the login: it answers commands, but
+ * sends no part of the world any more, and nothing but a new connection helps. True for a second in which that is so.
+ */
+export function lostGround(): { sent(): void; second(grounded: boolean): boolean } {
+  let any = false;
+  let without = 0;
+  return {
+    sent: () => {
+      any = true;
+    },
+    second: (grounded) => {
+      without = grounded || !any ? 0 : without + 1;
+      return without === LOST_SECONDS;
+    }
+  };
+}
+
+export function installLostGround(bot: Bot, lost: () => void): void {
+  const old = () => (bot.registry as unknown as { version?: { "<"?(v: string): boolean } } | undefined)?.version?.["<"]?.("1.9");
+  let look = lostGround();
+  // another world, or another server behind a proxy: nothing is known of what it sends
+  bot.on("respawn", () => {
+    look = lostGround();
+  });
+  bot.on("chunkColumnLoad", () => look.sent());
+  const timer = setInterval(() => {
+    if (!bot.entity?.position || !old()) return;
+    if (look.second(bot.blockAt(bot.entity.position) !== null)) lost();
+  }, 1_000);
+  timer.unref?.();
+  bot.once("end", () => clearInterval(timer));
+}
+
 export function installLibraryFixes(bot: Bot): void {
   installSearchBudget();
   installOwnAir(bot as unknown as AirBot);

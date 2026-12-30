@@ -5,7 +5,7 @@ import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
 import { installDigAnswer } from "./digAnswer";
-import { installLibraryFixes } from "./libraryFixes";
+import { installLibraryFixes, installLostGround } from "./libraryFixes";
 import { installOldDoors } from "./oldDoors";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
 import { installStateGuard } from "./stateGuard";
@@ -1251,6 +1251,10 @@ export class BotInstance extends EventEmitter {
     this.carefulAt = this.config.serverId;
     if (checked) this.protocolCompat.stats.careful = true;
     installLibraryFixes(bot!);
+    installLostGround(bot!, () => {
+      this.log.warn("The server sends no world any more", "it lost the bot after a teleport; connecting again");
+      bot!.end("lost by the server");
+    });
     installOldDoors(bot!);
     installLocator(bot!, () => this.config.serverId);
     rememberDamageTypes(bot!);
