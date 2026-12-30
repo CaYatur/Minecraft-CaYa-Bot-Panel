@@ -417,7 +417,7 @@ export async function runSmartCraftInline(
     if (finalCount < target) {
       throw new Error(`${name}: target ${target}, inventory ${finalCount}`);
     }
-    report({ done: target, total: target, label: `Craft tamam: ${name} ×${finalCount}` });
+    report({ done: target, total: target, label: `Crafted: ${name} ×${finalCount}` });
   } finally {
     open.delete(name);
     await cleanupPortableBlock(ctx, "crafting_table", ctx.portableTable);

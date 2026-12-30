@@ -345,7 +345,7 @@ export class BotInstance extends EventEmitter {
       this.reconnectTimer = null;
     }
     this.stopAntiAfk();
-    this.tasks.cancelAll("bot durduruldu");
+    this.tasks.cancelAll("bot stopped");
     this.limiter.clear();
     const bot = this.bot;
     if (bot) {

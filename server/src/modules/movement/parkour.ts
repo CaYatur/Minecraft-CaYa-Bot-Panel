@@ -2628,7 +2628,7 @@ async function climbManualHold(
     report?.({
       done: 0,
       total: 1,
-      label: `merdiven y=${p.y.toFixed(1)} → ${targetY.toFixed(0)}`
+      label: `ladder y=${p.y.toFixed(1)} → ${targetY.toFixed(0)}`
     });
     await sleep(80);
   }
@@ -2721,7 +2721,7 @@ export async function climbLadderParkour(
   }
 
   if (isAborted(token, shouldAbort)) {
-    report?.({ done: 1, total: 1, label: "merdiven cancelled" });
+    report?.({ done: 1, total: 1, label: "ladder cancelled" });
     return false;
   }
 
@@ -2736,11 +2736,11 @@ export async function climbLadderParkour(
   let wantY = Math.min(targetY, colTopY);
   // target zaten bu yükseklikte / altındaysa tırmanma
   if (wantY <= p0.y + 0.8) {
-    report?.({ done: 1, total: 1, label: "merdiven gerekmiyor" });
+    report?.({ done: 1, total: 1, label: "no ladder needed" });
     return false;
   }
 
-  report?.({ done: 0, total: 1, label: `merdiven → y=${Math.floor(wantY)}` });
+  report?.({ done: 0, total: 1, label: `ladder → y=${Math.floor(wantY)}` });
   instance.getLogger().info("Ladder climb", `column top≈${colTopY} target=${wantY.toFixed(1)}`);
 
   const abortClimb = () => {
@@ -2760,21 +2760,21 @@ export async function climbLadderParkour(
   );
   if (isAborted(token, shouldAbort)) {
     clearControls(bot);
-    report?.({ done: 1, total: 1, label: "merdiven cancelled (target)" });
+    report?.({ done: 1, total: 1, label: "ladder cancelled (target)" });
     return false;
   }
   if (pfOk && bot.entity.position.y >= wantY - 0.8) {
     await exitLadderTop(bot);
     const ok = bot.entity.position.y >= wantY - 1.0;
     report?.({ done: 1, total: 1, label: ok ? "ladder OK (path)" : "ladder partial" });
-    if (ok) instance.getLogger().info("Merdiven parkuru tamam", `pathfinder y=${bot.entity.position.y.toFixed(1)}`);
+    if (ok) instance.getLogger().info("Ladder climbed", `pathfinder y=${bot.entity.position.y.toFixed(1)}`);
     return ok;
   }
 
   clearControls(bot);
   await sleep(80);
   if (isAborted(token, shouldAbort)) {
-    report?.({ done: 1, total: 1, label: "merdiven cancelled (target)" });
+    report?.({ done: 1, total: 1, label: "ladder cancelled (target)" });
     return false;
   }
 
@@ -2787,7 +2787,7 @@ export async function climbLadderParkour(
       Math.floor(bot.entity.position.z)
     ) ?? ladder0;
 
-  report?.({ done: 0, total: 1, label: `merdiven manuel → ${Math.floor(wantY)}` });
+  report?.({ done: 0, total: 1, label: `climbing by hand → ${Math.floor(wantY)}` });
   const result = await climbManualHold(
     instance,
     bot,
@@ -2801,12 +2801,12 @@ export async function climbLadderParkour(
 
   if (result === "abort" || isAborted(token, shouldAbort)) {
     clearControls(bot);
-    report?.({ done: 1, total: 1, label: "merdiven cancelled (target)" });
+    report?.({ done: 1, total: 1, label: "ladder cancelled (target)" });
     return false;
   }
   if (result === "fell" || result === "stuck") {
     clearControls(bot);
-    report?.({ done: 1, total: 1, label: result === "fell" ? "ladder fell" : "merdiven stuck — abandoned" });
+    report?.({ done: 1, total: 1, label: result === "fell" ? "ladder fell" : "stuck on the ladder, given up" });
     return false;
   }
   if (result !== "ok" || bot.entity.position.y < wantY - 1.0) {
@@ -2819,7 +2819,7 @@ export async function climbLadderParkour(
   await exitLadderTop(bot);
   const ok = bot.entity.position.y >= wantY - 1.0;
   report?.({ done: 1, total: 1, label: ok ? "ladder OK" : "ladder partial" });
-  if (ok) instance.getLogger().info("Merdiven parkuru tamam", `manuel y=${bot.entity.position.y.toFixed(1)}`);
+  if (ok) instance.getLogger().info("Ladder climbed", `by hand y=${bot.entity.position.y.toFixed(1)}`);
   return ok;
 }
 
@@ -2943,7 +2943,7 @@ async function overTheCourse(
         });
         if (!climbed) {
           ladderCooldownUntil = Date.now() + 4000;
-          instance.getLogger().info("Parkur", "merdiven abandoned — pathfinder / yeni target");
+          instance.getLogger().info("Parkour", "ladder given up, looking for another way");
           clearControls(bot);
           await sleep(150);
         } else if ((bot.entity?.position.y ?? 0) > beforeY + 0.8) {

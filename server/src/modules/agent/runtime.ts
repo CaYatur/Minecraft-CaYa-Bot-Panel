@@ -250,7 +250,7 @@ export class AgentRuntime {
       return finalText;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.pushTranscript({ role: "event", text: `HATA: ${msg}`, isError: true });
+      this.pushTranscript({ role: "event", text: `Error: ${msg}`, isError: true });
       this.deps.onActivity({ botId: this.botId, ts: Date.now(), kind: "error", text: msg, source });
       log.error("Agent run failed", msg);
       throw err instanceof Error ? err : new Error(msg);

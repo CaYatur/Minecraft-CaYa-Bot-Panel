@@ -2569,8 +2569,8 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
     { name: "command", desc: "Command name (match=command, e.g. come)" },
     { name: "arg", desc: "All args after command (space-separated)" },
     { name: "args", desc: "same as arg" },
-    { name: "arg0", desc: "1st argument — /topla cobble 32 → cobble" },
-    { name: "arg1", desc: "2nd argument — /topla cobble 32 → 32" },
+    { name: "arg0", desc: "1st argument — /collect cobble 32 → cobble" },
+    { name: "arg1", desc: "2nd argument — /collect cobble 32 → 32" },
     { name: "arg2", desc: "3rd argument" }
   ],
   attacked: [
@@ -2605,7 +2605,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   item_count: [
     { name: "item", desc: "Watched item name" },
-    { name: "count", desc: "Inventory has insufficientki adet" }
+    { name: "count", desc: "How many the inventory has" }
   ],
   item_gained: [
     { name: "item", desc: "Gained item" },

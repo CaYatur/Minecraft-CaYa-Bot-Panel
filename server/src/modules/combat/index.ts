@@ -317,7 +317,7 @@ getRuntime(): CombatRuntime {
     this.setMode("idle", null);
   }
 
-  stopCombat(reason = "combat durduruldu") {
+  stopCombat(reason = "fight stopped") {
     this.companion.attackPlayer = null;
     this.attackTaskId = null;
     this.cancelTasksOfType("attack");
@@ -1543,7 +1543,7 @@ getRuntime(): CombatRuntime {
       if (this.mode === "fleeing") this.setMode("idle", null);
     }
 
-    report({ done: 1, total: 1, label: "fleeing tamam" });
+    report({ done: 1, total: 1, label: "got away" });
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
   }
 

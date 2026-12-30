@@ -422,7 +422,7 @@ export class FallGuardService {
     this.recoverJobs.sort((a, b) => b.priority - a.priority || a.placedAt - b.placedAt);
     this.log().info(
       "MLG reclaim queued",
-      `${method} @${job.x},${job.y},${job.z}${job.wantFilledCount != null ? ` · target dolu=${job.wantFilledCount}` : ""}`
+      `${method} @${job.x},${job.y},${job.z}${job.wantFilledCount != null ? ` · target filled=${job.wantFilledCount}` : ""}`
     );
   }
 

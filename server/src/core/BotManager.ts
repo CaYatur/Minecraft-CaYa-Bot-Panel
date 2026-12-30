@@ -284,7 +284,7 @@ export class BotManager extends EventEmitter {
   }
 
   stopBot(id: string) {
-    this.rules.cancelRunsForBot(id, "bot durduruldu", 0);
+    this.rules.cancelRunsForBot(id, "bot stopped", 0);
     this.mustGet(id).stop();
   }
 
@@ -321,7 +321,7 @@ export class BotManager extends EventEmitter {
   stopAll(ids?: string[]) {
     const targets = (ids ?? [...this.bots.keys()]).map((id) => this.bots.get(id)).filter(isDefined);
     for (const t of targets) {
-      this.rules.cancelRunsForBot(t.config.id, "botlar topluca durduruldu", 0);
+      this.rules.cancelRunsForBot(t.config.id, "all bots stopped", 0);
       t.stop();
     }
     return targets.length;
