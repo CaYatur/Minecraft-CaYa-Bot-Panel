@@ -2052,7 +2052,9 @@ export class BuildService {
     };
 
     /** Choose the next target according to the placement mode. */
-    const pickNext = (): BuildJob | null => {
+    const pickNext = (): BuildJob | null => pick(true) ?? pick(false);
+    /** `careful` = not the block that would take the bot its last way out, as long as there is another one. */
+    const pick = (careful: boolean): BuildJob | null => {
       const bot = instance.bot;
       if (!bot?.entity) return null;
       const now = Date.now();
@@ -2060,7 +2062,7 @@ export class BuildService {
       const ready = (job: BuildJob) => hasItemFor(job) && !waitsForNeighbor(job);
       // blocks in the air wait for the ones that touch something, even while those wait to be retried
       const touching = board.openJobs().some((j) => ready(j) && hasNeighbor(j));
-      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job)) && !shutsIn(job, now) && !hidesCorner(job, now);
+      const accept = (job: BuildJob) => job.retryAt <= now && ready(job) && (!touching || hasNeighbor(job)) && !shutsIn(job, now) && !hidesCorner(job, now) && !(careful && boxesIn(job));
 
       if (stickyJob && board.isOpen(stickyJob) && accept(stickyJob)) return stickyJob;
 
