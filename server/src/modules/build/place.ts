@@ -32,7 +32,7 @@ import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
 import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
-import { climbOut } from "./rungs";
+import { climbOut, isLadderTop } from "./rungs";
 import { v3 } from "./vec3util";
 
 
@@ -258,7 +258,9 @@ export async function pathNear(
   if (dist3(bot, x, y, z) <= range + 0.5) return;
   if (instance.config.movement.allowPlace !== false && opts?.movement?.allowPlace !== false) await bridgeBlockAtHand(instance, bot);
 
-  const goal = new goals.GoalNear(x, y, z, range);
+  // The route finder knows no way onto the top of a ladder: up to its last rung, the rest is climbOut's.
+  const onLadder = range < 1 && isLadderTop(bot, { x, y, z });
+  const goal = new goals.GoalNear(x, onLadder ? y - 1 : y, z, range);
   // on the way the bot goes on building: the very place it is going to may be taken by then
   const isTaken = () => range < 1 && [0, 1].some((h) => bot.blockAt(v3(Math.floor(x), Math.floor(y) + h, Math.floor(z)))?.boundingBox === "block");
   const wasTaken = isTaken();
@@ -322,7 +324,7 @@ export async function pathNear(
   try {
     while (!token.cancelled && inTime()) {
       if (token.cancelled) break;
-      if (noPath || (opts?.guess && widenedAt && !way && Date.now() - widenedAt > GUESS_MS)) break;
+      if (noPath || (opts?.guess && widenedAt && !way && Date.now() - Math.max(widenedAt, lastProgressAt) > GUESS_MS)) break;
       if (handUser(bot) === "eat") {
         // nobody runs while eating, and some servers look at that
         const since = Date.now();
