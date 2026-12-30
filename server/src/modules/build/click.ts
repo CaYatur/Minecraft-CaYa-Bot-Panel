@@ -88,8 +88,8 @@ export const forgetTakenBack = (bot: Bot): boolean => takenBack.delete(bot);
 
 /** Waits until the next click is due. While walking or jumping that comes before the aiming. */
 export async function clickPause(bot: Bot): Promise<void> {
-  const left = CLICK_GAP_MS - (Date.now() - (lastClick.get(bot) ?? 0));
-  if (left > 0) await sleep(left);
+  // A timer may ring a moment early. What was left of the wait then came after the aiming, and in a hop the bot was lower by then.
+  for (let left; (left = CLICK_GAP_MS - (Date.now() - (lastClick.get(bot) ?? 0))) > 0; ) await sleep(left);
 }
 
 type Listens = { on(event: string, fn: (...args: never[]) => void): unknown; removeListener(event: string, fn: (...args: never[]) => void): unknown };

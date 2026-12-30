@@ -27,6 +27,7 @@ import {
   oppositeFacing
 } from "../server/src/modules/build/maneuver";
 import { CLICKABLE, pointOnSide } from "../server/src/modules/build/aim";
+import { clickAndHear, clickPause } from "../server/src/modules/build/click";
 import {
   attachOffset,
   cardinalOfYaw,
@@ -493,6 +494,24 @@ function hinges() {
 }
 
 /** Whole builds by the real build service in a small fake world. */
+/** What is left of the wait when a timer rings early must not come after the aiming: in a hop the bot is lower by then. */
+async function pauses() {
+  const at = new Vec3(0, 64, 0);
+  const waited = await Promise.all(
+    Array.from({ length: 3000 }, async (_, i) => {
+      let clicked = 0;
+      const bot = { registry: {}, heldItem: null, on: () => {}, removeListener: () => {}, activateBlock: async () => {}, blockAt: () => ((clicked ||= Date.now()), { stateId: 0 }) } as never;
+      await sleep(i % 50);
+      await clickAndHear(bot, { way: { ref: { position: at }, at: [0, 1, 0] }, point: at } as never, at, null, { atMostMs: 1 });
+      await sleep(i % 37);
+      await clickPause(bot);
+      return Date.now() - clicked;
+    })
+  );
+  const early = waited.filter((ms) => ms < 100).length;
+  assert("the wait between two clicks is over when it ends", early === 0, `${early} of ${waited.length} too early`);
+}
+
 async function wholeBuilds() {
   const door = (dx: number, dz: number, hinge: string, facing = "south") => (["lower", "upper"] as const).map((half, dy) => ({ dx, dy, dz, name: "oak_door", properties: { facing, hinge, half } }));
   const wall = (cells: Array<[number, number, number]>, name = "oak_planks"): PlannedBlock[] => cells.map(([dx, dy, dz]) => ({ dx, dy, dz, name }));
@@ -1663,6 +1682,7 @@ async function main() {
   hinges();
   sight();
   chests();
+  await pauses();
   await placing();
   await wholeBuilds();
   await stock();
