@@ -1487,6 +1487,7 @@ async function main() {
       let refused = opts.refused ?? 0;
       let ticks = 0;
       let first = 0;
+      let deepest = 0;
       let ends: ((broken: boolean) => void) | null = null;
       const change = (at: Vec3, spec: string) => {
         const was = world.at(at);
@@ -1547,6 +1548,7 @@ async function main() {
         if (opts.cow && ticks === opts.cow[3] * 20) delete live.entities[7];
         tick();
         live.emit("physicsTick");
+        deepest = Math.min(deepest, live.entity.position.y - 64);
         if (live.entity.position.y < 40) break; // it fell
         // a busy computer makes up for up to three steps at once, with nothing in between
         if (opts.burst && ticks % opts.burst < 2) continue;
@@ -1554,7 +1556,7 @@ async function main() {
         time.pass(opts.burst && ticks % opts.burst === 2 ? 150 : 50);
         for (let i = 0; i < 3; i++) await new Promise((next) => setImmediate(next));
       }
-      const end = { there, secs: ticks / 20, first: first / 1000, dug, put, x: +live.entity.position.x.toFixed(1), y: +(live.entity.position.y - 64).toFixed(1) };
+      const end = { there, secs: ticks / 20, first: first / 1000, dug, put, x: +live.entity.position.x.toFixed(1), y: +(live.entity.position.y - 64).toFixed(1), deepest: +deepest.toFixed(1) };
       Object.assign(instance, { controlEpoch: 1 });
       for (let i = 0; i < 100 && there === undefined; i++) {
         if (live.entity.position.y < 40) live.emit("physicsTick");
@@ -1615,6 +1617,25 @@ async function main() {
     for (let z = 1; z < 12; z++) shores.push(...row(0, 0, -1, z), ...row(8, 10, -1, z));
     const partly = await across(asked1, shores, new Vec3(11, 64, 0), { dirt: 64, land: (c) => c.z < 10 });
     assert("where only part of the land is protected it builds the bridge beside that", partly.there === true && partly.put.length > 3 && partly.secs < 40, JSON.stringify(partly));
+    // A course a few blocks over a wide meadow. The search for a walk takes a while there, and its best guess is
+    // the grass under the goal: no way leads up again from down there.
+    const meadow: Cell[] = [];
+    for (let x = -30; x <= 60; x++) for (let z = -30; z <= 30; z++) meadow.push([x, -6 + Math.round(1.2 * Math.sin(x / 7) + 1.2 * Math.cos(z / 6)), z]);
+    const plate = (x0: number, x1: number, y: number, z0: number, z1: number) => Array.from({ length: z1 - z0 + 1 }, (_, i) => row(x0, x1, y, z0 + i)).flat();
+    const tower = (x: number, z: number, y0: number, y1: number, spec?: string): Cell[] => Array.from({ length: y1 - y0 + 1 }, (_, i) => [x, y0 + i, z, spec]);
+    const over5: Cell[] = [...meadow, ...plate(-1, 1, -1, -1, 1), [5, -1, 0], [8, 0, 0], [12, 0, 1], ...tower(13, 1, 0, 3), [14, 0, 1], ...tower(16, 1, 0, 4, "ladder[facing=west]"), ...tower(17, 1, -1, 4), [21, 4, 0], [24, 3, -1], ...plate(28, 30, 2, -2, 0)];
+    // the same with a first landing that is a block lower, and a neo behind it
+    const dips: Cell[] = [...meadow, ...plate(-1, 1, -1, -1, 1), [4, -2, 0], [7, -1, 0], ...tower(8, 0, -1, 3), [9, -1, 0], ...plate(12, 14, 0, -1, 1)];
+    const still = { canDig: false, allowPlace: false };
+    const high = [];
+    for (const [cells, to, look] of [[over5, new Vec3(29, 67, -1), FAST], [over5, new Vec3(29, 67, -1), 0.1], [dips, new Vec3(13, 65, 0), FAST], [dips, new Vec3(13, 65, 0), SLOW]] as const) {
+      glance = look;
+      high.push(await across(course, cells, to, { at: [0.5, 0, 0.5], movement: still }));
+    }
+    assert("over a meadow the parkour action stays on the course, and turns round in no jump", high.every((r) => r.there === true && r.deepest >= -1), JSON.stringify(high.map((r) => [r.there, r.x, r.y, r.deepest, r.secs])));
+    const down = await across(course, [...meadow, ...plate(-1, 1, -1, -1, 1)], new Vec3(20, 60, 6), { at: [0.5, 0, 0.5], movement: still });
+    glance = FAST;
+    assert("and goes down where that is the way", down.there === true && down.y < -3, JSON.stringify([down.there, down.x, down.y, down.secs]));
     // more than 20 seconds of jumps: the action looks for the rest of the way anew then
     const long = [];
     for (const [back, gap, len] of [[4, 2, 3], [6, 3, 4]] as const) {

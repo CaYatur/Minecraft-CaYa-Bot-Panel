@@ -10,6 +10,7 @@ import { Floors } from "./jumpRoute";
 import { finishMeal, halt, outOfReach, saveJump, slidesOff, takePlannedJump } from "./jumpRunner";
 import { canSprint, Terrain } from "./jumpSolver";
 import { leaveOutFailed, pruneThroughFloor } from "./steps";
+import { cutPathAtDrop } from "./trail";
 import { slowDiggingAfloat, swimAtSurface } from "./water";
 import { Vec3 } from "vec3";
 
@@ -3043,7 +3044,27 @@ async function runPathOnce(
       cleanup();
       resolve();
     };
+    /** where the bot last stood: at the top of a jump it is higher than that */
+    let stood = bot.entity.position.y;
+    type Step = { x: number; y: number; z: number; parkour?: boolean };
+    /** the landing of the jump it is about to make, or in the middle of */
+    let aim: Step | null = null;
     const onPath = (r: { status: string; path?: unknown[] }) => {
+      const way = (r.path ?? []) as Step[];
+      if (bot.entity && !isAirborne(bot)) {
+        stood = bot.entity.position.y;
+        aim = way[0]?.parkour ? way[0] : null;
+      } else if (aim) {
+        // While the search runs the way is made anew in every step, from the place nearest to the bot: early in a
+        // jump that is the edge it left. It turned back for it in the air and fell short.
+        const { x, y, z } = aim;
+        const i = way.findIndex((n) => n.x === x && n.y === y && n.z === z);
+        if (i > 0) way.splice(0, i);
+      }
+      // No way is known yet, and the best guess is often the ground below the goal. From there none may
+      // lead up again, while one with jumps would have led on from here.
+      const { y } = goal as unknown as { y?: number };
+      if (r.status !== "success") cutPathAtDrop(way, Math.min(stood, y ?? stood) - 1.5);
       if (r.status !== "noPath" && r.status !== "timeout") return;
       const over = () => {
         if (done) return;
