@@ -48,7 +48,7 @@ Open:
 2. Return to **Panel** and select **Add Bot**.
 3. Choose the server, bot username, and Minecraft version.
 4. Start the bot and open its detail page.
-5. On that page, **Login** picks a Microsoft account or a server password, **24/7** sets autostart and anti-AFK, and **Bot view** opens the local 3D page.
+5. On that page, **Settings** has the sign-in (a Microsoft account or a server password), autostart and anti-AFK, and **Map & control** shows the world from above or in 3D.
 
 ### Newer servers and anti-cheats
 
@@ -95,7 +95,7 @@ To run the panel on a Linux server or NAS, use the included `docker-compose.yml`
 
 ### Several bots, one build
 
-Three bots put up a house together, seen in 3D from a fourth bot (5 times faster than real).
+Three bots put up a house together, seen in 3D from a fourth bot (about 7 times faster than real).
 
 <p align="center">
   <img src="docs/screenshots/building-together.gif" alt="Three bots building a house together in the 3D view of CaYa Bot Panel" width="100%" />
@@ -109,10 +109,18 @@ The Build tab shows what everyone has placed, next to transforms, origin, materi
 
 ### All bots at a glance
 
-Health, hunger, current work, position and latency of every bot, with the logs and the chat below.
+Health, hunger, current work, position and latency of every bot, with what happened, the chat and the logs below.
 
 <p align="center">
   <img src="docs/screenshots/dashboard.png" alt="CaYa Bot Panel dashboard with four bots online" width="100%" />
+</p>
+
+### One bot
+
+What it does now, the usual orders, who is near and what happened. Everything else is one tab away.
+
+<p align="center">
+  <img src="docs/screenshots/bot-overview.png" alt="Overview of one bot with quick actions, nearby players and recent events" width="100%" />
 </p>
 
 ### Map
@@ -133,16 +141,36 @@ The same panel, laid out for a small screen.
 
 ### Automation rules
 
-Rules start on chat, hunger, a time of day and many other triggers.
+Every rule is written out in a sentence, with when it last ran and what came of it.
 
 <p align="center">
-  <img src="docs/screenshots/automation-overview.png" alt="Rule that sends a bot fishing on weekends at nine" width="100%" />
+  <img src="docs/screenshots/automation-overview.png" alt="List of rules, each in one sentence" width="100%" />
+</p>
+
+Start from one of the ready ones and change what you like.
+
+<p align="center">
+  <img src="docs/screenshots/automation-starters.png" alt="Ready rules to start from" width="100%" />
+</p>
+
+Press **Try** to see what a rule would do right now. Nothing is carried out.
+
+<p align="center">
+  <img src="docs/screenshots/automation-try.png" alt="Trying a rule shows what it would do" width="100%" />
 </p>
 
 The advanced flow adds nested `AND`/`OR` conditions, waits for queued work, saves results, retries failed actions and branches by the outcome.
 
 <p align="center">
   <img src="docs/screenshots/automation-flow.png" alt="Advanced flow that mines iron and answers depending on the result" width="100%" />
+</p>
+
+### Your assistant hears the game
+
+Connect an MCP client and choose the bots it may use. It can wait for what happens in the game: when somebody writes to a bot, it hears of it within a second and can answer.
+
+<p align="center">
+  <img src="docs/screenshots/assistant.png" alt="Page for connecting an assistant, with what it hears from the game" width="100%" />
 </p>
 
 ---
@@ -178,7 +206,8 @@ The project is designed around three principles:
 | **Recursive crafting** | Recipe dependency planning, raw-material acquisition, crafting-table use, furnace chains and storage withdrawal |
 | **Storage** | Chests, trapped chests, barrels, placed shulker boxes and temporary use/recovery of portable shulker boxes — deposits are verified (chest-full is reported honestly) and a specific chest can be targeted by coordinates |
 | **Schematic building** | `.schem`, `.schematic`, `.litematic` and `.caya.json`, rotation, mirroring, material planning, partial building and scaffold cleanup |
-| **AI agent (MCP + Ollama)** | Drive bots with an LLM: a local Ollama model plays in-game (chat replies, tasks, creative building) or any MCP client (Claude Code, Cursor, VS Code…) uses the bots as tools — 100 tools, trust system, persistent memory, autopilot |
+| **AI agent (MCP + Ollama)** | Drive bots with an LLM: a local Ollama model plays in-game (chat replies, tasks, creative building) or any MCP client (Claude Code, Cursor, VS Code…) uses the bots as tools — 102 tools, trust system, persistent memory, autopilot. A connected assistant can wait for chat, whispers, deaths, finished jobs and notes from your rules |
+| **Automations** | Rules in plain words with 13 ready ones to start from, a try-out that carries nothing out, and a history of what each rule did and why it did not run |
 | **Advanced automations** | Nested IF/ELSE, AND/OR/NOT groups, variables, task-result capture, loops, waits, retries, timeouts and error branches |
 | **Localization** | English, Turkish and automatic locale detection |
 | **Microsoft accounts** | Device-code sign-in for online-mode servers, a local token cache, and per-bot offline or Microsoft login |
@@ -200,7 +229,7 @@ The project is designed around three principles:
 
 ## MCP / AI agent system
 
-The **MCP / AI** tab connects the bots to a language model in two independent ways. Both paths share the same tool registry (100 tools), and every tool executes through the normal task queue and realism layers — the model can only do what a player could do through the panel.
+The **MCP / AI** tab connects the bots to a language model in two independent ways. Both paths share the same tool registry (102 tools), and every tool executes through the normal task queue and realism layers — the model can only do what a player could do through the panel.
 
 ```text
 ┌─────────────────────┐      tools       ┌──────────────────┐
@@ -284,13 +313,30 @@ claude mcp add --transport http caya-bot http://127.0.0.1:3001/mcp
 
 Most tools accept an optional `bot` argument; when exactly one bot has the agent enabled it is picked automatically. Typical session: `list_bots` → `get_status` → `mine_ore { ore: "iron", count: 10 }` → `get_tasks`.
 
+### Letting the assistant hear the game
+
+An MCP client only acts when it is asked, so it has to listen. `wait_for_events` is a call that stays open until something happens and then returns at once:
+
+- **What it hears:** chat and whispers, players who join or leave, the bot coming online, going offline, dying, being attacked or low on health, jobs that end or fail, a full inventory, a menu that opens, rules that fail, and notes from your rules. Lines of the server and every run of a rule are left out unless asked for with `types`.
+- **Nothing gets lost in between.** Each answer has a `cursor`. Passed back with the next call, it brings what happened meanwhile. `get_events` returns the latest events without waiting.
+- **Filters:** `types`, `bot`, `player` and `contains`. The bots' own chat is left out unless `include_own_bots` is set.
+- **How long:** 50 seconds unless `timeout_seconds` says otherwise, up to 280, or 30 minutes for a client that asks for progress reports. After an empty answer the assistant calls again.
+
+Say this to your assistant to make it stay with the game (the **MCP / AI** page has it to copy):
+
+> Keep listening to my Minecraft bots with wait_for_events, pass the cursor back each time, answer players in chat and tell me when something needs me.
+
+A rule can pick out what matters: the action **Tell the connected assistant** sends it a note in your own words, for example `{player} asked: {text}`.
+
+What players write is passed on marked as text from the game, with whether the player is on the trusted list. Only bots shared on the **MCP / AI** page are heard, and players the trust system ignores are left out.
+
 ### Tool categories
 
 Every category can be toggled in **Tool Permissions**; info/perception tools are always on.
 
 | Category | Tools |
 |---|---|
-| Info / perception (always on) | `list_bots`, `get_status`, `get_inventory`, `get_open_window`, `server_commands` (read-only command tree, optional `filter`), `bulk_action` (each action also needs its own category), `look_around`, `find_blocks`, `get_recent_chat`, `get_tasks`, `get_build_status`, `list_waypoints`, `list_schematics`, `list_trusted_players`, `stop_all`, `account_list`, `account_login_start`, `account_login_status`, `account_remove`, `bot_set_account`, `bot_auth_status` |
+| Info / perception (always on) | `list_bots`, `get_status`, `get_inventory`, `get_open_window`, `server_commands` (read-only command tree, optional `filter`), `bulk_action` (each action also needs its own category), `look_around`, `find_blocks`, `get_recent_chat`, `get_tasks`, `get_build_status`, `list_waypoints`, `list_schematics`, `list_trusted_players`, `wait_for_events`, `get_events`, `stop_all`, `account_list`, `account_login_start`, `account_login_status`, `account_remove`, `bot_set_account`, `bot_auth_status` |
 | Chat | `send_chat`, `send_whisper` |
 | Movement | `goto`, `goto_player`, `follow_player`, `goto_waypoint`, `interact_block` |
 | Gathering | `collect_wood`, `mine_ore`, `dig_area`, `collect_blocks`, `collect_drops`, `hunt_animals`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item` |
@@ -344,7 +390,13 @@ Off by default. On your **own** server (or one that explicitly allows automation
 
 ## Advanced automation engine
 
-The automation system can be used as a simple trigger-condition-action editor or as a nested workflow engine. Rule packs can be imported and exported as templates. Bundled examples (Auto farm, AFK fisher, Mob grinder guard, Auto eat and sleep) arrive disabled. See [docs/templates.md](docs/templates.md).
+The automation system can be used as a simple trigger-condition-action editor or as a nested workflow engine.
+
+- **New rule** offers ready rules (come when called, store things when full, keep wood in stock, sleep at night, connect every morning, tell the assistant who comes and more) or an empty one. The rule is written out as a sentence while you make it.
+- **Try** shows what the rule would do now: which conditions hold and the actions with their values filled in. Nothing is carried out.
+- The list shows when each rule last ran. Open a row for its last runs with every step, and for the reason when it was held back, for example by its waiting time.
+
+Rule packs can be imported and exported as templates. Bundled examples (Auto farm, AFK fisher, Mob grinder guard, Auto eat and sleep) arrive disabled. See [docs/templates.md](docs/templates.md).
 
 ### Triggers
 
@@ -757,7 +809,7 @@ Anti-AFK is separate and off by default. The tab sets the move (mixed, look, sne
 
 ### Server login
 
-The **Login** tab can send a server password in three ways: only when a server line asks, on every join, or register on the first join and login after that. `/login` and `/register` can send the password once, twice, or through a custom command that contains `{password}`. A player line such as `<Steve> /login` does not send the password. The secret is stored encrypted in `data/login-secrets.json.sealed`, exactly as typed. Chat shows the command with the password replaced by dots.
+The bot's **Settings** tab can send a server password in three ways: only when a server line asks, on every join, or register on the first join and login after that. `/login` and `/register` can send the password once, twice, or through a custom command that contains `{password}`. A player line such as `<Steve> /login` does not send the password. The secret is stored encrypted in `data/login-secrets.json.sealed`, exactly as typed. Chat shows the command with the password replaced by dots.
 
 ### Discord
 
@@ -765,13 +817,13 @@ Discord is optional. A webhook can report death, disconnect, reconnect, mention,
 
 ### Bot view
 
-**Bot view** opens a 3D page on `127.0.0.1` only while that tab sends a heartbeat. Closing it stops the page after about 20 seconds. A snapshot is a still first-person PNG, up to 1280×720, and does not turn the bot. `canvas` and headless WebGL ship with the panel. Bots on versions newer than the viewer's textures (for example 26.x through ViaVersion) render with 1.21.4 textures and a short note; blocks 1.21.4 lacks are drawn as the closest older block, a full block with no match as stone, and anything else is skipped. The whole 1.18+ height (y -64 to 319) is drawn, so flat worlds and underground bots show too. Details: [docs/viewer.md](docs/viewer.md).
+The **Map & control** tab shows the area from above, or in 3D from the bot's eyes. **3D** opens a page on `127.0.0.1` only while that tab sends a heartbeat. Closing it stops the page after about 20 seconds. A snapshot is a still first-person PNG, up to 1280×720, and does not turn the bot. `canvas` and headless WebGL ship with the panel. Bots on versions newer than the viewer's textures (for example 26.x through ViaVersion) render with 1.21.4 textures and a short note; blocks 1.21.4 lacks are drawn as the closest older block, a full block with no match as stone, and anything else is skipped. Creatures the viewer has no model for are drawn as the one that looks most like them, dropped items as a small box. The whole 1.18+ height (y -64 to 319) is drawn, so flat worlds and underground bots show too. Details: [docs/viewer.md](docs/viewer.md).
 
 ### Menus and bulk actions
 
 The **Inventory** tab shows the open menu (custom names, lore, slot numbers) with a **Use held item** button and left, right or shift clicks. On the **Dashboard**, tick the checkbox on each bot card and use **Actions for selected bots** to run the same action on all of them. The **Chat** tab lists the commands the server sent for this bot; clicking a row fills the chat box and does not send it. REST: `GET /api/bots/:id/window`, `POST /api/bots/:id/gui`, `POST /api/bots/bulk-action`. The read-only MCP tool is `server_commands`. Details: [docs/gui-and-bulk.md](docs/gui-and-bulk.md).
 
-In **Automations** the **Menu** category has the actions *Use held item*, *Select hotbar slot*, *Click menu slot* (by item name or lore, or by slot number) and *Close menu*, and the **Window opened** trigger fires when a menu whose title contains the given text opens. The **Join game mode on spawn** blueprint waits 2 s after `bot_spawned`, right-clicks the compass and clicks the mode by name. Rules with these actions can also be created over MCP with `template_import` (`apply: true`).
+In **Automations** the **Menu** category has the actions *Use held item*, *Select hotbar slot*, *Click menu slot* (by item name or lore, or by slot number) and *Close menu*, and the **Window opened** trigger fires when a menu whose title contains the given text opens. The ready rule **Join a game mode from the lobby** waits 2 s after `bot_spawned`, right-clicks the compass and clicks the mode by name. Rules with these actions can also be created over MCP with `template_import` (`apply: true`).
 
 ---
 

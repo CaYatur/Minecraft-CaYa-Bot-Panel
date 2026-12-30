@@ -10,7 +10,7 @@ The work that followed 1.0.4 (Microsoft accounts, 24/7 mode, Discord, automation
 
 ## 3.1.0 — 2026-12-30
 
-A tidier panel that also opens on your phone, several bots on one build, and new work for the bots: fishing, breeding, trading, enchanting and digging out areas. Under it, a long round of trying every job in the real game, on a plain server, on one with an anti-cheat and on old versions, and mending what failed.
+A tidier panel that also opens on your phone, several bots on one build, rules in plain words, an assistant that hears the game, and new work for the bots: fishing, breeding, trading, enchanting and digging out areas. Under it, a long round of trying every job in the real game, on a plain server, on one with an anti-cheat and on old versions, and mending what failed.
 
 ### Added
 - **Several bots share one build.** Choose helpers in the Build tab (bots online on the same server). Each takes a part, helps with the rest when it is done, and takes over when another one leaves, is stopped or has to fight. They use what is in their inventories and in the chests nearby, and clean up their temporary blocks. A 447-block house takes three bots about a minute and one bot about two and a half. *Stop for all bots* ends it for everyone. Agent tools: `build_schematic` with `helpers`, `stop_build` with `team`.
@@ -18,6 +18,8 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Docker.** `docker-compose.yml` for a Linux server or NAS, see [docs/docker.md](docs/docker.md).
 - **Parkour with a plan.** Where there is no way to walk, the bot works out a whole route of walks and jumps before the first step: gaps up to four blocks (the *Max gap* setting; three unless you change it), jumps round a wall up to three blocks long (neo jumps), under a low ceiling, round corners, up and down, onto fences, ladders and vines, and one jump after the other. It works in *Go to*, in *Follow* and in the parkour action, also on servers with an anti-cheat.
 - **Players far away.** *Follow* and *Go to player* work for a player who is out of sight. The bot goes where the server's locator bar, another bot or its own memory says the player is, and looks round from there. Long ways are walked in parts, so 300 blocks are no longer too far.
+- **An assistant that hears the game.** A connected MCP client can wait with `wait_for_events` until somebody writes in chat or whispers, joins, a job ends, or a bot dies or is attacked, and gets it within a second. Nothing between two calls is lost. `get_events` returns the latest without waiting. Rules have a new action, *Tell the connected assistant*, for notes in your own words.
+- **Rules that explain themselves.** Each rule stands in the list as a sentence, with its last run. *Try* shows what it would do now without doing it, and the history shows every step of the last runs, or why the rule was held back. 13 ready rules to start from.
 - **Fishing.** Until a number of catches or until stopped. The bot finds open water, uses up worn rods first without breaking them, and puts the catch in a chest when the inventory is full.
 - **Breeding.** Feeds pairs of grown animals with food it carries, up to a herd size you set, and closes the gates it opens.
 - **Villager trading.** Lists what the villagers nearby offer and trades one offer, or everything that gives or takes an item, up to a price.
@@ -27,10 +29,10 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Map.** The loaded area from above with players, mobs and waypoints; press a place to send the bot there.
 - **Driving by hand.** Take over a bot with W A S D and the mouse, or with buttons on a phone, over the map or from its eyes. Work in progress waits and goes on afterwards.
 - **Rules at a time of day,** on chosen weekdays, also for bots that are offline, with new actions to connect and disconnect a bot. Fishing, breeding, trading and enchanting can be used in rules too.
-- Six more agent tools (100 in all): `dig_area`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item`.
+- Eight more agent tools (102 in all): `wait_for_events`, `get_events`, `dig_area`, `go_fishing`, `breed_animals`, `look_at_trades`, `trade_with_villager`, `enchant_item`.
 
 ### Changed
-- **Simpler panel.** A bot's page opens with an overview, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
+- **Simpler panel.** A bot's page opens with an overview: where to go, what to get, what to say, who is near and what happened. The dashboard has a list of what happened to all bots. The MCP page is in three parts, starting with how to connect. The Build and Tasks tabs and the forms of rules show first what is needed most, advanced settings are folded away, items show their icons, and everything fits on a phone screen.
 - **Fights.** The bot keeps its distance between blows, times them to the cooldown of its weapon, raises a shield against arrows and creepers, uses a bow or crossbow when the enemy is far, eats and drinks away from the enemy, holds a totem when it is weak, and flees when it is losing. Against players it hits at a run. Against a group it backs out of the ring, hits the nearest one and steps aside from arrows. An archer is met from as far as it shoots and followed on foot while it backs away, so it gets fewer shots. Critical hits, which never landed before, now do.
 - **Protecting a player.** The bot knows who hit whom and goes for the attacker that is the greatest danger, player, monster or angered animal, also round a corner, and moves on to the next one without a pause. When the player has run ahead it catches up first instead of standing there for an enemy it could not reach. It leaves alone who did nothing: a friend standing by when you fall, a calm enderman, a monster in a cave below.
 - **The game's own movement rules** from 1.13 on: water, soul sand, honey, slime, bushes, vines, ladders and sneaking move the bot exactly as they move a player.
@@ -109,6 +111,12 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Rules with an advanced flow** were listed with nothing after THEN, and two hints in the English panel were in Turkish.
 - **Stopped bots** kept their memory, about 20 MB each, and their movement timer went on running until the panel was closed. Both end with the bot now.
 - **Rules on a timer or on an item count** started their wait again each time any rule was saved, so an hourly rule could be put off for a whole evening.
+- **Rules for low health or hunger ran with every join**, because the bot took both for 0 until the server had sent them.
+- **Go to in a rule** went to a saved place even when coordinates were given, and refused the coordinate 0.
+- **The 3D view** drew no stairs at all, and dropped items and newer creatures as bright pink boxes.
+- **Advancements and deaths** were taken for chat of the player, so a rule or the agent could answer to them.
+- **A builder on a roof without a way down** searched for a way all around for minutes. It opens the roof for a moment, goes in and repairs it.
+- **Materials** of a build are listed by the item you need: *torch*, not *wall_torch*.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
 ## 3.0.10 — 2026-12-22

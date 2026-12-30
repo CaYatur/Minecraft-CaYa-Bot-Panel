@@ -1795,6 +1795,9 @@ export class BotInstance extends EventEmitter {
   }
 
   private emitVitals() {
+    // the spawn and the experience come before the first health packet: until then health and hunger are not 0 but
+    // unknown, and rules for low health or hunger must not run with every join
+    if (!this.bot || this.bot.health === undefined) return;
     this.emit("vitals", {
       botId: this.config.id,
       health: this.runtime.health,
