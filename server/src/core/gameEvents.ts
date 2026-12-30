@@ -10,15 +10,27 @@ const WELL = 12;
 const LIST_SETTLE_MS = 5_000;
 
 /** Puts what a bot notices into the panel's list of events. */
+/** Task labels begin in two languages and rules compare against them; an assistant gets the kind of task instead. */
+const LEAD = /^(git|parkur|goto player|fetch|fly|deposit|depodan al|drop item|savun|attack|craft|maden|ground items|hunter search): |^(odun topla|topla|avlan|mob temizle|till soil|plant|harvest|farm|breed|trade|enchant|dig area) /;
+export function taskInWords(type: string, label: string): string {
+  const rest = LEAD.test(label) ? label.replace(LEAD, "") : "";
+  return rest ? `${type} ${rest}` : /^[\x20-\x7e]*$/.test(label) && !/^yemek/.test(label) ? label : type;
+}
+
 export function reportEvents(manager: BotManager, inst: BotInstance): void {
   const own = (name: string | undefined) => Boolean(name) && [...manager.bots.values()].some((b) => b.config.username.toLowerCase() === name!.toLowerCase());
+  // two profiles may lead to the same server
+  const place = () => {
+    const server = manager.getServer(inst.config.serverId);
+    return server ? `${server.host.toLowerCase()}:${server.port}` : inst.config.serverId;
+  };
   const add = (event: Omit<NewEvent, "botId" | "bot" | "serverId">) =>
     manager.events.add({
       ...event,
       ...(own(event.player) ? { ownBot: true } : {}),
       botId: inst.config.id,
       bot: inst.config.username,
-      serverId: inst.config.serverId
+      serverId: place()
     });
 
   let wasOnline = false;
@@ -70,6 +82,10 @@ export function reportEvents(manager: BotManager, inst: BotInstance): void {
     menu = id;
   });
   inst.on("taskEvent", (p: { kind: "done" | "failed"; taskType: string; label: string; error?: string }) =>
-    add({ type: p.kind === "done" ? "task_done" : "task_failed", text: p.error ? `${p.label}: ${p.error}` : p.label, data: { task: p.taskType } })
+    add({
+      type: p.kind === "done" ? "task_done" : "task_failed",
+      text: `${taskInWords(p.taskType, p.label)}${p.error ? `: ${p.error}` : ""}`,
+      data: { task: p.taskType, label: p.label, ...(p.error ? { error: p.error } : {}) }
+    })
   );
 }

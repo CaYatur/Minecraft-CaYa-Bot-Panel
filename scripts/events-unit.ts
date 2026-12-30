@@ -3,11 +3,12 @@ import { EventEmitter } from "node:events";
 import http from "node:http";
 import express from "express";
 import { EventHub } from "../server/src/core/eventHub";
-import { reportEvents } from "../server/src/core/gameEvents";
+import { reportEvents, taskInWords } from "../server/src/core/gameEvents";
 import { EVENT_TOOLS, readFilter, wanted } from "../server/src/modules/agent/eventTools";
 import { createMcpRouter } from "../server/src/modules/agent/mcpHttp";
 import { defaultMcpSettings } from "../server/src/modules/agent/settings";
 import { RuleEngine, type AutomationRule } from "../server/src/modules/automation/RuleEngine";
+import { parseChatComponent, parseChatMessage } from "../server/src/modules/chat/parse";
 import { RunLog } from "../server/src/modules/automation/runs";
 
 let failures = 0;
@@ -52,7 +53,7 @@ console.log("the list");
 console.log("what bots report");
 const makeBot = (id: string) => Object.assign(new EventEmitter(), { config: { id, username: id, serverId: "s" }, status: "online" });
 {
-  const manager = { events: new EventHub(), bots: new Map<string, unknown>() };
+  const manager = { events: new EventHub(), bots: new Map<string, unknown>(), getServer: () => ({ host: "Play.example", port: 25565 }) };
   const [a, b] = [makeBot("BotA"), makeBot("BotB")];
   for (const x of [a, b]) manager.bots.set(x.config.id, x);
   reportEvents(manager as never, a as never);
@@ -191,7 +192,21 @@ async function progress() {
   assert("one that did hears that the call goes on, with a number that grows", out[0] === "text/event-stream" && said[0].progressToken === "p" && said[1].progress > said[0].progress);
 }
 
+function whoSaidIt() {
+  console.log("who said it");
+  const name = (n: string) => ({ text: n, insertion: n, clickEvent: { action: "suggest_command", value: `/tell ${n} ` } });
+  const kind = (translate: string, ...w: unknown[]) => parseChatComponent({ json: { translate, with: w } });
+  const prize = { translate: "chat.square_brackets", with: [{ text: "Isn't It Iron Pick" }] };
+  for (const t of ["task", "goal", "challenge"]) assert(`an advancement (${t}) is about a player, not from one`, kind(`chat.type.advancement.${t}`, name("Alex"), prize)?.kind === "server");
+  assert("so is a death", kind("death.attack.player", name("Alex"), name("Steve"))?.kind === "server");
+  assert("also as plain text", parseChatMessage("Alex has made the advancement [Stone Age]").kind === "server");
+  const hi = kind("chat.type.text", name("Alex"), "hello there");
+  assert("a player's words stay the player's", hi?.kind === "player" && hi.username === "Alex" && hi.text === "hello there");
+  assert("whoever writes about an advancement still writes", parseChatMessage("<Alex> Steve has made the advancement [Stone Age]").username === "Alex");
+}
+
 async function rules() {
+  assert("a job is named in one language", taskInWords("goto", "git: 1 2 3") === "goto 1 2 3" && taskInWords("collect-block", "topla dirt +20") === "collect-block dirt +20" && taskInWords("acquire-food", "yemek edin") === "acquire-food" && taskInWords("goto", "waypoint: Home") === "waypoint: Home" && taskInWords("fish", "AFK fish") === "AFK fish");
   console.log("runs of rules");
   let now = 0;
   const log = new RunLog(() => {}, () => (now += 10));
@@ -215,7 +230,10 @@ async function rules() {
     sendChat: (t: string) => chat.push(t),
     getSnapshot: () => ({ inventory: null })
   });
-  const manager = Object.assign(new EventEmitter(), { events, bots: new Map([["a", inst]]), get: (id: string) => (id === "a" ? inst : undefined) });
+  const asked: Array<Record<string, unknown>> = [];
+  Object.assign(inst, { enqueueAction: (a: Record<string, unknown>) => void asked.push(a) });
+  const waypoints = { forServer: () => [{ id: "w1", name: "Home", x: 1, y: 64, z: 2 }] };
+  const manager = Object.assign(new EventEmitter(), { events, waypoints, bots: new Map([["a", inst]]), get: (id: string) => (id === "a" ? inst : undefined) });
   const engine = new RuleEngine(manager as never);
   const rule = (more: Partial<AutomationRule>): AutomationRule => ({
     id: "r1",
@@ -237,6 +255,21 @@ async function rules() {
   assert("what it did is kept", done.result === "done" && done.steps.map((s) => s.kind).join() === "send_chat,tell_assistant" && done.steps[0]!.text === "text=hello Alex" && /Alex/.test(done.trigger ?? ""));
   engine.onChat("a", "Alex", "hi again");
   assert("and why it did not run", engine.runs.of("r1")[0]!.why === "cooldown" && chat.length === 1);
+
+  const go = async (action: Record<string, unknown>) => {
+    asked.length = 0;
+    engine.rules = [rule({ id: "go", cooldownMs: 0, actions: [{ type: "goto", ...action }] })];
+    engine.onChat("a", "Alex", "hi");
+    await sleep(20);
+    return { run: engine.runs.of("go")[0]!, asked: asked.map((a) => [a.type, a.player ?? [a.x, a.y, a.z].join(" ")].join(" ")).join() };
+  };
+  assert("coordinates are kept when a player sets the rule off, also 0", (await go({ x: 0, y: 64, z: "-12" })).asked === "goto 0 64 -12");
+  assert("without coordinates it goes to that player", (await go({})).asked === "goto-player Alex");
+  assert("a player by name", (await go({ player: "Steve" })).asked === "goto-player Steve");
+  assert("a saved place, in any spelling", (await go({ waypoint: "home" })).asked === "goto 1 64 2");
+  const nowhere = await go({ waypoint: "Mine" });
+  assert("a place that is not there is said", nowhere.asked === "" && nowhere.run.result === "failed" && nowhere.run.steps.some((s) => /no saved place called "Mine"/.test(s.error ?? s.text ?? "")));
+  assert("so are coordinates that are none", (await go({ x: "{nope}", y: 1, z: 1 })).run.result === "failed");
 
   const night = rule({ id: "r2", conditions: [{ type: "health_below", threshold: 5 }], cooldownMs: 0 });
   engine.rules = [night];
@@ -275,6 +308,7 @@ async function rules() {
 async function main() {
   await overHttp();
   await progress();
+  whoSaidIt();
   await rules();
   console.log(failures ? `\n${failures} FAILED` : "\nevents-unit passed");
   process.exit(failures ? 1 : 0);

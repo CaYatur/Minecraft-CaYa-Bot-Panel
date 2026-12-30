@@ -327,7 +327,7 @@ export class RuleEngine {
   }
 
   private openRun(rule: AutomationRule, botId: string, ctx: AutomationContext, test = false): RuleRun {
-    return this.runs.begin({ ruleId: rule.id, rule: rule.name, botId, bot: this.manager.get(botId)?.config.username ?? "", trigger: sayTrigger(ctx), ...(test ? { test } : {}) });
+    return this.runs.begin({ ruleId: rule.id, rule: rule.name, botId, bot: this.manager.get(botId)?.config.username ?? "", ...(test ? { test } : { trigger: sayTrigger(ctx) }) });
   }
 
   private skip(rule: AutomationRule, botId: string, why: SkipReason, ctx: AutomationContext, unmet?: string[]) {
@@ -1462,7 +1462,7 @@ export class RuleEngine {
     const type = String(action.type);
 
     if (dry) {
-      log.info(`[TEST] ${type}`, JSON.stringify({ ...action, ctx }));
+      log.info(`[TEST] ${type}`, JSON.stringify(action));
       return;
     }
 
@@ -1628,7 +1628,13 @@ export class RuleEngine {
         const name = interpolate(String(action.waypoint), ctx).trim();
         const list = this.manager.waypoints.forServer(inst.config.serverId);
         const wp = list.find((w) => w.name.toLowerCase() === name.toLowerCase() || w.id === name);
-        if (wp) inst.enqueueAction({ type: "goto", x: wp.x, y: wp.y, z: wp.z, label: `waypoint: ${wp.name}` });
+        if (!wp) throw new Error(`There is no saved place called "${name}" on this server.`);
+        inst.enqueueAction({ type: "goto", x: wp.x, y: wp.y, z: wp.z, label: `waypoint: ${wp.name}` });
+      } else if (action.x != null && !action.player) {
+        // whoever set the rule off is in ctx.player: the coordinates come first
+        const [x, y, z] = [action.x, action.y, action.z].map((v) => Number(interpolate(String(v ?? ""), ctx).trim() || NaN));
+        if (![x, y, z].every(Number.isFinite)) throw new Error("Go: x, y and z must be numbers.");
+        inst.enqueueAction({ type: "goto", x, y, z });
       } else if (action.player || ctx.player) {
         const p = interpolate(String(action.player ?? ctx.player ?? ""), ctx).trim();
         if (!p || p.startsWith("{")) {
@@ -1640,8 +1646,6 @@ export class RuleEngine {
           return;
         }
         inst.enqueueAction({ type: "goto-player", player: p });
-      } else if (action.x != null) {
-        inst.enqueueAction({ type: "goto", x: action.x, y: action.y, z: action.z });
       }
       return;
     }
