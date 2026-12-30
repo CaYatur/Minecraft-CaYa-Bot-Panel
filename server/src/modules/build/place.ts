@@ -229,6 +229,9 @@ export const gentleDrop = (health: number): number => 3 + Math.max(0, Math.min(4
 /** How long the wider search may take for a place that is only a guess. */
 const GUESS_MS = 1_500;
 
+/** What a hole in its own wall costs the bot on its way: some temporary blocks to step over it are better. */
+const BREACH_COST = 8;
+
 export async function pathNear(
   instance: BotInstance,
   x: number,
@@ -258,7 +261,7 @@ export async function pathNear(
   if (spares) steps!.maxDropDown = gentleDrop(bot.health ?? 20);
   if (structure) {
     const movements = (bot.pathfinder as unknown as { movements?: { exclusionAreasBreak: Array<(b: Block) => number> } }).movements;
-    movements?.exclusionAreasBreak.push((b) => (!digOut && partOfBuild(bot, b) ? 100 : 0));
+    movements?.exclusionAreasBreak.push((b) => (!partOfBuild(bot, b) ? 0 : digOut ? BREACH_COST : 100));
   }
   if (dist3(bot, x, y, z) <= range + 0.5) return;
   if (instance.config.movement.allowPlace !== false && opts?.movement?.allowPlace !== false) await bridgeBlockAtHand(instance, bot);
@@ -306,6 +309,12 @@ export async function pathNear(
         if (r.path) r.path.length = 0;
         budget++;
         widenedAt ||= Date.now();
+        // On a ledge or in a room without a way out: with every wider search it looked in all directions for ways
+        // that are not there, ran out of time and never got to break through.
+        if (structure && !structure.keepWhole && !digOut && !opts?.guess && bot.entity && isShutIn(towerWorld(instance, structure), bot.entity.position.offset(0, 0.2, 0).floored())) {
+          digOut = true;
+          lastProgressAt = Date.now();
+        }
         setSearchBudget(bot, budget);
         setImmediate(() => {
           if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
