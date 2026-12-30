@@ -16,6 +16,8 @@ import type { BotAuthType, BotConfig, ServerProfile, StateSnapshot, Waypoint } f
 import { USERNAME_RE, defaultBotConfig, mergeConfig, newId } from "../types";
 import { createLogger } from "../utils/logger";
 import { BotInstance } from "./BotInstance";
+import { EventHub } from "./eventHub";
+import { reportEvents } from "./gameEvents";
 import { PanelError } from "./errors";
 import { WaypointStore } from "./Waypoints";
 
@@ -43,6 +45,8 @@ export class BotManager extends EventEmitter {
   readonly waypoints = new WaypointStore();
   readonly worldMemory = new WorldMemory();
   readonly rules = new RuleEngine(this);
+  /** what happened in the game, for the panel and for assistants that wait for it */
+  readonly events = new EventHub();
   servers: ServerProfile[] = [];
   private readonly log = createLogger("manager");
 
@@ -444,6 +448,7 @@ export class BotManager extends EventEmitter {
         finishPrompt: (accountId, result) => accounts.finishPrompt(accountId, result)
       }
     );
+    reportEvents(this, inst);
     // A viewer belongs to one mineflayer connection; close it when that connection ends.
     inst.on("status", (p: { status?: string }) => {
       if (p?.status !== "online") stopViewIfStale(inst.config.id, p?.status === "connecting" ? null : inst.bot);

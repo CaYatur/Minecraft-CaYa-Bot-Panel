@@ -32,7 +32,7 @@ assert("clock: the minute matches", clockDue({ at: "08:05" }, monday8) && clockD
 assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && !clockDue({ at: "20:05" }, monday8));
 {
   // two bots and one rule for all of them, ten seconds apart
-  const engine = new RuleEngine({ bots: new Map() } as never) as unknown as { rateOk(rule: object, bot: string): boolean };
+  const engine = new RuleEngine({ bots: new Map() } as never) as unknown as { heldBack(rule: object, bot: string): string | null };
   const rule = (type: string) => ({ id: type, trigger: { type }, cooldownMs: 10_000, maxTriggersPerMinute: 2 });
   {
     let slots: Array<{ name: string; count: number }> = [];
@@ -73,8 +73,8 @@ assert("clock: another minute does not", !clockDue({ at: "08:06" }, monday8) && 
     assert("another time or switching it off counts at once", timed.intervals.get("hourly")?.ms === 60_000 && !timed.intervals.has("other"));
     for (const { timer } of timed.intervals.values()) clearInterval(timer);
   }
-  assert("a timer for all bots runs on each of them, and then waits", engine.rateOk(rule("interval"), "a") && engine.rateOk(rule("interval"), "b") && !engine.rateOk(rule("interval"), "a") && !engine.rateOk(rule("interval"), "b"));
-  assert("one bot answers in chat, not all of them", engine.rateOk(rule("chat"), "a") && !engine.rateOk(rule("chat"), "b"));
+  assert("a timer for all bots runs on each of them, and then waits", engine.heldBack(rule("interval"), "a") === null && engine.heldBack(rule("interval"), "b") === null && engine.heldBack(rule("interval"), "a") !== null && engine.heldBack(rule("interval"), "b") !== null);
+  assert("one bot answers in chat, not all of them", engine.heldBack(rule("chat"), "a") === null && engine.heldBack(rule("chat"), "b") !== null);
 }
 assert("clock: weekdays", clockDue({ at: "08:05", days: [1] }, monday8) && !clockDue({ at: "08:05", days: [0, 6] }, monday8));
 assert("clock: a wrong time never runs", !["", "25:00", "8", "08:5", "08:05:00"].some((at) => clockDue({ at }, monday8)) && !clockDue({}, monday8));

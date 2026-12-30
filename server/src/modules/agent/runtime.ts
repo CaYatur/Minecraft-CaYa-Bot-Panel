@@ -133,7 +133,7 @@ export class AgentRuntime {
       // chat-only mode for untrusted players: no tools at all
       const hunterChatOnly = Boolean(inst.config.combat.hunter?.enabled);
       const antiAfkLock = Boolean(inst.config.alwaysOn?.antiAfk.enabled);
-      const tools = trusted && !hunterChatOnly && !antiAfkLock ? allowedTools(settings) : [];
+      const tools = trusted && !hunterChatOnly && !antiAfkLock ? allowedTools(settings).filter((t) => !t.mcpOnly) : [];
       const toolSpecs: OllamaToolSpec[] = tools.map((t) => ({
         type: "function",
         function: { name: t.name, description: t.description, parameters: t.inputSchema }

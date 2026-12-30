@@ -578,8 +578,34 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h(async (req, res) => {
       const botId = String(req.body?.botId ?? "");
       if (!botId) throw new PanelError("botId is required");
-      await manager.rules.testRule(req.params.id!, botId);
-      res.json({ ok: true });
+      const rule = manager.rules.list().find((x) => x.id === req.params.id);
+      if (!rule) throw new PanelError("Rule not found.", 404);
+      res.json({ ok: true, run: await manager.rules.testRule(rule, botId) });
+    })
+  );
+  // the same for one that is still being written
+  r.post(
+    "/rules/try",
+    h(async (req, res) => {
+      const botId = String(req.body?.botId ?? "");
+      if (!botId) throw new PanelError("botId is required");
+      const rule = req.body?.rule;
+      if (!rule || typeof rule !== "object" || typeof rule.trigger?.type !== "string") throw new PanelError("rule is required");
+      res.json({ ok: true, run: await manager.rules.tryDraft(rule, botId) });
+    })
+  );
+  r.get(
+    "/rules/runs",
+    h((req, res) => {
+      const id = String(req.query.rule ?? "");
+      res.json(id ? { runs: manager.rules.runs.of(id) } : { latest: manager.rules.runs.latest() });
+    })
+  );
+  r.get(
+    "/events",
+    h((req, res) => {
+      const limit = Math.max(1, Math.min(300, Number(req.query.limit) || 100));
+      res.json({ events: manager.events.after(0).filter((e) => e.type !== "server_message").slice(-limit) });
     })
   );
   r.get(

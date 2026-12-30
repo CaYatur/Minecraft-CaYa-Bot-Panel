@@ -4,6 +4,7 @@ import { accounts } from "../auth/accounts";
 import { redactGameCommand } from "../alwaysOn/loginPrompt";
 import { PLATFORM_TOOLS } from "./platformTools";
 import { GUI_TOOLS } from "./guiTools";
+import { EVENT_TOOLS } from "./eventTools";
 import type { BotInstance } from "../../core/BotInstance";
 import type { BotManager } from "../../core/BotManager";
 import { PRIORITY } from "../../core/TaskQueue";
@@ -42,6 +43,12 @@ export interface AgentToolContext {
   settings: McpSettings;
   source: "mcp" | "ollama" | "panel";
   host: AgentHostOps;
+  /** the settings as they are now: a tool that waits outlives a change */
+  current?: () => McpSettings;
+  /** the caller has gone */
+  signal?: AbortSignal;
+  /** the caller wants to hear that a long call is still going on */
+  onProgress?: (waitedMs: number) => void;
 }
 
 export interface AgentToolDef {
@@ -52,6 +59,8 @@ export interface AgentToolDef {
   inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
   /** tool can run without a resolved bot (e.g. list_bots) */
   needsBot?: boolean;
+  /** not for the in-game agent: it is told what happens, and would stand waiting in the middle of its work */
+  mcpOnly?: boolean;
   /**
    * Extra availability gate on top of the category toggle — used by the
    * utility ("izinli sunucu") mode: default OFF, only enabled from the panel.
@@ -1620,7 +1629,9 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   saveWaypointHere,
   // GUI menüleri, eldeki eşya ve toplu işlem (issue #34)
   ...GUI_TOOLS,
-  ...PLATFORM_TOOLS
+  ...PLATFORM_TOOLS,
+  // what happens in the game
+  ...EVENT_TOOLS
 ];
 
 export function toolByName(name: string): AgentToolDef | undefined {

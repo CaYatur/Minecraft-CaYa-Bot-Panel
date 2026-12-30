@@ -22,6 +22,10 @@ export const EV = {
   /** Issue #34 — sunucunun declare_commands listesi */
   BOT_SERVER_COMMANDS: "bot:serverCommands",
   PANEL_NOTIFY: "panel:notify",
+  /** something happened in the game: a GameEvent */
+  GAME_EVENT: "game:event",
+  /** a rule ran, or was held back: a RuleRun */
+  RULE_RUN: "rule:run",
   // Faz 18 — MCP / AI agent
   MCP_STATUS: "mcp:status",
   MCP_ACTIVITY: "mcp:activity",

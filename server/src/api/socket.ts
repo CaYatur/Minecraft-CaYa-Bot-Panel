@@ -38,6 +38,11 @@ export function setupSocket(io: Server, manager: BotManager, supportedVersions: 
   // server profile CRUD + config değişimleri de tüm panellere anında yansır
   manager.on("changed", () => broadcastSnapshot());
 
+  manager.events.on("event", (e: { type: string }) => {
+    if (e.type !== "server_message") io.emit(EV.GAME_EVENT, e);
+  });
+  manager.on("ruleRun", (run) => io.emit(EV.RULE_RUN, run));
+
   // İ1: tüm loglar canlı olarak panele akar
   logHub.addSink((entry) => io.emit(EV.BOT_LOG, entry));
 
