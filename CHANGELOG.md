@@ -116,7 +116,7 @@ A tidier panel that also opens on your phone, several bots on one build, rules i
 - **The 3D view** drew no stairs at all, and dropped items and newer creatures as bright pink boxes.
 - **Advancements and deaths** were taken for chat of the player, so a rule or the agent could answer to them.
 - **A builder on a roof without a way down** searched for a way all around for minutes. It opens the roof for a moment, goes in and repairs it.
-- **Errors and progress in Turkish** turned up in the English panel, in Discord messages and in what an assistant was told. The server speaks one language now, and the panel translates it.
+- **Errors and progress in Turkish** turned up in the English panel, in Discord messages and in what an assistant was told. They are in English everywhere now.
 - **Materials** of a build are listed by the item you need: *torch*, not *wall_torch*.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
