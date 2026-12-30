@@ -530,7 +530,7 @@ export class FallGuardService {
     // --- zaten yere yapışık / soft landing: su dökme ---
     // remaining çok küçük + yavaş = ayak değiyor (onGround bayrağı gecikebilir)
     if (remaining <= 0.45) {
-      this.state.lastAction = "yerde (remaining≤0.45) — MLG yok";
+      this.state.lastAction = "on the ground (remaining≤0.45), no save needed";
       this.fallPeakY = null;
       this.emit();
       return;
@@ -589,7 +589,7 @@ export class FallGuardService {
     }
     // hasar 0 tahmin — dökme
     if (predictedDamage < 1 && !lethal) {
-      this.state.lastAction = "dmg≈0 — MLG yok";
+      this.state.lastAction = "dmg≈0, no save needed";
       this.emit();
       return;
     }
@@ -721,7 +721,7 @@ export class FallGuardService {
       }
     } catch (e) {
       this.lastMlgAt = 0;
-      this.state.lastAction = `hata: ${e instanceof Error ? e.message : String(e)}`;
+      this.state.lastAction = `error: ${e instanceof Error ? e.message : String(e)}`;
       this.log().warn("Fall recovery failed", e instanceof Error ? e.message : String(e));
     } finally {
       this.stopBadLandingSteer(bot);
@@ -975,7 +975,7 @@ private async tryEquipTotem(bot: Bot) {
    * su bile gecikir; diğer malzemeler daha sıkı.
    */
   private isSafeToReclaim(bot: Bot, job: MlgRecoverJob): { ok: boolean; reason?: string } {
-    if (!bot.entity) return { ok: false, reason: "entity yok" };
+    if (!bot.entity) return { ok: false, reason: "no entity" };
     if (this.busy) return { ok: false, reason: "MLG aktif" };
     if (this.instance.status !== "online") return { ok: false, reason: "offline" };
 
@@ -1107,7 +1107,7 @@ private async tryEquipTotem(bot: Bot) {
         this.state.lastAction = `reclaim deniyor: ${job.method} (#${job.tries})`;
       }
     } catch (e) {
-      this.log().debug("MLG reclaim hata", e instanceof Error ? e.message : String(e));
+      this.log().debug("MLG reclaim failed", e instanceof Error ? e.message : String(e));
     } finally {
       this.reclaimBusy = false;
     }

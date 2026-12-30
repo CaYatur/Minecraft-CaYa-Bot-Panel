@@ -70,5 +70,5 @@ export async function runFetch(inst: BotInstance, wanted: string, count: number,
     left -= n;
     await sleep(100);
   }
-  report({ done: 3, total: 3, label: "getir bitti" });
+  report({ done: 3, total: 3, label: "handed over" });
 }

@@ -1855,7 +1855,7 @@ getRuntime(): CombatRuntime {
     const got = await runSmartCollectDrops(this.instance, undefined, 12, token, (p) => report({ done: 0, total: 1, label: p.label ?? "picking up" }));
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     this.log().info(got ? `Picked up ${got} stack(s) at the death point` : "Nothing left at the death point");
-    report({ done: 1, total: 1, label: "loot denemesi bitti" });
+    report({ done: 1, total: 1, label: "looked for the loot" });
   }
 
   // ---- defense / death ------------------------------------------------------
@@ -1939,7 +1939,7 @@ getRuntime(): CombatRuntime {
             if (!hits) this.log().info("Attacker disappeared — defense ended", label);
             break;
           }
-          report({ done: 0, total: 1, label: `savun ${label} · searching` });
+          report({ done: 0, total: 1, label: `${label} · searching` });
           await sleep(100);
           continue;
         }
@@ -1974,7 +1974,7 @@ getRuntime(): CombatRuntime {
         report({
           done: hits,
           total: Math.max(hits + 1, 1),
-          label: `savun ${labelEntity(entity)} · ${dist.toFixed(1)}m${hits ? ` · ${hits} hit` : ""}`
+          label: `${labelEntity(entity)} · ${dist.toFixed(1)}m${hits ? ` · ${hits} hit` : ""}`
         });
 
         if (entity.health !== undefined && entity.health <= 0) {

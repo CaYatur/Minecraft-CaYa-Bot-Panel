@@ -153,7 +153,7 @@ export class GatherService {
       report({
         done: Math.min(gained, requestedDelta),
         total: requestedDelta,
-        label: label ?? `odun +${gained}/${requestedDelta} · inventory ${current}/${target}`
+        label: label ?? `wood +${gained}/${requestedDelta} · inventory ${current}/${target}`
       });
     };
 
@@ -229,7 +229,7 @@ export class GatherService {
     }
 
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-    this.log().success(`Odun toplama bitti (+${countNow() - start}, inventory ${countNow()})`);
+    this.log().success(`Wood gathered (+${countNow() - start}, inventory ${countNow()})`);
   }
 
   async runCollectDrops(filter: string | undefined, radius: number, token: TaskToken, report: ProgressFn) {

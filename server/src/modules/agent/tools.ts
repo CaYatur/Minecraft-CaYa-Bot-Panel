@@ -7,6 +7,7 @@ import { GUI_TOOLS } from "./guiTools";
 import { EVENT_TOOLS } from "./eventTools";
 import type { BotInstance } from "../../core/BotInstance";
 import type { BotManager } from "../../core/BotManager";
+import { taskInWords } from "../../core/gameEvents";
 import { PRIORITY } from "../../core/TaskQueue";
 import type { BotConfig } from "../../types";
 import { addCayaJsonSchematic, listSchematics } from "../build";
@@ -122,9 +123,9 @@ function normName(v: string): string {
   return v.trim().toLowerCase().replace(/^minecraft:/, "").replace(/\s+/g, "_");
 }
 
-function taskReply(task: { id: string; label: string } | null, extra = ""): string {
+function taskReply(task: { id: string; type: string; label: string } | null, extra = ""): string {
   if (!task) return `Done.${extra ? " " + extra : ""}`;
-  return `Task queued: "${task.label}" (id ${task.id.slice(0, 8)}). It runs async — check progress with get_tasks.${extra ? " " + extra : ""}`;
+  return `Task queued: "${taskInWords(task.type, task.label)}" (id ${task.id.slice(0, 8)}). It runs async — check progress with get_tasks.${extra ? " " + extra : ""}`;
 }
 
 function fmtTime(timeOfDay: number): string {
@@ -181,7 +182,7 @@ const getStatus: AgentToolDef = {
     const cur = i.tasks.currentSummary;
     lines.push(
       cur
-        ? `Current task: ${cur.label} [${cur.state}${cur.progress ? ` ${cur.progress.done}/${cur.progress.total}` : ""}] · queued: ${i.tasks.queueSummaries.length}`
+        ? `Current task: ${taskInWords(cur.type, cur.label)} [${cur.state}${cur.progress ? ` ${cur.progress.done}/${cur.progress.total}` : ""}] · queued: ${i.tasks.queueSummaries.length}`
         : `Current task: none · queued: ${i.tasks.queueSummaries.length}`
     );
     const c = i.combat.getRuntime();
@@ -341,15 +342,15 @@ const getTasks: AgentToolDef = {
     const lines: string[] = [];
     lines.push(
       cur
-        ? `Current: ${cur.label} [${cur.state}${cur.progress ? ` ${cur.progress.done}/${cur.progress.total} ${cur.progress.label ?? ""}` : ""}]`
+        ? `Current: ${taskInWords(cur.type, cur.label)} [${cur.state}${cur.progress ? ` ${cur.progress.done}/${cur.progress.total} ${cur.progress.label ?? ""}` : ""}]`
         : "Current: (idle)"
     );
     const q = t.queueSummaries;
-    lines.push(q.length ? `Queue (${q.length}): ${q.map((s) => s.label).join(" | ")}` : "Queue: empty");
+    lines.push(q.length ? `Queue (${q.length}): ${q.map((s) => taskInWords(s.type, s.label)).join(" | ")}` : "Queue: empty");
     const hist = t.historySummaries.slice(-5);
     if (hist.length) {
       lines.push("Recent history:");
-      for (const s of hist) lines.push(`- ${s.label} → ${s.state}${s.error ? ` (${s.error})` : ""}`);
+      for (const s of hist) lines.push(`- ${taskInWords(s.type, s.label)} → ${s.state}${s.error ? ` (${s.error})` : ""}`);
     }
     return lines.join("\n");
   }

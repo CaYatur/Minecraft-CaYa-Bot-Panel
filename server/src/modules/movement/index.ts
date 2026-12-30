@@ -1463,7 +1463,7 @@ export async function runFollow(
       let tracked = bot.players[playerName]?.entity ?? null;
       if (!tracked) {
         if (await goAfter(bot)) continue;
-        throttledReport(`${playerName} not visible — bekleniyor`);
+        throttledReport(`${playerName} not visible, waiting`);
         await sleep(1200);
         if (instance.status !== "online") throw new Error("Connection lost — follow ended.");
         continue;

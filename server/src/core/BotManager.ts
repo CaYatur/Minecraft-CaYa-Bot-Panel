@@ -17,7 +17,7 @@ import { USERNAME_RE, defaultBotConfig, mergeConfig, newId } from "../types";
 import { createLogger } from "../utils/logger";
 import { BotInstance } from "./BotInstance";
 import { EventHub } from "./eventHub";
-import { reportEvents } from "./gameEvents";
+import { reportEvents, taskInWords } from "./gameEvents";
 import { PanelError } from "./errors";
 import { WaypointStore } from "./Waypoints";
 
@@ -551,7 +551,7 @@ export class BotManager extends EventEmitter {
         error?: string;
         progress?: { done: number; total: number; label?: string };
       }) => {
-        notifyDiscord(inst.config.username, p.kind === "done" ? "taskDone" : "taskFailed", `${p.label}${p.error ? `: ${p.error}` : ""}`);
+        notifyDiscord(inst.config.username, p.kind === "done" ? "taskDone" : "taskFailed", `${taskInWords(p.taskType, p.label)}${p.error ? `: ${p.error}` : ""}`);
         this.rules.onTaskEvent(p.botId, p.kind, p.taskType, p.label, {
           taskId: p.taskId,
           state: p.state,

@@ -133,7 +133,7 @@ export class SurvivalService {
         .sort((a, b) => foodScore(b.name) - foodScore(a.name))[0];
 
     if (!best()) {
-      this.log().debug("Yenilecek yiyecek yok");
+      this.log().debug("Nothing to eat");
       return false;
     }
 
@@ -208,9 +208,9 @@ export class SurvivalService {
         } catch {
           this.log().info("Cooking skipped or no furnace — mmainging with raw meat");
         }
-        report({ done: 2, total: 3, label: "ye…" });
+        report({ done: 2, total: 3, label: "eating…" });
         await this.eatBest();
-        report({ done: 3, total: 3, label: "yemek edin bitti" });
+        report({ done: 3, total: 3, label: "food done" });
       }
     );
   }

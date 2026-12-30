@@ -5,6 +5,7 @@ import * as path from "path";
 import { createBot, type Bot } from "mineflayer";
 import { CHAT_LOGS_DIR } from "../config/paths";
 import { installDigAnswer } from "./digAnswer";
+import { taskInWords } from "./gameEvents";
 import { installLibraryFixes, installLostGround } from "./libraryFixes";
 import { installOldDoors } from "./oldDoors";
 import { installProtocolCompat, type ProtocolCompatHandle } from "./protocolCompat";
@@ -244,7 +245,7 @@ export class BotInstance extends EventEmitter {
       this.log.warn(`Task force-detached (hung runner abandoned): ${s.label}`, s.error);
     });
     this.tasks.on("taskFailed", (s: TaskSummary, err: string) => {
-      this.log.error(`Task failed: ${s.label}`, err);
+      this.log.error(`Task failed: ${taskInWords(s.type, s.label)}`, err);
       this.emit("taskEvent", {
         botId: this.config.id,
         kind: "failed" as const,
@@ -590,7 +591,7 @@ export class BotInstance extends EventEmitter {
       throw new Error(ANTI_AFK_LOCK);
     }
     if (this.config.combat.hunter?.enabled && !["chat", "stop", "stop-combat", "cancel-task"].includes(type)) {
-      throw new Error("Hunter modu açık: diğer işlemler kilitli, LLM yalnızca sohbet edebilir");
+      throw new Error("Hunter mode is on: every other action is locked, the model can only chat");
     }
     switch (type) {
       case "goto": {
@@ -1272,7 +1273,7 @@ export class BotInstance extends EventEmitter {
         this.serverCommandState = next;
         this.emit("serverCommands", { botId: this.config.id, commands: next });
       } catch (err) {
-        this.log.warn("Komut ağacı okunamadı", err instanceof Error ? err.message : String(err));
+        this.log.warn("Could not read the command tree", err instanceof Error ? err.message : String(err));
       }
     });
   }

@@ -675,6 +675,11 @@ async function runDirectWorldGather(
     return p ? bot.blockAt(p) : null;
   };
   let canDive = true;
+  /** One on the bottom of a lake or a river that a dive reaches. */
+  const sunken = () => {
+    const spot = canDive ? findSunken(bot, matchCandidate as never) : null;
+    return spot && canGetDrop(bot, spot.block) ? spot : null;
+  };
   const equipFor = async (block: unknown) => {
     const toolBot = bot as unknown as { tool?: { equipForBlock(block: unknown): Promise<void> }; loadPlugin(plugin: unknown): void };
     try {
@@ -728,7 +733,7 @@ async function runDirectWorldGather(
       maxRadius: 72,
       surfaceTravel: true,
       movement: { canDig: false, allowPlace: false, parkour: true, timeoutMs: 30_000 },
-      probe: () => bot.entity.position.distanceTo(from) > 12 && Boolean(walkable(20))
+      probe: () => bot.entity.position.distanceTo(from) > 12 && Boolean(walkable(20) ?? sunken())
     });
     if (!found) throw new Error(`${requested}: ${why}`);
     noProgress = 0;
@@ -743,9 +748,9 @@ async function runDirectWorldGather(
       if (got >= target) break;
     }
     let block = walkable(32);
-    if (!block && canDive) {
-      const spot = findSunken(bot, matchCandidate as never);
-      if (spot && canGetDrop(bot, spot.block)) {
+    if (!block) {
+      const spot = sunken();
+      if (spot) {
         const came = await dive(instance, spot, { item: requested, matching: matchCandidate as never, have: countHave, target, equip: equipFor }, token, (label) =>
           report({ done: Math.min(got, target), total: target, label })
         ).catch((e) => {
@@ -778,9 +783,12 @@ async function runDirectWorldGather(
         maxRadius: !again && lastResort() ? 48 : RAW_GATHERABLE.has(requested) ? 96 : 112,
         surfaceTravel: true,
         movement: { canDig: false, allowPlace: false, parkour: true, timeoutMs: 45_000 },
-        probe: () => Boolean(walkable(20))
+        // clay lies under water nearly always: who looks for it on land only walks past rivers full of it
+        probe: () => Boolean(walkable(20) ?? sunken())
       });
-      block = walkable(32) ?? lastResort();
+      block = walkable(32);
+      if (!block && sunken()) continue;
+      block ??= lastResort();
       if (!block && (!found || again)) {
         throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
       }

@@ -1,3 +1,4 @@
+import { taskInWords } from "../../core/gameEvents";
 import * as crypto from "crypto";
 import { EventEmitter } from "events";
 import * as fs from "fs";
@@ -322,7 +323,7 @@ export class AgentService extends EventEmitter {
     const onTask = (p: { kind: "done" | "failed"; label: string; error?: string; taskType: string }) => {
       if (!this.isAutopilotActive(inst)) return;
       const rt = this.ensureRuntime(inst);
-      rt.pushEvent(p.kind === "done" ? `Task finished: ${p.label}` : `Task FAILED: ${p.label}${p.error ? ` (${p.error})` : ""}`);
+      rt.pushEvent(p.kind === "done" ? `Task finished: ${taskInWords(p.taskType, p.label)}` : `Task FAILED: ${taskInWords(p.taskType, p.label)}${p.error ? ` (${p.error})` : ""}`);
     };
     const onAttacked = (p: { attacker?: string; source: "mob" | "player" }) => {
       if (!this.isAutopilotActive(inst)) return;

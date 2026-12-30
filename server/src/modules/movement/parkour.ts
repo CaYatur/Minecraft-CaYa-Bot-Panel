@@ -1856,7 +1856,7 @@ export async function executeGapJump(
   if (ownsLock) parkourLocks.add(bot);
 
   const g = Math.min(10, Math.max(1, Math.round(gap)));
-  report?.({ done: 0, total: 1, label: `parkur ${g} blok atlama → ${landing.x},${landing.y},${landing.z}` });
+  report?.({ done: 0, total: 1, label: `jump over ${g} → ${landing.x},${landing.y},${landing.z}` });
   // Steps may come two or three at once. The loop below looks too late then: it flew over the landing, or hopped on from it.
   let steer = () => false;
   const onTick = () => {
@@ -2036,8 +2036,8 @@ export async function executeGapJump(
       if ((Math.floor(pos.x) !== landing.x || Math.floor(pos.z) !== landing.z) && Math.abs(pos.y - ly) < 0.6) {
         await settleOnBlock(bot, lx, lz, token);
       }
-      report?.({ done: 1, total: 1, label: `parkur ${g} OK` });
-      instance.getLogger().info(`Parkour jump succeeded`, `${g} blok → ${landing.x},${landing.y},${landing.z}`);
+      report?.({ done: 1, total: 1, label: `jump over ${g} done` });
+      instance.getLogger().info(`Parkour jump succeeded`, `${g} blocks → ${landing.x},${landing.y},${landing.z}`);
     } else {
       instance.getLogger().debug("Parkour jump weak landing", `gap=${g} d=${Math.hypot(pos.x - lx, pos.z - lz).toFixed(1)}`);
     }
@@ -2167,7 +2167,7 @@ export async function tryCommittedGapJumpToward(
     await handoffToManualControl(bot, 80);
     if (token.cancelled) return false;
 
-    report?.({ done: 0, total: 1, label: "parkur: hedef dursun" });
+    report?.({ done: 0, total: 1, label: "waiting for the target to stand still" });
     const aim = await waitTargetStable(() => {
       const p = target.position;
       return { x: p.x, y: p.y, z: p.z };
@@ -2511,7 +2511,7 @@ async function climbViaPathfinder(
         lastY = y;
         lastProgressAt = Date.now();
       } else if (Date.now() - lastProgressAt > 2800) {
-        instance.getLogger().info("Merdiven path stuck", `${(Date.now() - lastProgressAt) / 1000}s ilerleme yok — drop`);
+        instance.getLogger().info("Ladder path stuck", `${(Date.now() - lastProgressAt) / 1000}s without progress, letting go`);
         done(false);
       }
     }, 150);
@@ -2620,7 +2620,7 @@ async function climbManualHold(
         lastProgressAt = Date.now();
       } else {
         clearControls(bot);
-        instance.getLogger().info("Ladder stuck", "ilerleme yok — abandoned (targete kilit yok)");
+        instance.getLogger().info("Ladder stuck", "no progress, given up");
         return "stuck";
       }
     }
@@ -2728,7 +2728,7 @@ export async function climbLadderParkour(
   const p0 = bot.entity.position;
   const ladder0 = findNearbyLadder(bot, Math.floor(p0.x), Math.floor(p0.y), Math.floor(p0.z));
   if (!ladder0) {
-    report?.({ done: 1, total: 1, label: "merdiven yok" });
+    report?.({ done: 1, total: 1, label: "no ladder" });
     return false;
   }
 
@@ -2875,7 +2875,7 @@ async function overTheCourse(
   const cfg = parkourFromMovement(instance.config.movement);
 
   ensureParkourBot(instance);
-  report({ done: 0, total: 1, label: `parkur git → ${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}` });
+  report({ done: 0, total: 1, label: `parkour to → ${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}` });
 
   let gx = x;
   let gy = y;
@@ -2897,7 +2897,7 @@ async function overTheCourse(
   while (!token.cancelled && attempts < maxAttempts) {
     attempts++;
     if (!refreshTarget()) {
-      report({ done: 1, total: 1, label: "parkur target kayboldu" });
+      report({ done: 1, total: 1, label: "target lost" });
       return;
     }
 
@@ -2953,7 +2953,7 @@ async function overTheCourse(
     }
 
     if (!refreshTarget()) {
-      report({ done: 1, total: 1, label: "parkur target kayboldu" });
+      report({ done: 1, total: 1, label: "target lost" });
       return;
     }
 
@@ -2996,7 +2996,7 @@ async function overTheCourse(
         } else {
           const land = findGapLanding(bot, { x: gx, y: gy, z: gz }, cfg.maxGap);
           if (land && land.gap <= cfg.maxGap) {
-            instance.getLogger().info("Parkur gap jump", `${land.gap} blok → ${land.x},${land.y},${land.z}`);
+            instance.getLogger().info("Parkour gap jump", `${land.gap} blocks → ${land.x},${land.y},${land.z}`);
             const ok = await executeGapJump(instance, land, land.gap, token, report);
             if (ok) continue;
           }

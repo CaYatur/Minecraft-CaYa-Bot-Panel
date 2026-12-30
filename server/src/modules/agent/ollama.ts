@@ -45,7 +45,7 @@ function friendlyOllamaError(err: unknown, host: string): Error {
   const msg = err instanceof Error ? err.message : String(err);
   if (/ECONNREFUSED|fetch failed|ENOTFOUND|network|abort/i.test(msg)) {
     return new Error(
-      `Ollama'ya ulaşılamadı (${host}). Ollama çalışıyor mu? Kur: https://ollama.com · Başlat: "ollama serve" · (${msg})`
+      `Could not reach Ollama (${host}). Is it running? Install: https://ollama.com · Start: "ollama serve" · (${msg})`
     );
   }
   return new Error(msg);
@@ -120,17 +120,17 @@ export async function ollamaChat(
   if (!res.ok) {
     const errBody = await res.text().catch(() => "");
     if (res.status === 404 && /model/i.test(errBody)) {
-      throw new Error(`Model "${opts.model}" Ollama'da yüklü değil — terminalde çalıştır: ollama pull ${opts.model}`);
+      throw new Error(`Model "${opts.model}" is not installed in Ollama. Run in a terminal: ollama pull ${opts.model}`);
     }
     if (/does not support tools/i.test(errBody)) {
       throw new Error(
-        `Model "${opts.model}" araç (tool) çağrısını desteklemiyor — llama3.1, qwen2.5, qwen3 veya mistral-nemo gibi tool destekli bir model seç.`
+        `Model "${opts.model}" does not support tool calls. Choose one that does, such as llama3.1, qwen2.5, qwen3 or mistral-nemo.`
       );
     }
-    throw new Error(`Ollama hata ${res.status}: ${errBody.slice(0, 300)}`);
+    throw new Error(`Ollama error ${res.status}: ${errBody.slice(0, 300)}`);
   }
   const data = (await res.json()) as { message?: OllamaMessage; error?: string };
   if (data.error) throw new Error(`Ollama: ${data.error}`);
-  if (!data.message) throw new Error("Ollama boş yanıt döndürdü");
+  if (!data.message) throw new Error("Ollama gave an empty answer");
   return data.message;
 }

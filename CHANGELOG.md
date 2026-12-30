@@ -25,7 +25,7 @@ A tidier panel that also opens on your phone, several bots on one build, rules i
 - **Villager trading.** Lists what the villagers nearby offer and trades one offer, or everything that gives or takes an item, up to a price.
 - **Enchanting.** The best offer at a table nearby that experience and lapis lazuli allow, or only from a level you set.
 - **Dig out an area.** Everything between two corners, from the top down, or a tunnel of any width and height in front of the bot. Chests, beds and blocks next to lava stay and are named at the end, a full inventory goes to a chest first, and an interrupted job goes on where it stopped. In the Work tab, in rules and as the agent tool `dig_area`.
-- **Clay and sand from the bottom of lakes and rivers.** When there is none on land the bot dives for it, minds its air and comes up in time.
+- **Clay and sand from the bottom of lakes and rivers.** When there is none on land the bot dives for it, minds its air and comes up in time. While it looks round for some it sees what lies in the rivers and lakes it passes.
 - **Map.** The loaded area from above with players, mobs and waypoints; press a place to send the bot there.
 - **Driving by hand.** Take over a bot with W A S D and the mouse, or with buttons on a phone, over the map or from its eyes. Work in progress waits and goes on afterwards.
 - **Rules at a time of day,** on chosen weekdays, also for bots that are offline, with new actions to connect and disconnect a bot. Fishing, breeding, trading and enchanting can be used in rules too.
@@ -116,6 +116,7 @@ A tidier panel that also opens on your phone, several bots on one build, rules i
 - **The 3D view** drew no stairs at all, and dropped items and newer creatures as bright pink boxes.
 - **Advancements and deaths** were taken for chat of the player, so a rule or the agent could answer to them.
 - **A builder on a roof without a way down** searched for a way all around for minutes. It opens the roof for a moment, goes in and repairs it.
+- **Errors and progress in Turkish** turned up in the English panel, in Discord messages and in what an assistant was told. The server speaks one language now, and the panel translates it.
 - **Materials** of a build are listed by the item you need: *torch*, not *wall_torch*.
 - **Editing a rule** kept only the fields the form shows; the others are now kept.
 
