@@ -221,6 +221,7 @@ function towers() {
   const outside = { x: 4, y: 8, z: 0 };
   const upstairs = { x: 1, y: 10, z: 1 };
   assert("from a room high up with an open hatch in its floor there is a way down to start a tower", towerSpots(world(hatchRoom, [], [[0, 9, 0]]), outside, upstairs).some((s) => s.groundY === 0) && !towerSpots(world([...hatchRoom, [0, 9, 0]]), outside, upstairs).some((s) => s.groundY === 0));
+  assert("a shut hatch over a ladder is a way down as well, one over nothing is not", towerSpots(world([...hatchRoom, [0, 9, 0]], [], [[0, 9, 0], [0, 8, 0]]), outside, upstairs).some((s) => s.groundY === 0) && !towerSpots(world([...hatchRoom, [0, 9, 0]], [], [[0, 9, 0]]), outside, upstairs).some((s) => s.groundY === 0));
   assert("a tower starts on top of a roof, not under it", towerSpots(world(lid), target, me).every((s) => s.groundY === 5));
   const onto = stepsOnto(world(roof), { x: 2, y: 9, z: 0 });
   assert("from a tower beside the roof it steps onto the roof", onto.length === 1 && onto[0]!.x === 3 && onto[0]!.y === 10, JSON.stringify(onto));

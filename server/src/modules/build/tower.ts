@@ -129,9 +129,9 @@ export function shutInBy<T extends Cell>(world: TowerWorld, from: Cell, blocks: 
 /** Farthest a plain walk looks, from where it starts. */
 const RANGE = 16;
 
-/** An open hatch in the floor, a ladder that starts there (not water): a way down a plain walk does not know. */
+/** A hatch in the floor, open or shut over a ladder, or a ladder that starts there (not water): a way down a plain walk does not know. */
 const wayDownBeside = (world: TowerWorld, c: Cell): boolean =>
-  ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).some(([dx, dz]) => world.passable(c.x + dx, c.y, c.z + dz) && world.special(c.x + dx, c.y - 1, c.z + dz) && !world.solid(c.x + dx, c.y - 1, c.z + dz) && !world.door?.(c.x + dx, c.y - 1, c.z + dz));
+  ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).some(([dx, dz]) => world.passable(c.x + dx, c.y, c.z + dz) && world.special(c.x + dx, c.y - 1, c.z + dz) && !world.door?.(c.x + dx, c.y - 1, c.z + dz) && (!world.solid(c.x + dx, c.y - 1, c.z + dz) || world.special(c.x + dx, c.y - 2, c.z + dz)));
 
 /** All cells a plain walk reaches from `from`; null when it is not the whole truth (a ladder, water, too far). */
 function reachable(world: TowerWorld, from: Cell, target: Cell): ReadonlySet<string> | null {
