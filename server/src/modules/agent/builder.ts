@@ -53,12 +53,12 @@ export const MAX_AGENT_BUILD_BLOCKS = 30_000;
 const MAX_DIM = 200;
 
 export function composeShapes(ops: ShapeOp[], cap = MAX_AGENT_BUILD_BLOCKS): SchematicBlock[] {
-  if (!Array.isArray(ops) || ops.length === 0) throw new Error("shapes: en az bir şekil gerekli");
-  if (ops.length > 200) throw new Error("shapes: en fazla 200 şekil");
+  if (!Array.isArray(ops) || ops.length === 0) throw new Error("shapes: at least one shape is needed");
+  if (ops.length > 200) throw new Error("shapes: at most 200 shapes");
   const map = new Map<string, string>();
   for (const op of ops) applyShape(map, op);
-  if (map.size === 0) throw new Error("Şekiller hiç blok üretmedi (hepsi air ile oyulmuş olabilir)");
-  if (map.size > cap) throw new Error(`Blok limiti aşıldı: ${map.size} > ${cap}`);
+  if (map.size === 0) throw new Error("The shapes made no block (all of it may have been carved away with air)");
+  if (map.size > cap) throw new Error(`Too many blocks: ${map.size} > ${cap}`);
   const out: SchematicBlock[] = [];
   for (const [key, name] of map) {
     const [dx, dy, dz] = key.split(",").map(Number);
@@ -75,8 +75,8 @@ function applyShape(map: Map<string, string>, op: ShapeOp) {
   switch (op.shape) {
     case "blocks": {
       const cells = op.cells ?? [];
-      if (!cells.length) throw new Error("blocks şekli için cells listesi gerekli");
-      if (cells.length > MAX_AGENT_BUILD_BLOCKS) throw new Error("cells çok büyük");
+      if (!cells.length) throw new Error("the shape blocks needs a list of cells");
+      if (cells.length > MAX_AGENT_BUILD_BLOCKS) throw new Error("cells is too long");
       for (const c of cells) {
         const b = normBlock(c.block ?? c.name ?? op.block);
         setCell(map, at.x + int(c.dx), at.y + int(c.dy), at.z + int(c.dz), b);
@@ -117,7 +117,7 @@ function applyShape(map: Map<string, string>, op: ShapeOp) {
     case "line": {
       const to = { x: int(op.to?.dx), y: int(op.to?.dy), z: int(op.to?.dz) };
       const steps = Math.max(Math.abs(to.x), Math.abs(to.y), Math.abs(to.z));
-      if (steps > MAX_DIM * 2) throw new Error("line çok uzun");
+      if (steps > MAX_DIM * 2) throw new Error("line is too long");
       for (let i = 0; i <= steps; i++) {
         const t = steps === 0 ? 0 : i / steps;
         put(Math.round(to.x * t), Math.round(to.y * t), Math.round(to.z * t));
@@ -210,20 +210,20 @@ function applyShape(map: Map<string, string>, op: ShapeOp) {
       return;
     }
     default:
-      throw new Error(`Bilinmeyen şekil: ${String((op as { shape?: unknown }).shape)}`);
+      throw new Error(`Unknown shape: ${String((op as { shape?: unknown }).shape)}`);
   }
 }
 
 function setCell(map: Map<string, string>, x: number, y: number, z: number, block: string | undefined) {
-  if (!block) throw new Error("block adı gerekli");
+  if (!block) throw new Error("a block name is needed");
   if (Math.abs(x) > MAX_DIM || Math.abs(z) > MAX_DIM || y < -64 || y > 320) {
-    throw new Error(`Blok origin'den çok uzak: ${x},${y},${z} (±${MAX_DIM})`);
+    throw new Error(`Block too far from the origin: ${x},${y},${z} (±${MAX_DIM})`);
   }
   const key = `${x},${y},${z}`;
   if (block === "air" || block === "cave_air") map.delete(key);
   else {
     if (map.size >= MAX_AGENT_BUILD_BLOCKS && !map.has(key)) {
-      throw new Error(`Blok limiti aşıldı (${MAX_AGENT_BUILD_BLOCKS})`);
+      throw new Error(`Too many blocks (${MAX_AGENT_BUILD_BLOCKS})`);
     }
     map.set(key, block);
   }
@@ -244,13 +244,13 @@ function dims(op: ShapeOp, min: number): { w: number; h: number; l: number } {
 function clampDim(v: unknown, min: number): number {
   const n = Math.round(Number(v ?? min));
   if (!Number.isFinite(n) || n < min) return min;
-  if (n > MAX_DIM) throw new Error(`Boyut çok büyük (maks ${MAX_DIM})`);
+  if (n > MAX_DIM) throw new Error(`Too large (at most ${MAX_DIM})`);
   return n;
 }
 function clampRadius(v: unknown): number {
   const n = Math.round(Number(v ?? 1));
   if (!Number.isFinite(n) || n < 1) return 1;
-  if (n > 60) throw new Error("Yarıçap çok büyük (maks 60)");
+  if (n > 60) throw new Error("The radius is too large (at most 60)");
   return n;
 }
 

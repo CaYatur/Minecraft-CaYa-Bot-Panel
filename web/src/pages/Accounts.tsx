@@ -54,7 +54,7 @@ export function Accounts() {
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-6">
       <div>
         <h1 className="text-xl font-bold text-zinc-100">{t("accounts.title")}</h1>
-        <p className="mt-1 max-w-2xl text-sm text-zinc-500">{t("accounts.intro")}</p>
+        <p className="mt-1 max-w-2xl text-sm text-zinc-400">{t("accounts.intro")}</p>
       </div>
 
       <form
@@ -85,9 +85,9 @@ export function Accounts() {
       </form>
 
       {!snapshotLoaded ? (
-        <p className="text-sm text-zinc-500" aria-busy="true">{t("common.loading")}</p>
+        <p className="text-sm text-zinc-400" aria-busy="true">{t("common.loading")}</p>
       ) : accounts.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-8 text-center text-sm text-zinc-500">
+        <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-8 text-center text-sm text-zinc-400">
           {t("accounts.empty")}
         </div>
       ) : (
@@ -106,17 +106,17 @@ export function Accounts() {
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-semibold text-zinc-100">{account.username || account.label}</div>
-                    <div className="truncate text-xs text-zinc-500">
+                    <div className="truncate text-xs text-zinc-400">
                       {account.label}
                       {account.uuid ? ` · ${account.uuid}` : ""}
                     </div>
                   </div>
-                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">{t(statusKey)}</span>
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">{t(statusKey)}</span>
                 </div>
                 {account.errorCode && (
                   <p className="mt-2 text-xs text-red-300">{t(account.errorCode)}</p>
                 )}
-                <p className="mt-2 text-xs text-zinc-500">
+                <p className="mt-2 text-xs text-zinc-400">
                   {account.linkedBots.length
                     ? t("accounts.linked", { names: account.linkedBots.map((bot) => bot.username).join(", ") })
                     : t("accounts.unlinked")}

@@ -1,3 +1,4 @@
+import { taskInWords } from "../../core/gameEvents";
 import type { BotInstance } from "../../core/BotInstance";
 import type { BotManager } from "../../core/BotManager";
 import type { BotLogger } from "../../utils/logger";
@@ -97,7 +98,7 @@ export class AgentRuntime {
     opts?: { from?: string; trusted?: boolean; replyWhisperTo?: string }
   ): Promise<string> {
     if (this.pendingCount >= 3) {
-      throw new Error("Ajan meşgul — sırada çok fazla mesaj var, biraz bekle.");
+      throw new Error("The agent is busy: too many messages are waiting. Try again in a moment.");
     }
     this.pendingCount++;
     const run = this.chain.then(() => this.doRun(text, source, opts).finally(() => this.pendingCount--));
@@ -133,7 +134,7 @@ export class AgentRuntime {
       // chat-only mode for untrusted players: no tools at all
       const hunterChatOnly = Boolean(inst.config.combat.hunter?.enabled);
       const antiAfkLock = Boolean(inst.config.alwaysOn?.antiAfk.enabled);
-      const tools = trusted && !hunterChatOnly && !antiAfkLock ? allowedTools(settings) : [];
+      const tools = trusted && !hunterChatOnly && !antiAfkLock ? allowedTools(settings).filter((t) => !t.mcpOnly) : [];
       const toolSpecs: OllamaToolSpec[] = tools.map((t) => ({
         type: "function",
         function: { name: t.name, description: t.description, parameters: t.inputSchema }
@@ -223,7 +224,7 @@ export class AgentRuntime {
         }
       }
 
-      if (!finalText) finalText = "(boş yanıt)";
+      if (!finalText) finalText = "(empty answer)";
 
       // compact persistent history: user + final assistant only
       this.modelHistory.push(
@@ -249,7 +250,7 @@ export class AgentRuntime {
       return finalText;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.pushTranscript({ role: "event", text: `HATA: ${msg}`, isError: true });
+      this.pushTranscript({ role: "event", text: `Error: ${msg}`, isError: true });
       this.deps.onActivity({ botId: this.botId, ts: Date.now(), kind: "error", text: msg, source });
       log.error("Agent run failed", msg);
       throw err instanceof Error ? err : new Error(msg);
@@ -337,7 +338,7 @@ export class AgentRuntime {
       }
     }
     const cur = inst.tasks.currentSummary;
-    out.push(`- task: ${cur ? `${cur.label} [${cur.state}]` : "(idle)"} · queue=${inst.tasks.queueSummaries.length}`);
+    out.push(`- task: ${cur ? `${taskInWords(cur.type, cur.label)} [${cur.state}]` : "(idle)"} · queue=${inst.tasks.queueSummaries.length}`);
     const b = inst.build.getRuntime();
     if (b.phase !== "idle") out.push(`- build: ${b.schematicName ?? "?"} ${b.phase} ${b.placed}/${b.total}`);
     const mem = this.deps.host.recallMemories(this.botId);

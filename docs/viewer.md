@@ -7,7 +7,7 @@ The panel has two ways to see what a bot sees:
 
 ## 3D view
 
-The 3D view is **off by default**. Nothing listens until you press **Open view** on the **Bot view** tab of a bot that is online.
+The 3D view is **off by default**. Nothing listens until you press **3D** on the **Map & control** tab of a bot that is online.
 
 - It listens on `127.0.0.1` only, on a free port chosen at start. It is never reachable from other machines.
 - The panel tab sends a heartbeat every few seconds. When no tab has sent one for about 20 seconds (tab closed, panel closed), the view stops and the port closes.
@@ -53,5 +53,6 @@ When a check fails the view does not start and the panel says why. The text desc
 - **Newer Minecraft versions (for example 26.x through ViaVersion)**: the 3D viewer ships textures up to 1.21.4. For a newer bot version the panel uses the 1.21.4 textures and translates every block by name and properties. Blocks that 1.21.4 does not have are drawn as the closest older block (for example shelves as planks and copper lanterns as lanterns). If there is no close match, a full block is drawn as stone and anything else is skipped. A small note under the view says this. `bot_view_status` reports it in `support.fallback` and `support.note`.
 - **"This Minecraft version cannot be shown"**: the version is older than the viewer supports, or the panel has no block data for it. Use the POV tools instead.
 - **Blocks below y=0 or above y=255**: these are drawn too (1.18+ world height, flat worlds, deep caves). The panel serves a patched copy of the viewer page and worker for this.
+- **Creatures and things**: the viewer has models up to 1.16. Newer ones are drawn as the one that looks most like them (a trader llama as a llama, every boat and raft as a boat). Dropped items and the few with nothing alike are a small brown box, and what nobody sees in the game either, such as markers, is left out.
 - **"Not enough free memory" / "Only N 3D views can run at once"**: close another bot view or free memory, then open it again.
 - **Black or empty view right after joining**: chunks are still loading. Wait a few seconds.

@@ -14,6 +14,7 @@ export function ChatPanel({ botId }: { botId: string }) {
   const setChatHistory = useAppStore((s) => s.setChatHistory);
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState("");
+  const [showCommands, setShowCommands] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const stickBottom = useRef(true);
@@ -62,25 +63,34 @@ export function ChatPanel({ botId }: { botId: string }) {
   };
 
   return (
-    <div className="flex h-full min-h-0 gap-3">
+    <div className="flex h-full min-h-0 flex-col gap-3 md:flex-row">
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-zinc-800 pb-2">
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder={t("chat.filterPlaceholder")}
-          className="w-56 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 outline-none focus:border-indigo-600"
+          className="w-56 min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 outline-none focus:border-indigo-600"
         />
         {queue > 0 && (
-          <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300">
+          <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300">
             {t("chat.queuedMessages", { n: queue })}
           </span>
         )}
-        <span className="ml-auto text-[11px] text-zinc-600">{t("chat.messageCount", { n: entries.length })}</span>
+        <span className="ml-auto text-xs whitespace-nowrap text-zinc-400">{t("chat.messageCount", { n: entries.length })}</span>
+        {/* phones: the command list opens below the chat instead of beside it */}
+        <button
+          type="button"
+          aria-expanded={showCommands}
+          onClick={() => setShowCommands((v) => !v)}
+          className="rounded-lg bg-zinc-800 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-200 md:hidden"
+        >
+          {t("ui.commands")}
+        </button>
       </div>
 
       <div ref={listRef} onScroll={onScroll} className="mono min-h-0 flex-1 space-y-0.5 overflow-y-auto py-2 text-[13px]">
-        {visible.length === 0 && <div className="py-8 text-center text-xs text-zinc-600">{t("chat.empty")}</div>}
+        {visible.length === 0 && <div className="py-8 text-center text-xs text-zinc-400">{t("chat.empty")}</div>}
         {visible.map((e, i) => (
           <ChatLine key={i} e={e} onMsg={(u) => setInput(`/msg ${u} `)} />
         ))}
@@ -104,7 +114,7 @@ export function ChatPanel({ botId }: { botId: string }) {
         </button>
       </div>
     </div>
-    <ServerCommandList botId={botId} onPick={fillCommand} />
+    <ServerCommandList botId={botId} onPick={fillCommand} visible={showCommands} />
     </div>
   );
 }
@@ -122,7 +132,7 @@ function groupByCommand(lines: string[]): Array<[string, string[]]> {
 }
 
 /** Sunucunun declare_commands listesi. Tıklamak yalnızca sohbet kutusunu doldurur. */
-function ServerCommandList({ botId, onPick }: { botId: string; onPick: (line: string) => void }) {
+function ServerCommandList({ botId, onPick, visible }: { botId: string; onPick: (line: string) => void; visible: boolean }) {
   const { t } = useI18n();
   const bot = useAppStore((s) => s.bots[botId]);
   const [query, setQuery] = useState("");
@@ -134,7 +144,7 @@ function ServerCommandList({ botId, onPick }: { botId: string; onPick: (line: st
   const lines = received?.lines.filter((line) => !needle || line.toLowerCase().includes(needle)) ?? [];
 
   return (
-    <aside className="flex h-full min-h-0 w-72 shrink-0 flex-col rounded-lg border border-zinc-800 bg-zinc-950/40">
+    <aside className={`${visible ? "flex" : "hidden"} h-1/2 min-h-0 w-full shrink-0 flex-col md:flex md:h-full md:w-72 rounded-lg border border-zinc-800 bg-zinc-950/40`}>
       <div className="border-b border-zinc-800 px-3 py-2">
         <div className="text-xs font-medium text-zinc-300">{t("chat.commandsTitle")}</div>
         <input
@@ -145,10 +155,10 @@ function ServerCommandList({ botId, onPick }: { botId: string; onPick: (line: st
         />
       </div>
       <div className="mono min-h-0 flex-1 overflow-y-auto py-1 text-[12px]">
-        {offline && <p className="px-3 py-6 text-center text-xs text-zinc-600">{t("chat.commandsEmptyOffline")}</p>}
-        {!offline && !received && <p className="px-3 py-6 text-center text-xs text-zinc-600">{t("chat.commandsEmptyWaiting")}</p>}
+        {offline && <p className="px-3 py-6 text-center text-xs text-zinc-400">{t("chat.commandsEmptyOffline")}</p>}
+        {!offline && !received && <p className="px-3 py-6 text-center text-xs text-zinc-400">{t("chat.commandsEmptyWaiting")}</p>}
         {online && received && needle && lines.length === 0 && (
-          <p className="px-3 py-6 text-center text-xs text-zinc-600">{t("chat.commandsEmptyFilter")}</p>
+          <p className="px-3 py-6 text-center text-xs text-zinc-400">{t("chat.commandsEmptyFilter")}</p>
         )}
         {needle
           ? lines.map((line) => (
@@ -169,9 +179,9 @@ function ServerCommandList({ botId, onPick }: { botId: string; onPick: (line: st
                   onClick={() => setOpen((o) => ({ ...o, [head]: !o[head] }))}
                   className="flex w-full items-center gap-1 px-3 py-1 text-left text-zinc-200 hover:bg-zinc-900"
                 >
-                  <span className="w-3 text-zinc-500">{rows.length > 1 ? (open[head] ? "▾" : "▸") : ""}</span>
+                  <span className="w-3 text-zinc-400">{rows.length > 1 ? (open[head] ? "▾" : "▸") : ""}</span>
                   <span className="truncate">/{head}</span>
-                  {rows.length > 1 && <span className="ml-auto text-[10px] text-zinc-600">{rows.length}</span>}
+                  {rows.length > 1 && <span className="ml-auto text-xs text-zinc-400">{rows.length}</span>}
                 </button>
                 {(rows.length === 1 || open[head]) &&
                   rows.map((line) => (
@@ -189,7 +199,7 @@ function ServerCommandList({ botId, onPick }: { botId: string; onPick: (line: st
             ))}
       </div>
       {received && (
-        <div className="border-t border-zinc-800 px-3 py-1.5 text-[10px] text-zinc-600">
+        <div className="border-t border-zinc-800 px-3 py-1.5 text-xs text-zinc-400">
           <div>{t("chat.commandsCount", { n: received.lines.length })}</div>
           {received.truncated && <div>{t("chat.commandsTruncated")}</div>}
         </div>
@@ -208,7 +218,7 @@ function ChatLine({ e, onMsg }: { e: ChatEntry; onMsg: (username: string) => voi
 
   return (
     <div className="flex gap-2 rounded px-1 leading-relaxed hover:bg-zinc-900/60">
-      <span className="shrink-0 text-[10px] text-zinc-600 tabular-nums" style={{ paddingTop: 2 }}>
+      <span className="shrink-0 text-xs text-zinc-400 tabular-nums" style={{ paddingTop: 2 }}>
         {fmtTime(e.ts, locale)}
       </span>
       {e.kind === "server" ? (
@@ -224,7 +234,7 @@ function ChatLine({ e, onMsg }: { e: ChatEntry; onMsg: (username: string) => voi
           >
             {ansiToSpans(e.ansi!)}
           </button>
-          {e.self && <span className="ml-1 text-[10px] text-indigo-400">{t("chat.botTag")}</span>}
+          {e.self && <span className="ml-1 text-xs text-indigo-400">{t("chat.botTag")}</span>}
         </span>
       ) : (
         <span className="min-w-0 break-words">
@@ -240,7 +250,7 @@ function ChatLine({ e, onMsg }: { e: ChatEntry; onMsg: (username: string) => voi
             {e.username ?? "?"}
             {e.self ? ` ${t("chat.botTag")}` : ""}
           </button>
-          <span className="text-zinc-500">{e.nameSuffix ?? ": "}</span>
+          <span className="text-zinc-400">{e.nameSuffix ?? ": "}</span>
           <span className="text-zinc-200">{e.text}</span>
         </span>
       )}

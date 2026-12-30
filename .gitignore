@@ -22,3 +22,6 @@ test-server/logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# passwords for docker compose
+.env

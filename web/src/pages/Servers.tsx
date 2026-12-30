@@ -66,7 +66,7 @@ export function Servers() {
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             placeholder={t("servers.namePlaceholder")}
-            className="w-44 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
+            className="w-full rounded-lg sm:w-44 border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
@@ -76,7 +76,7 @@ export function Servers() {
             onChange={(e) => setForm({ ...form, host: e.target.value })}
             aria-invalid={Boolean(form.host.trim()) && !hostOk}
             placeholder={t("servers.hostPlaceholder")}
-            className="w-52 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
+            className="w-full rounded-lg sm:w-52 border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
@@ -112,7 +112,7 @@ export function Servers() {
           <select
             value={form.viaProxy}
             onChange={(e) => setForm({ ...form, viaProxy: e.target.value as typeof form.viaProxy })}
-            className="w-48 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
+            className="w-full rounded-lg sm:w-48 border border-zinc-700 bg-zinc-800 px-3 py-2 text-zinc-100 outline-none focus:border-indigo-500"
           >
             <option value="auto">{t("servers.viaProxyAuto")}</option>
             <option value="always">{t("servers.viaProxyAlways")}</option>
@@ -140,7 +140,7 @@ export function Servers() {
         )}
       </div>
 
-      <p className="-mt-3 max-w-3xl text-xs text-zinc-500">{t("servers.viaProxyHelp")}</p>
+      <p className="-mt-3 max-w-3xl text-xs text-zinc-400">{t("servers.viaProxyHelp")}</p>
 
       {((form.host.trim() && !hostOk) || !portOk) && (
         <p role="alert" className="-mt-4 text-xs text-red-300">
@@ -149,8 +149,8 @@ export function Servers() {
       )}
 
       <div className="overflow-x-auto rounded-xl border border-zinc-800">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-zinc-900 text-xs text-zinc-500 uppercase">
+        <table className="block w-full text-left text-sm sm:table">
+          <thead className="hidden bg-zinc-900 text-xs sm:table-header-group text-zinc-400 uppercase">
             <tr>
               <th className="px-4 py-2.5">{t("servers.name")}</th>
               <th className="px-4 py-2.5">{t("servers.addressLabel")}</th>
@@ -159,27 +159,30 @@ export function Servers() {
               <th className="px-4 py-2.5 text-right">{t("servers.actionsColumn")}</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-800/60">
+          <tbody className="block divide-y sm:table-row-group divide-zinc-800/60">
             {servers.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-zinc-600">
+              <tr className="block sm:table-row">
+                <td colSpan={5} className="block px-4 py-8 text-center text-zinc-400 sm:table-cell">
                   {t("servers.empty")}
                 </td>
               </tr>
             )}
             {servers.map((s) => (
-              <tr key={s.id} className="bg-zinc-900/40 hover:bg-zinc-900">
-                <td className="px-4 py-2.5 font-medium text-zinc-200">{s.name}</td>
-                <td className="mono px-4 py-2.5 text-zinc-400">
+              <tr key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-zinc-900/40 px-4 py-3 hover:bg-zinc-900 sm:table-row">
+                <td className="w-full font-medium text-zinc-200 sm:w-auto sm:px-4 sm:py-2.5">{s.name}</td>
+                <td className="mono text-zinc-400 sm:px-4 sm:py-2.5">
                   {s.host}:{s.port}
                 </td>
-                <td className="px-4 py-2.5 text-zinc-400">
+                <td className="text-zinc-400 sm:px-4 sm:py-2.5">
                   {s.version}
                   {s.viaProxy === "always" && <span className="ml-2 text-xs text-indigo-300">ViaProxy</span>}
-                  {s.viaProxy === "off" && <span className="ml-2 text-xs text-zinc-600">ViaProxy {t("servers.viaProxyOff")}</span>}
+                  {s.viaProxy === "off" && <span className="ml-2 text-xs text-zinc-400">ViaProxy {t("servers.viaProxyOff")}</span>}
                 </td>
-                <td className="px-4 py-2.5 text-zinc-400">{botCount(s.id)}</td>
-                <td className="px-4 py-2.5 text-right">
+                <td className="text-zinc-400 sm:px-4 sm:py-2.5">
+                  <span className="sm:hidden">{t("servers.botColumn")}: </span>
+                  {botCount(s.id)}
+                </td>
+                <td className="ml-auto text-right sm:px-4 sm:py-2.5">
                   <button
                     onClick={() => {
                       setEditingId(s.id);

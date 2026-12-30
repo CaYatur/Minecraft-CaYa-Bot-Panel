@@ -1,5 +1,7 @@
 # Automation templates
 
+Templates are rule packs in a file, to keep or to pass on. For a rule of your own, **New rule** in Automations has ready ones to start from.
+
 A template is JSON:
 
 ```json

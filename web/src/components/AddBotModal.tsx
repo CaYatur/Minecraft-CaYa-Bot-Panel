@@ -162,7 +162,7 @@ export function AddBotModal({ onClose }: { onClose: () => void }) {
                   </option>
                 ))}
               </select>
-              <Link to="/accounts" onClick={onClose} className="text-[11px] text-indigo-300 hover:underline">
+              <Link to="/accounts" onClick={onClose} className="text-xs text-indigo-300 hover:underline">
                 {t("accounts.title")}
               </Link>
             </label>
@@ -201,7 +201,7 @@ export function AddBotModal({ onClose }: { onClose: () => void }) {
               <option value="__new__">{t("addBot.newServerProfile")}</option>
             </select>
             {needsServerPick && (
-              <span className="text-[11px] text-amber-300/90">{t("addBot.pickServerHint")}</span>
+              <span className="text-xs text-amber-300/90">{t("addBot.pickServerHint")}</span>
             )}
           </label>
 
@@ -249,7 +249,7 @@ export function AddBotModal({ onClose }: { onClose: () => void }) {
                     </option>
                   ))}
                 </select>
-                <span className="text-[11px] text-zinc-600">{t("addBot.viaVersionHint")}</span>
+                <span className="text-xs text-zinc-400">{t("addBot.viaVersionHint")}</span>
               </label>
             </div>
           )}

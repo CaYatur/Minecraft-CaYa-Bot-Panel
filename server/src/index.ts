@@ -9,17 +9,19 @@ import { setupSocket } from "./api/socket";
 import { DATA_DIR, WEB_DIST_DIR } from "./config/paths";
 import { BotManager } from "./core/BotManager";
 import { AgentService } from "./modules/agent";
-import { createMcpRouter, isBrowserNavigation } from "./modules/agent/mcpHttp";
+import { createMcpRouter, isBrowserNavigation, mcpKeyGate } from "./modules/agent/mcpHttp";
 import { migrateLoginSecrets } from "./modules/alwaysOn/secrets";
 import { accounts } from "./modules/auth/accounts";
 import { migrateDiscordSecrets } from "./modules/discord/store";
-import { httpGuard, parseAllowedHosts, socketGuard, type GuardOptions } from "./security/httpGuard";
+import { createViewProxy, proxyViewUpgrade, viewUpgradeTarget } from "./modules/view/proxy";
+import { checkRequest, httpGuard, parseAllowedHosts, socketGuard, type GuardOptions } from "./security/httpGuard";
+import { bindHost, lanAddresses, NetworkSettings } from "./security/network";
+import { createAuthRouter, PanelAuth, requireLogin } from "./security/panelAuth";
 import { hardenDataDir } from "./security/permissions";
 import { initSecretBox } from "./security/secretBox";
 import { createLogger } from "./utils/logger";
 
 const PORT = Number(process.env.CAYA_PORT || 3001);
-const HOST = process.env.CAYA_HOST || "127.0.0.1"; // security: default localhost only
 
 const log = createLogger("server");
 
@@ -59,20 +61,47 @@ async function main() {
   }
 
   const supportedVersions = readSupportedVersions();
-  const guard: GuardOptions = { bindHost: HOST, allowedHosts: parseAllowedHosts(process.env.CAYA_ALLOWED_HOSTS) };
+  // browsers share cookies between ports of one host, so the name carries the port
+  const auth = new PanelAuth(path.join(DATA_DIR, "panel-auth.json"), `caya_session_${PORT}`);
+  await auth.initFromEnv(process.env);
+  const network = new NetworkSettings(path.join(DATA_DIR, "network.json"));
+  const HOST = bindHost(process.env.CAYA_HOST, network.wanted(), auth.enabled); // security: this computer only by default
+  const local = HOST === "127.0.0.1" || HOST === "localhost" || HOST === "::1";
+  if (!local && !auth.enabled) log.warn(`The panel listens on ${HOST} without a password: anyone who can reach it controls your bots. Set one under Settings or with CAYA_PASSWORD.`);
+  const guard: GuardOptions = {
+    bindHost: HOST,
+    allowedHosts: parseAllowedHosts(process.env.CAYA_ALLOWED_HOSTS),
+    passwordSet: () => auth.enabled
+  };
 
   const manager = new BotManager();
   manager.boot();
 
   // Faz 18 — MCP / AI agent sistemi (Ollama oyun içi ajan + /mcp endpoint)
-  const agents = new AgentService(manager, { host: HOST, port: PORT });
+  const agents = new AgentService(manager, { host: HOST === "0.0.0.0" || HOST === "::" ? "127.0.0.1" : HOST, port: PORT, tokenForced: () => auth.enabled });
   agents.boot();
 
   const app = express();
   // şema yükleme base64 for büyük body; diğer rotalar da aynı limit (localhost panel)
   app.disable("x-powered-by");
   app.use(["/api", "/mcp", "/socket.io"], httpGuard(guard));
-  app.use(express.json({ limit: "32mb" }));
+  // Login first: nothing below runs, or reads a large body, for someone who is not in.
+  app.use(
+    "/api/auth",
+    createAuthRouter(auth, {
+      host: HOST,
+      port: PORT,
+      hostFixed: Boolean(process.env.CAYA_HOST),
+      lanWanted: network.wanted,
+      setLan: network.set,
+      addresses: lanAddresses
+    })
+  );
+  app.use("/api", requireLogin(auth));
+  app.use("/api/bots/:id/view/page", createViewProxy());
+  // /mcp has its own key: programs cannot log in
+  app.use("/mcp", mcpKeyGate(agents));
+  app.use(["/api", "/mcp"], express.json({ limit: "32mb" }));
   app.use("/api", createRestRouter(manager, supportedVersions, agents));
   app.use("/api", restErrorHandler);
   // Model Context Protocol endpoint — Claude Code vb. dış istemciler for
@@ -91,7 +120,17 @@ async function main() {
   }
 
   const httpServer = http.createServer(app);
-  const io = new SocketServer(httpServer, { allowRequest: socketGuard(guard) });
+  const io = new SocketServer(httpServer, { allowRequest: socketGuard(guard, (req) => auth.allowed(req)), destroyUpgrade: false });
+  // WebSocket upgrades do not pass through Express: same checks again for the 3D view
+  httpServer.on("upgrade", (req, socket, head) => {
+    if (req.url?.startsWith("/socket.io/")) return; // socket.io answers these itself
+    const target = viewUpgradeTarget(req.url);
+    if (!target || !checkRequest(req.headers as Record<string, string>, guard).ok || !auth.allowed(req)) return void socket.destroy();
+    proxyViewUpgrade(req, socket, head, target);
+  });
+  // password changed or logged out: open panels must prove themselves again
+  auth.on("revoked", () => io.disconnectSockets(true));
+  auth.on("changed", () => agents.emitStatus());
   setupSocket(io, manager, supportedVersions, agents);
 
   httpServer.on("error", (err: NodeJS.ErrnoException) => {

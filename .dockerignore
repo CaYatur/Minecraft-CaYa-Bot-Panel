@@ -1,0 +1,18 @@
+# Allow list: data/ holds real accounts and tokens and must never reach an image.
+*
+!package.json
+!package-lock.json
+!server/package.json
+!server/tsconfig.json
+!server/src
+!server/vendor
+!web/package.json
+!web/tsconfig*.json
+!web/vite.config.ts
+!web/index.html
+!web/src
+!docker/entrypoint.sh
+**/node_modules
+**/dist
+**/*.log
+**/.env*

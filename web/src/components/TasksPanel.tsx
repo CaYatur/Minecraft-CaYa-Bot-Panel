@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { RotateCcw } from "lucide-react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { fmtPos } from "../lib/format";
 import type { TaskSummary, Waypoint } from "../lib/types";
+import { taskName } from "../lib/taskName";
 import { useAppStore } from "../stores/useAppStore";
+import { Card } from "./ui";
 
 // zustand kuralı: seçici içinde yeni dizi/obje ÜRETME (sonsuz render döngüsü yapar).
 // Boş varsayılanlar modül sabiti olarak dışarıda tutulur.
@@ -121,47 +122,97 @@ export function TasksPanel({ botId }: { botId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto">
-      {/* komut satırı */}
-      <div>
-        <div className="flex gap-2">
-          <input
-            value={cmd}
-            onChange={(e) => setCmd(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && runCommand()}
-            placeholder={t("tasks.cmdPlaceholder")}
-            className="mono flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-indigo-500"
-          />
-          <button
-            onClick={runCommand}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
-          >
-            {t("tasks.run")}
-          </button>
-          <button
-            onClick={() => act({ type: "stop" }, t("tasks.stopped"))}
-            className="rounded-lg bg-red-900/60 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-800/60"
-          >
-            {t("tasks.stop")}
-          </button>
-          <button
-            onClick={() => {
-              if (!confirm(t("tasks.resetConfirm"))) return;
-              void act({ type: "reset-work" }, t("tasks.resetDone"));
-            }}
-            title={t("botDetail.resetWorkTitle")}
-            className="flex items-center gap-1.5 rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-sm font-medium text-amber-200 hover:bg-amber-900/50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> {t("tasks.reset")}
-          </button>
+    <div className="flex flex-col gap-4">
+      {/* görev kuyruğu */}
+      <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+        <div className="mb-2 flex items-center">
+          <span className="text-sm font-semibold text-zinc-100">{t("tasks.taskQueueLabel")}</span>
+          <div className="ml-auto flex gap-1.5">
+            <button
+              onClick={() => api.post(`/api/bots/${botId}/tasks/pause`).catch(() => {})}
+              className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-amber-300 hover:bg-zinc-700"
+            >
+              {t("tasks.pauseButton")}
+            </button>
+            <button
+              onClick={() => api.post(`/api/bots/${botId}/tasks/resume`).catch(() => {})}
+              className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-emerald-300 hover:bg-zinc-700"
+            >
+              {t("tasks.resumeButton")}
+            </button>
+            {(tasks.current || tasks.queue.length > 0) && (
+              <button
+                onClick={() => api.post(`/api/bots/${botId}/tasks/cancel-all`).catch(() => {})}
+                className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
+              >
+                {t("tasks.cancelAllButton")}
+              </button>
+            )}
+          </div>
         </div>
-        <p className="mono mt-1 text-[10px] text-zinc-600">{t("tasks.commandList")}</p>
+
+        {tasks.current ? (
+          <div className="rounded-lg border border-indigo-900/60 bg-indigo-950/30 p-2.5">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-400" />
+              <span className="text-sm font-medium text-zinc-100">{taskName(tasks.current, t)}</span>
+              <span className="text-xs text-zinc-400">({tasks.current.type})</span>
+              <button
+                onClick={() => cancelTask(tasks.current!)}
+                className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
+              >
+                {t("tasks.cancelButton")}
+              </button>
+            </div>
+            {tasks.current.progress && (
+              <div className="mt-2">
+                <div className="mb-1 flex justify-between text-xs text-zinc-400">
+                  <span>{tasks.current.progress.label}</span>
+                  {tasks.current.progress.total > 0 && (
+                    <span className="mono">
+                      {tasks.current.progress.done}/{tasks.current.progress.total}
+                    </span>
+                  )}
+                </div>
+                {tasks.current.progress.total > 0 && (
+                  <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-all"
+                      style={{
+                        width: `${Math.min(100, (tasks.current.progress.done / tasks.current.progress.total) * 100)}%`
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="py-2 text-center text-xs text-zinc-400 italic">{t("tasks.idleNoTask")}</div>
+        )}
+
+        {tasks.queue.length > 0 && (
+          <div className="mt-2 space-y-1">
+            {tasks.queue.map((task, i) => (
+              <div key={task.id} className="flex items-center gap-2 rounded bg-zinc-900/60 px-2 py-1 text-xs text-zinc-400">
+                <span className="mono text-zinc-400">#{i + 1}</span>
+                <span>{taskName(task, t)}</span>
+                <button
+                  onClick={() => cancelTask(task)}
+                  className="ml-auto rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
+                >
+                  {t("tasks.cancelButton")}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* hızlı hareket */}
-        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.quickMove")}</div>
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+          <div className="mb-2 text-sm font-semibold text-zinc-100">{t("tasks.quickMove")}</div>
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
@@ -211,15 +262,15 @@ export function TasksPanel({ botId }: { botId: string }) {
         </div>
 
         {/* waypointler */}
-        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.waypointsLabel")}</div>
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+          <div className="mb-2 text-sm font-semibold text-zinc-100">{t("tasks.waypointsLabel")}</div>
           <div className="mb-2 flex gap-2">
             <input
               value={wpName}
               onChange={(e) => setWpName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && wpName && saveWaypointHere(wpName)}
               placeholder={t("tasks.newWaypointPlaceholder")}
-              className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
             />
             <button
               onClick={() => saveWaypointHere(wpName)}
@@ -231,11 +282,11 @@ export function TasksPanel({ botId }: { botId: string }) {
             </button>
           </div>
           <div className="max-h-40 space-y-1 overflow-y-auto">
-            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-600">{t("tasks.noWaypoints")}</div>}
+            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-400">{t("tasks.noWaypoints")}</div>}
             {waypoints.map((wp) => (
               <div key={wp.id} className="flex items-center gap-2 rounded-lg bg-zinc-900/60 px-2 py-1.5 text-sm">
                 <span className="font-medium text-zinc-200">{wp.name}</span>
-                <span className="mono text-[11px] text-zinc-500">
+                <span className="mono text-xs text-zinc-400">
                   {fmtPos(wp)} · {wp.dimension}
                 </span>
                 <div className="ml-auto flex gap-1.5">
@@ -252,91 +303,25 @@ export function TasksPanel({ botId }: { botId: string }) {
         </div>
       </div>
 
-      {/* görev kuyruğu */}
-      <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-        <div className="mb-2 flex items-center">
-          <span className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">{t("tasks.taskQueueLabel")}</span>
-          <div className="ml-auto flex gap-1.5">
-            <button
-              onClick={() => api.post(`/api/bots/${botId}/tasks/pause`).catch(() => {})}
-              className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-amber-300 hover:bg-zinc-700"
-            >
-              {t("tasks.pauseButton")}
-            </button>
-            <button
-              onClick={() => api.post(`/api/bots/${botId}/tasks/resume`).catch(() => {})}
-              className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-emerald-300 hover:bg-zinc-700"
-            >
-              {t("tasks.resumeButton")}
-            </button>
-            {(tasks.current || tasks.queue.length > 0) && (
-              <button
-                onClick={() => api.post(`/api/bots/${botId}/tasks/cancel-all`).catch(() => {})}
-                className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
-              >
-                {t("tasks.cancelAllButton")}
-              </button>
-            )}
-          </div>
+      {/* komut satırı */}
+      <Card title={t("tasks.commandLine")}>
+        <div className="flex gap-2">
+          <input
+            value={cmd}
+            onChange={(e) => setCmd(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && runCommand()}
+            placeholder={t("tasks.cmdPlaceholder")}
+            className="mono min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+          />
+          <button
+            onClick={runCommand}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+          >
+            {t("tasks.run")}
+          </button>
         </div>
-
-        {tasks.current ? (
-          <div className="rounded-lg border border-indigo-900/60 bg-indigo-950/30 p-2.5">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-400" />
-              <span className="text-sm font-medium text-zinc-100">{tasks.current.label}</span>
-              <span className="text-[11px] text-zinc-500">({tasks.current.type})</span>
-              <button
-                onClick={() => cancelTask(tasks.current!)}
-                className="ml-auto rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700"
-              >
-                {t("tasks.cancelButton")}
-              </button>
-            </div>
-            {tasks.current.progress && (
-              <div className="mt-2">
-                <div className="mb-1 flex justify-between text-[11px] text-zinc-500">
-                  <span>{tasks.current.progress.label}</span>
-                  {tasks.current.progress.total > 0 && (
-                    <span className="mono">
-                      {tasks.current.progress.done}/{tasks.current.progress.total}
-                    </span>
-                  )}
-                </div>
-                {tasks.current.progress.total > 0 && (
-                  <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                    <div
-                      className="h-full rounded-full bg-indigo-500 transition-all"
-                      style={{
-                        width: `${Math.min(100, (tasks.current.progress.done / tasks.current.progress.total) * 100)}%`
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="py-2 text-center text-xs text-zinc-600 italic">{t("tasks.idleNoTask")}</div>
-        )}
-
-        {tasks.queue.length > 0 && (
-          <div className="mt-2 space-y-1">
-            {tasks.queue.map((task, i) => (
-              <div key={task.id} className="flex items-center gap-2 rounded bg-zinc-900/60 px-2 py-1 text-xs text-zinc-400">
-                <span className="mono text-zinc-600">#{i + 1}</span>
-                <span>{task.label}</span>
-                <button
-                  onClick={() => cancelTask(task)}
-                  className="ml-auto rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-zinc-700"
-                >
-                  {t("tasks.cancelButton")}
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+        <p className="mono mt-1 text-xs text-zinc-400">{t("tasks.commandList")}</p>
+      </Card>
     </div>
   );
 }

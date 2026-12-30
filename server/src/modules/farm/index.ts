@@ -7,7 +7,7 @@ import { creativeEnsureItem, isCreativeMode } from "../build/creative";
 import { goals } from "mineflayer-pathfinder";
 import { boundedOp, digCancelable, pathNear } from "../build/place";
 import { runSmartCollectDrops } from "../gather/smartGather";
-import { CONTAINER_BLOCKS, depositToChest } from "../inventory/chestOps";
+import { depositToChest } from "../inventory/chestOps";
 import { ensureMovement, restoreDefaultMovement, stopCreativeFlight, type EnsureMovementOpts } from "../movement";
 import {
   CROPS,
@@ -808,6 +808,7 @@ export class FarmService {
 
       const hoeName = await this.ensureHoe(token, report);
       let tilled = 0;
+      let dry = 0;
       let failed = 0;
       for (let i = 0; i < cells.length; i++) {
         if (token.cancelled) throw new Error(token.reason ?? "cancelled");
@@ -819,6 +820,7 @@ export class FarmService {
         }
         if (!isFarmlandHydrated(bot, live.position) && !isRaining(bot)) {
           failed++;
+          dry++;
           continue;
         }
         report({ done: i + 1, total: cells.length, label: `till ${cell.position.x},${cell.position.z}  (${tilled} ok)` });
@@ -840,6 +842,7 @@ export class FarmService {
         else failed++;
       }
       const msg = `Tilled ${tilled}/${cells.length} block(s) with ${hoeName}${failed ? ` · ${failed} failed/skipped` : ""}.${hydroNote}`;
+      if (!tilled) return dry ? `No soil tilled: there is no water within 4 blocks of it, and the bot has no water bucket.` : `No soil tilled: none of ${cells.length} block(s) could be reached.`;
       this.log().info("Till finished", msg);
       report({ done: cells.length, total: cells.length, label: `tilled ${tilled}` });
       return msg;
@@ -916,6 +919,7 @@ export class FarmService {
       releaseJump();
     }
     const msg = `Planted ${planted} ${seed}${failed ? ` · ${failed} failed` : ""}${planted < cells.length && !bot.inventory.items().some((it) => it.name === seed) ? " · ran out of seeds" : ""}.`;
+    if (!planted && failed) return `No ${seed} planted: none of ${cells.length} place(s) could be reached.`;
     this.log().info("Plant finished", msg);
     report({ done: cells.length, total: cells.length, label: `planted ${planted}` });
     return msg;
@@ -939,6 +943,7 @@ export class FarmService {
     let harvested = 0;
     let replanted = 0;
     let failed = 0;
+    const again = new Set<number>();
     for (let i = 0; i < cells.length; i++) {
       if (token.cancelled) throw new Error(token.reason ?? "cancelled");
       const cell = cells[i]!;
@@ -981,6 +986,13 @@ export class FarmService {
         } catch (e) {
           if (token.cancelled) throw e;
         }
+      }
+      // the server can put a crop back that it did not see dug the way it wants
+      const back = bot.blockAt(cell.position);
+      if (back && isMatureCrop(back) && !again.has(i)) {
+        again.add(i--);
+        harvested--;
+        continue;
       }
       // yeniden ekim (drop'lar yerdeyken bile tohum envanterde olabilir)
       if (replant) {
@@ -1031,6 +1043,7 @@ export class FarmService {
       }
     }
     const msg = `Harvested ${harvested} crop(s)${replant ? `, replanted ${replanted}` : ""}${failed ? ` · ${failed} failed` : ""}.${depositNote}`;
+    if (!harvested && failed) return `No crop harvested: none of ${cells.length} could be reached or dug.`;
     this.log().info("Harvest finished", msg);
     report({ done: cells.length, total: cells.length, label: `harvested ${harvested}` });
     return msg;
@@ -1063,38 +1076,8 @@ export class FarmService {
       );
       return;
     }
-    const bot = requireBot(this.instance);
-    const positions = bot.findBlocks({
-      matching: (b) => CONTAINER_BLOCKS.has(b.name),
-      maxDistance: 64,
-      count: 12
-    });
-    if (!positions.length) {
-      // a remembered chest, or a new one from the wood the bot carries (issue #19)
-      await depositToChest(this.instance, { items, keepCounts, searchRadius: 64 }, token, report);
-      return;
-    }
-    let lastErr: unknown;
-    for (const pos of positions) {
-      if (token.cancelled) throw new Error(token.reason ?? "cancelled");
-      report({ done: 0, total: 1, label: `chest ${pos.x},${pos.y},${pos.z}` });
-      try {
-        await depositToChest(
-          this.instance,
-          { x: pos.x, y: pos.y, z: pos.z, items, keepCounts, searchRadius: 64 },
-          token,
-          report
-        );
-        return;
-      } catch (e) {
-        lastErr = e;
-        this.log().warn(
-          "Farm deposit",
-          `chest ${pos.x},${pos.y},${pos.z} failed: ${e instanceof Error ? e.message : String(e)}`
-        );
-      }
-    }
-    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "No reachable chest"));
+    // the nearest chests one after the other, then a remembered or a new one (issue #19)
+    await depositToChest(this.instance, { items, keepCounts, searchRadius: 64 }, token, report);
   }
 
   /**
@@ -1129,16 +1112,6 @@ export class FarmService {
       };
       const before = countProduce();
 
-      // Setup once: water + till. Later laps only harvest/replant the existing field.
-      if (doTill && cycle === 1) {
-        try {
-          await this.runTill({ ...opts, x: c.x, y: c.y, z: c.z, radius: c.r, maxBlocks: 96 }, token, report);
-        } catch (e) {
-          if (token.cancelled) throw e;
-          this.log().warn("Farm cycle: till step failed", e instanceof Error ? e.message : String(e));
-        }
-      }
-
       try {
         await this.runHarvest(
           {
@@ -1159,6 +1132,21 @@ export class FarmService {
       } catch (e) {
         if (token.cancelled) throw e;
         this.log().warn("Farm cycle: harvest step failed", e instanceof Error ? e.message : String(e));
+      }
+
+      // Setup once: water + till, after what is ripe is in. A field that is already there is not
+      // worth going off for the wood of a hoe.
+      const noHoeNeeded = () =>
+        !isCreativeMode(bot) &&
+        !bot.inventory.items().some((i) => i.name.endsWith("_hoe")) &&
+        scanArea(bot, c, (b) => b.name === "farmland", 1).length > 0;
+      if (doTill && cycle === 1 && !noHoeNeeded()) {
+        try {
+          await this.runTill({ ...opts, x: c.x, y: c.y, z: c.z, radius: c.r, maxBlocks: 96 }, token, report);
+        } catch (e) {
+          if (token.cancelled) throw e;
+          this.log().warn("Farm cycle: till step failed", e instanceof Error ? e.message : String(e));
+        }
       }
 
       // 3) boş farmland kalan yerlere ekim
@@ -1265,7 +1253,8 @@ export class FarmService {
         requeueOnPreempt: true
       },
       () => async (token, report) => {
-        await this.runHarvest(opts, token, report);
+        const msg = await this.runHarvest(opts, token, report);
+        if (msg.startsWith("No crop")) throw new Error(msg);
       }
     );
   }

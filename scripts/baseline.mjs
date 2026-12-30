@@ -417,9 +417,15 @@ async function main() {
       const target = { x: Math.round(startPos.x) + 12, y: Math.floor(startPos.y), z: Math.round(startPos.z) + 12 };
       const gotoRes = await req("POST", `/bots/${id1}/action`, { type: "goto", ...target, range: 2 });
       assert("goto is queued", gotoRes.task?.state === "running" || gotoRes.task?.state === "queued", JSON.stringify(gotoRes.task));
-      await sleep(1200);
+      const trail = [];
+      for (const t0 = Date.now(); Date.now() - t0 < 1200; await sleep(100)) {
+        const { position: at } = (await getBot(id1)).runtime;
+        trail.push(`${Date.now() - t0}: ${at.x.toFixed(1)} ${at.z.toFixed(1)}`);
+      }
       const during = await getBot(id1);
-      assert("goto is the current task", during.tasks?.current?.type === "goto", JSON.stringify(during.tasks?.current));
+      const underWay = during.tasks?.current?.type === "goto";
+      const past = underWay ? [] : (await req("GET", `/bots/${id1}/tasks/history`)).slice(0, 3);
+      assert("goto is the current task", underWay, JSON.stringify({ from: startPos, target, now: during.runtime?.position, trail, past }));
       await waitFor("bot reaches the goto target", async () => {
         const row = await getBot(id1);
         return dist2d(row.runtime.position, target) <= 3.5 && !row.tasks.current;
@@ -627,6 +633,9 @@ async function main() {
       }
       try {
         const dirtNow = findItem((await getBot(id3)).inventory, "dirt");
+        // the small test server drops what is in the hand, whatever slot it is told, and breaks on an empty one
+        await req("POST", `/bots/${id3}/inventory`, { op: "setHotbar", quickBar: dirtNow.slot - 36 });
+        await waitFor("dirt in hand", async () => (await getBot(id3)).inventory?.heldQuickBar === dirtNow.slot - 36, 10_000);
         await req("POST", `/bots/${id3}/inventory`, { op: "toss", slot: dirtNow.slot, amount: 1 });
         await waitFor("dirt count dropped", async () => findItem((await getBot(id3)).inventory, "dirt")?.count === dirtNow.count - 1, 10_000);
         ok("one dirt dropped");

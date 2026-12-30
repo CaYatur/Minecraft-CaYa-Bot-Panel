@@ -4,6 +4,8 @@
  * @see https://github.com/maruohon/litematica
  */
 import type { SchematicBlock } from "./types";
+import { isCompound, readNbt } from "./nbt";
+import { isEmptyName } from "./schem";
 
 export interface LitematicParseResult {
   blocks: SchematicBlock[];
@@ -12,32 +14,26 @@ export interface LitematicParseResult {
   length: number;
   regionCount: number;
   name?: string;
+  dataVersion: number | null;
 }
 
 /** Maks. blok (DoS / bellek) */
 export const MAX_LITEMATIC_BLOCKS = 150_000;
+/** cells of one region, most of them air */
+const MAX_CELLS = 50_000_000;
 
 export async function parseLitematicBuffer(buf: Buffer): Promise<LitematicParseResult> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const nbt = require("prismarine-nbt") as {
-    parse: (b: Buffer) => Promise<{ parsed: unknown }>;
-    simplify: (n: unknown) => Record<string, unknown>;
-  };
-
-  const { parsed } = await nbt.parse(buf);
-  const root = nbt.simplify(parsed) as Record<string, unknown>;
-
-  const regionsRaw = root.Regions as Record<string, RegionRaw> | undefined;
-  if (!regionsRaw || typeof regionsRaw !== "object") {
+  const root = readNbt(buf);
+  if (!isCompound(root.Regions)) {
     throw new Error("Litematic: Regions not found — file corrupt or unsupported version");
   }
 
   const all: SchematicBlock[] = [];
   let regionCount = 0;
 
-  for (const [regionName, region] of Object.entries(regionsRaw)) {
+  for (const region of Object.values(root.Regions)) {
     regionCount++;
-    if (!region || typeof region !== "object") continue;
+    if (!isCompound(region)) continue;
     const size = asVec3(region.Size);
     const pos = asVec3(region.Position ?? { x: 0, y: 0, z: 0 });
     // Size negatif olabilir (Litematica yön işareti)
@@ -49,43 +45,23 @@ export async function parseLitematicBuffer(buf: Buffer): Promise<LitematicParseR
     const oz = size.z < 0 ? pos.z + size.z + 1 : pos.z;
 
     const palette = normalizePalette(region.BlockStatePalette);
-    if (!palette.length) continue;
+    const packed = region.BlockStates;
+    if (!palette.length || !Buffer.isBuffer(packed)) continue;
 
-    const packed = normalizeLongArray(region.BlockStates);
     const bits = Math.max(2, Math.ceil(Math.log2(Math.max(palette.length, 2))));
     const volume = sizeX * sizeY * sizeZ;
-    if (volume > MAX_LITEMATIC_BLOCKS) {
-      throw new Error(`Litematic region too large (${volume} > ${MAX_LITEMATIC_BLOCKS})`);
-    }
+    if (volume > MAX_CELLS) throw new Error(`Litematic region too large (${volume} > ${MAX_CELLS})`);
 
-    for (let i = 0; i < volume; i++) {
-      const idx = extractPaletteIndex(packed, i, bits);
-      if (idx < 0 || idx >= palette.length) continue;
-      const entry = palette[idx]!;
-      const name = entry.name.replace(/^minecraft:/, "");
-      if (!name || name === "air" || name === "cave_air" || name === "void_air" || name === "structure_void") continue;
-
-      // Litematica index: y * (x*z) + z * x + x  (common layout)
-      const y = Math.floor(i / (sizeX * sizeZ));
-      const rem = i - y * sizeX * sizeZ;
-      const z = Math.floor(rem / sizeX);
-      const x = rem - z * sizeX;
-
-      all.push({
-        dx: ox + x,
-        dy: oy + y,
-        dz: oz + z,
-        name,
-        properties: entry.properties
-      });
-
-      if (all.length > MAX_LITEMATIC_BLOCKS) {
-        throw new Error(`Litematic total block limit exceeded (${MAX_LITEMATIC_BLOCKS})`);
-      }
-    }
-
-    // regionName unused except debug
-    void regionName;
+    // Litematica index: y * (x*z) + z * x + x  (common layout)
+    let i = 0;
+    for (let y = 0; y < sizeY; y++)
+      for (let z = 0; z < sizeZ; z++)
+        for (let x = 0; x < sizeX; x++) {
+          const entry = palette[paletteIndex(packed, i++, bits)];
+          if (!entry || isEmptyName(entry.name)) continue;
+          if (all.length >= MAX_LITEMATIC_BLOCKS) throw new Error(`Litematic total block limit exceeded (${MAX_LITEMATIC_BLOCKS})`);
+          all.push({ dx: ox + x, dy: oy + y, dz: oz + z, name: entry.name, properties: entry.properties });
+        }
   }
 
   if (!all.length) throw new Error("Litematic: no placeable blocks (empty schematic?)");
@@ -113,9 +89,7 @@ export async function parseLitematicBuffer(buf: Buffer): Promise<LitematicParseR
     dz: b.dz - minZ
   }));
 
-  const metaName =
-    (root.Metadata as { Name?: string } | undefined)?.Name ||
-    (root.Metadata as { name?: string } | undefined)?.name;
+  const metaName = isCompound(root.Metadata) ? root.Metadata.Name || root.Metadata.name : undefined;
 
   return {
     blocks,
@@ -123,15 +97,9 @@ export async function parseLitematicBuffer(buf: Buffer): Promise<LitematicParseR
     height: maxY - minY + 1,
     length: maxZ - minZ + 1,
     regionCount,
-    name: typeof metaName === "string" ? metaName : undefined
+    name: typeof metaName === "string" ? metaName : undefined,
+    dataVersion: typeof root.MinecraftDataVersion === "number" ? root.MinecraftDataVersion : null
   };
-}
-
-interface RegionRaw {
-  Size?: { x?: number; y?: number; z?: number };
-  Position?: { x?: number; y?: number; z?: number };
-  BlockStatePalette?: unknown;
-  BlockStates?: unknown;
 }
 
 interface PaletteEntry {
@@ -154,7 +122,7 @@ function normalizePalette(raw: unknown): PaletteEntry[] {
   return raw.map((e) => {
     if (!e || typeof e !== "object") return { name: "air" };
     const o = e as Record<string, unknown>;
-    const name = String(o.Name ?? o.name ?? "air");
+    const name = String(o.Name ?? o.name ?? "air").replace(/^minecraft:/, "");
     const propsRaw = (o.Properties ?? o.properties) as Record<string, unknown> | undefined;
     let properties: Record<string, string | number | boolean> | undefined;
     if (propsRaw && typeof propsRaw === "object") {
@@ -168,61 +136,20 @@ function normalizePalette(raw: unknown): PaletteEntry[] {
   });
 }
 
-/** Java long[] → BigInt[] (unsigned 64-bit) */
-function normalizeLongArray(raw: unknown): bigint[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((v) => {
-    if (typeof v === "bigint") return v < 0n ? v + 0x10000000000000000n : v;
-    if (typeof v === "number") {
-      // precision loss possible for large; still try
-      const n = BigInt(Math.trunc(v));
-      return n < 0n ? n + 0x10000000000000000n : n;
-    }
-    if (v && typeof v === "object") {
-      // prismarine sometimes { [0]: hi, [1]: lo } or {low, high}
-      const o = v as { low?: number; high?: number; [k: number]: number };
-      if (typeof o.low === "number" && typeof o.high === "number") {
-        const lo = BigInt(o.low >>> 0);
-        const hi = BigInt(o.high >>> 0);
-        return (hi << 32n) | lo;
-      }
-      if (typeof o[0] === "number" && typeof o[1] === "number") {
-        // often [high, low] in some nbt libs — try both common orders
-        const a = BigInt(o[0] >>> 0);
-        const b = BigInt(o[1] >>> 0);
-        return (a << 32n) | b;
-      }
-    }
-    try {
-      return BigInt(String(v));
-    } catch {
-      return 0n;
-    }
-  });
-}
-
 /**
- * Packed bit stream across longs (Java BitArray style used by Litematica/Minecraft).
- * Index i uses bits [i*bits, (i+1)*bits).
+ * Packed bit stream across longs (Java BitArray style used by Litematica/Minecraft): entry i uses bits
+ * [i*bits, (i+1)*bits). `longs` are the raw bytes, big-endian, read here in halves of 32 bits.
  */
-function extractPaletteIndex(longs: bigint[], blockIndex: number, bits: number): number {
-  if (!longs.length || bits <= 0) return 0;
-  const bitIndex = BigInt(blockIndex * bits);
-  const longIndex = Number(bitIndex / 64n);
-  const bitOffset = Number(bitIndex % 64n);
-  const mask = (1n << BigInt(bits)) - 1n;
-
-  if (longIndex >= longs.length) return 0;
-
-  if (bitOffset + bits <= 64) {
-    return Number((longs[longIndex]! >> BigInt(bitOffset)) & mask);
-  }
-  // spans two longs
-  const lowBits = 64 - bitOffset;
-  const low = longs[longIndex]! >> BigInt(bitOffset);
-  const high = longIndex + 1 < longs.length ? longs[longIndex + 1]! : 0n;
-  const combined = low | (high << BigInt(lowBits));
-  return Number(combined & mask);
+function paletteIndex(longs: Buffer, i: number, bits: number): number {
+  const bit = i * bits;
+  const half = Math.floor(bit / 32);
+  const word = (n: number) => {
+    const at = (n >> 1) * 8 + (n & 1 ? 0 : 4);
+    return at + 4 <= longs.length ? longs.readUInt32BE(at) : 0;
+  };
+  const off = bit % 32;
+  const low = word(half) >>> off;
+  return (off + bits > 32 ? low + word(half + 1) * 2 ** (32 - off) : low) % 2 ** bits;
 }
 
 /** gzip magic or raw nbt for .litematic sniff */

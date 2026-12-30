@@ -5,7 +5,7 @@ import type { LogLevel } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
 
 const LEVEL_STYLE: Record<LogLevel, { row: string; chip: string }> = {
-  debug: { row: "text-zinc-500", chip: "bg-zinc-800 text-zinc-400" },
+  debug: { row: "text-zinc-400", chip: "bg-zinc-800 text-zinc-400" },
   info: { row: "text-sky-300", chip: "bg-sky-500/10 text-sky-300" },
   success: { row: "text-emerald-300", chip: "bg-emerald-500/10 text-emerald-300" },
   warn: { row: "text-amber-300", chip: "bg-amber-500/10 text-amber-300" },
@@ -44,14 +44,14 @@ export function LogPanel({ botId }: { botId?: string }) {
           <button
             key={lv}
             onClick={() => toggleLevel(lv)}
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-opacity ${LEVEL_STYLE[lv].chip} ${
+            className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition-opacity ${LEVEL_STYLE[lv].chip} ${
               levels.has(lv) ? "" : "opacity-30"
             }`}
           >
             {t(`logs.levels.${lv}`)}
           </button>
         ))}
-        <span className="ml-auto text-[11px] text-zinc-600">{t("logs.recordCount", { n: visible.length })}</span>
+        <span className="ml-auto text-xs text-zinc-400">{t("logs.recordCount", { n: visible.length })}</span>
       </div>
 
       <div
@@ -62,17 +62,17 @@ export function LogPanel({ botId }: { botId?: string }) {
         }}
         className="mono min-h-0 flex-1 space-y-0.5 overflow-y-auto py-2 text-xs"
       >
-        {visible.length === 0 && <div className="py-8 text-center text-zinc-600">{t("logs.empty")}</div>}
+        {visible.length === 0 && <div className="py-8 text-center text-zinc-400">{t("logs.empty")}</div>}
         {visible.map((l, i) => (
           <div key={i} className={`flex gap-2 rounded px-1 leading-relaxed hover:bg-zinc-900/60 ${LEVEL_STYLE[l.level].row}`}>
-            <span className="shrink-0 text-[10px] text-zinc-600 tabular-nums">{fmtTime(l.ts, locale)}</span>
-            <span className={`h-fit shrink-0 rounded px-1 text-[9px] font-bold ${LEVEL_STYLE[l.level].chip}`}>
+            <span className="shrink-0 text-xs text-zinc-400 tabular-nums">{fmtTime(l.ts, locale)}</span>
+            <span className={`h-fit shrink-0 rounded px-1 text-xs font-bold ${LEVEL_STYLE[l.level].chip}`}>
               {t(`logs.levels.${l.level}`)}
             </span>
-            <span className="shrink-0 text-zinc-500">[{l.source}]</span>
+            <span className="shrink-0 text-zinc-400">[{l.source}]</span>
             <span className="min-w-0 break-words">
               {l.message}
-              {l.detail && <span className="text-zinc-500"> — {l.detail}</span>}
+              {l.detail && <span className="text-zinc-400"> — {l.detail}</span>}
             </span>
           </div>
         ))}

@@ -57,3 +57,47 @@ jobs:
           set -e
           kill $(jobs -p) >/dev/null 2>&1 || true
           exit "$status"
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker compose build
+      - name: Panel in a container
+        env:
+          CAYA_PASSWORD: ci-only-password
+          CAYA_SECRET_KEY: ci-only-secret-key-text
+        run: |
+          set -euo pipefail
+          trap 'docker compose logs --no-color | tail -60' ERR
+          up() { docker compose up -d --wait --wait-timeout 120; }
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          up
+          # opened by the machine's network address, like from a phone
+          base="http://$(hostname -I | awk '{print $1}'):3001"
+          test "$(code "$base/")" = 200
+          test "$(code "$base/api/state")" = 401
+          test "$(code -H 'Host: other.example' "$base/api/state")" = 403
+          curl -sf -c jar -H 'Content-Type: application/json' -d '{"password":"ci-only-password"}' "$base/api/auth/login"
+          test "$(code -b jar "$base/api/state")" = 200
+          test "$(curl -s -b jar "$base/api/icon/dirt" | head -c 4 | tail -c 3)" = PNG
+          curl -sf -b jar -H 'Content-Type: application/json' -d '{"name":"Kept","host":"mc.example","port":25565,"version":"1.21.4"}' "$base/api/servers"
+          # data, login and encryption survive a new container
+          docker compose down
+          up
+          curl -sf -b jar "$base/api/state" | grep -q '"Kept"'
+          curl -sf -b jar "$base/api/state" | grep -q '"encrypted":true'
+          # drawing screenshots and joining newer servers
+          docker compose exec -T caya-bot-panel sh -c 'DISPLAY=:99 node -e "process.exit(require(\"gl\")(64,64)?0:1)"'
+          docker compose exec -T caya-bot-panel java -version
+          test "$(docker compose exec -T caya-bot-panel id -u | tr -d '\r')" = 1000
+          # stops on request instead of being killed
+          start=$(date +%s); docker compose stop -t 20; test $(( $(date +%s) - start )) -lt 15
+      - name: A password is made up when none is given
+        run: |
+          set -euo pipefail
+          docker run -d --name open caya-bot-panel
+          for i in $(seq 60); do docker logs open 2>&1 | grep -q 'shown once' && break; sleep 1; done
+          docker logs open 2>&1 | grep 'shown once' | sed 's/: .*/: (hidden)/'

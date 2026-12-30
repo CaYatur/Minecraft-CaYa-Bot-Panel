@@ -374,6 +374,37 @@ async function pov26(groundY = 3) {
 }
 
 /** Issue #34: every 26.1 block state lands on a real 1.21.4 state, and a world full of them still renders. */
+/** The viewer took "stairs" for "air" and drew none. */
+function drawsStairs(nodeWorker: string | null, pageWorker: string) {
+  const path = require("path") as typeof import("path");
+  const { getSectionGeometry } = require(path.join(path.dirname(nodeWorker!), "node-models.js"));
+  const lib = path.join(path.dirname(require.resolve("prismarine-viewer/package.json")));
+  const { World } = require(path.join(lib, "viewer/lib/world.js"));
+  const states = JSON.parse(require("fs").readFileSync(path.join(lib, "public/blocksStates/1.21.4.json"), "utf8"));
+  const { Vec3 } = require("vec3");
+  const Chunk = require("prismarine-chunk")("1.21.4");
+  const data = mcDataLoader("1.21.4");
+  const faces = (name: string) => {
+    const chunk = new Chunk({ minY: -64, worldHeight: 384 });
+    if (name !== "air") chunk.setBlockStateId(new Vec3(3, 70, 3), data.blocksByName[name]!.defaultState);
+    const world = new World("1.21.4");
+    world.addColumn(0, 0, chunk.toJson());
+    return getSectionGeometry(0, 64, 0, world, states).positions.length;
+  };
+  assert("3D view draws stairs and still no air", faces("oak_stairs") > faces("stone") && faces("stone") > 0 && faces("cave_air") === 0 && faces("air") === 0);
+  assert("3D view in the browser takes stairs for no air either", !/name\.includes\("air"\)/.test(pageWorker));
+}
+
+/** Dropped items and newer creatures were bright pink boxes. */
+function drawsThings(page: string) {
+  const { LOOKS_LIKE, shownAs } = require("../server/src/modules/view/heightPatch") as typeof import("../server/src/modules/view/heightPatch");
+  const known = require(require("path").join(require("path").dirname(require.resolve("prismarine-viewer/package.json")), "viewer/lib/entity/entities.json")) as Record<string, unknown>;
+  assert("3D view: every stand-in has a model", Object.values(LOOKS_LIKE).every((name) => known[name]) && Boolean(known.boat));
+  assert("3D view: creatures with a model keep it", Object.keys(known).every((name) => shownAs(name, LOOKS_LIKE) === name));
+  assert("3D view: a new boat, a display and a creature of its own", shownAs("cherry_chest_boat", LOOKS_LIKE) === "boat" && shownAs("bamboo_raft", LOOKS_LIKE) === "boat" && shownAs("text_display", LOOKS_LIKE) === "" && shownAs("item", LOOKS_LIKE) === "item");
+  assert("3D view: no pink boxes in the page, and it still is a program", !page.includes("color:16711935}") && page.includes("const shown=(") && Boolean(new (require("vm").Script)(page)));
+}
+
 async function allBlocks26() {
   const { Vec3 } = require("vec3") as typeof import("vec3");
   const Chunk = require("prismarine-chunk")("26.1");
@@ -456,6 +487,8 @@ void (async () => {
   const read = (f: string | null) => (f ? require("fs").readFileSync(f, "utf8") as string : "");
   assert("viewer page is patched for y<0 chunks and camera", Boolean(page) && read(page).includes("for(let i=-64;i<320;i+=16)") && !/if\(\w\.y>0&&\w&&\(\w\.target/.test(read(page)));
   assert("viewer workers are patched for y<0 sections", Boolean(pageWorker) && Boolean(nodeWorker) && read(nodeWorker).includes(".minY||0"));
+  drawsStairs(nodeWorker, read(pageWorker));
+  drawsThings(read(page));
   await allBlocks26();
   await glProbe();
   await webhook();

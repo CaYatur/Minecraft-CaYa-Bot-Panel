@@ -10,6 +10,15 @@ const STYLES: Record<BotStatus, { cls: string; pulse?: boolean }> = {
   error: { cls: "bg-red-500/10 text-red-300 border-red-800" }
 };
 
+export const STATUS_DOT: Record<BotStatus, string> = {
+  stopped: "bg-zinc-600",
+  connecting: "bg-amber-400 animate-pulse",
+  online: "bg-emerald-500",
+  reconnecting: "bg-amber-400 animate-pulse",
+  kicked: "bg-red-500",
+  error: "bg-red-500"
+};
+
 export function StatusBadge({ status }: { status: BotStatus }) {
   const { t } = useI18n();
   const s = STYLES[status];

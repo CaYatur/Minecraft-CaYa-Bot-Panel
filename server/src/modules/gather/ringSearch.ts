@@ -60,7 +60,7 @@ export async function ringSearch(
         continue; // unreachable sample point
       }
       if (await opts.probe(bot)) {
-        report({ done: rings, total: rings, label: `bulundu (halka ${ring})` });
+        report({ done: rings, total: rings, label: `found (ring ${ring})` });
         return true;
       }
     }

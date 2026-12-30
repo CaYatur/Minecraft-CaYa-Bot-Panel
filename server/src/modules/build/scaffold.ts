@@ -1,7 +1,10 @@
 import type { BotInstance } from "../../core/BotInstance";
+import { digsSettled } from "../../core/digAnswer";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
-import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
+import { withHand } from "./hands";
+import { digCancelable, NO_TRACES, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
+import { bears, towerWorld } from "./tower";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
 
@@ -19,12 +22,22 @@ export interface ScaffoldRecord {
  */
 export class ScaffoldTracker {
   private stack: ScaffoldRecord[] = [];
-  /** every temporary block of this build, also the removed ones */
+  /** every temporary block of this build, also the removed ones and those that were only clicked */
   private history = new Map<string, ScaffoldRecord>();
   /** structure landed here → never dig */
   private protectedCells = new Set<string>();
   /** cells the finished build fills; towers stay out of them */
   private plannedCells = new Map<string, string>();
+
+  /** How much of an item the build itself still takes. */
+  needs: (item: string) => number = () => 0;
+  /** How often there was nothing to climb or bridge with. */
+  lacked = 0;
+  /** Not even from a closed room may the bot break its way out through the building. */
+  keepWhole = false;
+
+  /** slabs of the ground that made room for a tower */
+  readonly putBack: Array<{ x: number; y: number; z: number; name: string; props: Record<string, string | number | boolean> }> = [];
 
   get count(): number {
     return this.stack.length;
@@ -47,7 +60,12 @@ export class ScaffoldTracker {
     this.history.set(k, rec);
   }
 
-  /** Blocks counted as removed that are still there (the server took a dig back). Returns how many. */
+  /** A click is about to put one there. When a fight or a lost connection comes between, nobody hears of the block: recheck() looks. */
+  expect(x: number, y: number, z: number, name: string) {
+    this.history.set(this.key(x, y, z), { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), name });
+  }
+
+  /** Blocks nobody has on the list that stand there all the same: the server took a dig back, or see expect(). Returns how many. */
   recheck(nameAt: (x: number, y: number, z: number) => string | undefined): number {
     const before = this.stack.length;
     for (const r of [...this.history.values()]) {
@@ -94,6 +112,7 @@ export class ScaffoldTracker {
   clear() {
     this.stack = [];
     this.history.clear();
+    this.putBack.length = 0;
     this.protectedCells.clear();
   }
 }
@@ -103,6 +122,7 @@ export interface ScaffoldCleanupResult {
   cleared: number;
   /** could not be removed — reported honestly, not silently counted */
   left: number;
+  stuck: ScaffoldRecord[];
 }
 
 /** Which temporary block to dig next, seen from where the bot stands; null when none is in reach. */
@@ -131,6 +151,28 @@ export function nextToClear<T extends { x: number; y: number; z: number }>(
   return under && fallBelow(under) <= maxFall ? under : null;
 }
 
+/** The nearest place to stand that is no temporary block, some steps from here. */
+export function firmGround(
+  world: { solid(x: number, y: number, z: number): boolean; passable(x: number, y: number, z: number): boolean },
+  records: readonly { x: number; y: number; z: number }[],
+  from: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } | null {
+  let best: { x: number; y: number; z: number } | null = null;
+  let least = Infinity;
+  for (let x = from.x - 6; x <= from.x + 6; x++) {
+    for (let z = from.z - 6; z <= from.z + 6; z++) {
+      for (let y = from.y + 1; y >= from.y - 3; y--) {
+        const far = Math.hypot(x - from.x, z - from.z) + Math.abs(y - from.y);
+        if (far >= least || !world.solid(x, y - 1, z) || !world.passable(x, y, z) || !world.passable(x, y + 1, z)) continue;
+        if (records.some((r) => r.x === x && r.y === y - 1 && r.z === z)) continue;
+        best = { x, y, z };
+        least = far;
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * Remove the temporary blocks: everything within reach first, then the tower the bot stands on, block
  * by block down to the ground, then the ones elsewhere (on foot, or with a new tower next to them).
@@ -150,9 +192,14 @@ export async function cleanupScaffolds(
   const bot = instance.bot;
   let cleared = 0;
   if (!bot || instance.status !== "online") {
-    return { cleared: 0, left: tracker.drain().length };
+    return { cleared: 0, left: tracker.drain().length, stuck: [] };
   }
-  const tries = new Map<ScaffoldRecord, number>();
+  // walking to it and digging it are counted apart: one out of reach from up here may be easy from below
+  const walks = new Map<ScaffoldRecord, number>();
+  const digs = new Map<ScaffoldRecord, number>();
+  const backs = new Map<ScaffoldRecord, number>();
+  const began = tracker.count;
+  let secondLook = false;
   const failed: ScaffoldRecord[] = [];
   let digsSinceSweep = 0;
   const done = (rec: ScaffoldRecord) => {
@@ -175,7 +222,7 @@ export async function cleanupScaffolds(
   };
   const fallBelow = (r: ScaffoldRecord) => {
     for (let n = 1; n <= 24; n++) {
-      if (bot.blockAt(v3(r.x, r.y - n, r.z))?.boundingBox === "block") return n;
+      if (bears(bot.blockAt(v3(r.x, r.y - n, r.z)))) return n;
     }
     return 99;
   };
@@ -184,8 +231,19 @@ export async function cleanupScaffolds(
   let rechecks = 0;
   while (!token.cancelled && instance.status === "online") {
     if (!tracker.count) {
-      if (rechecks++ >= 3 || failed.length) break;
+      if (failed.length) {
+        if (secondLook) break;
+        // the bot stands somewhere else by now: look once more at what it left
+        secondLook = true;
+        walks.clear();
+        digs.clear();
+        for (const r of failed.splice(0)) tracker.record(r.x, r.y, r.z, r.name);
+        continue;
+      }
+      if (rechecks++ >= 3) break;
       await sleep(500);
+      // a server that lags may still say that the last ones stand
+      await digsSettled(bot, token);
       const back = tracker.recheck((x, y, z) => bot.blockAt(v3(x, y, z))?.name);
       if (!back) break;
       cleared -= back;
@@ -200,12 +258,27 @@ export async function cleanupScaffolds(
     if (!tracker.count) continue;
 
     const creative = isCreativeMode(bot);
+    // On a bridge of its own high up: back to the building first. It dug the way back away and sat on the last
+    // block, and with every new bridge it laid from there it had more to take away.
+    const own = creative ? undefined : tracker.records.find((r) => underFeet(r) && bot.entity.position.y - r.y < 1.3);
+    if (own && fallBelow(own) > 4 && (backs.get(own) ?? 0) < 2) {
+      backs.set(own, (backs.get(own) ?? 0) + 1);
+      const firm = firmGround(towerWorld(instance, tracker), tracker.records, bot.entity.position.offset(0, 0.2, 0).floored());
+      if (firm) {
+        const go = (movement?: typeof NO_TRACES) => pathNear(instance, firm.x + 0.5, firm.y, firm.z + 0.5, 0.35, token, { clearGoal: true, timeoutMs: 7_000, guess: true, movement });
+        await go(NO_TRACES);
+        if (underFeet(own)) await go();
+        continue;
+      }
+    }
     const next = nextToClear(tracker.records, bot.entity.position, reach, fallBelow, creative ? 99 : 4);
     const rec =
       next ?? [...tracker.records].sort((a, b) => underFeet(a) - underFeet(b) || dist3(bot, a.x + 0.5, a.y, a.z + 0.5) - dist3(bot, b.x + 0.5, b.y, b.z + 0.5))[0]!;
+    const tries = next ? digs : walks;
     const n = (tries.get(rec) ?? 0) + 1;
     tries.set(rec, n);
-    if (n > 3) {
+    // (whoever lays more and more of them to get to the last one does not come to an end)
+    if (n > 3 || (!next && cleared + failed.length + tracker.count > began + 40)) {
       giveUp(rec);
       continue;
     }
@@ -214,7 +287,7 @@ export async function cleanupScaffolds(
       if (!next && underFeet(rec)) {
         // nothing else left to go to: step off it
         await stepAside(instance, token, pos);
-        if (underFeet(rec)) await pathNear(instance, rec.x + 3.5, rec.y - fallBelow(rec) + 1, rec.z + 0.5, 1.5, token, { clearGoal: true, timeoutMs: 9_000 });
+        if (underFeet(rec)) await pathNear(instance, rec.x + 3.5, rec.y - fallBelow(rec) + 1, rec.z + 0.5, 1.5, token, { clearGoal: true, timeoutMs: 9_000, movement: NO_TRACES });
         continue;
       }
       if (!next) {
@@ -223,8 +296,10 @@ export async function cleanupScaffolds(
       }
       const b = bot.blockAt(pos);
       if (!b || !bot.canDigBlock(b)) continue;
-      await equipBestToolForBlock(bot, b);
-      await digCancelable(bot, b, token);
+      await withHand(bot, "build", async () => {
+        await equipBestToolForBlock(bot, b);
+        await digCancelable(bot, b, token);
+      });
       await sleep(40);
       const after = bot.blockAt(pos);
       if (after && !isAirLike(after.name)) continue;
@@ -248,7 +323,7 @@ export async function cleanupScaffolds(
       /* */
     }
   }
-  return { cleared, left: failed.length + tracker.count };
+  return { cleared, left: failed.length + tracker.count, stuck: failed };
 }
 
 // re-exports for compatibility (helpers moved to ./tools)

@@ -64,4 +64,3 @@ export const RAW_TO_COOKED: Record<string, string> = {
 
 export const HUNTABLE = new Set(["cow", "pig", "sheep", "chicken", "rabbit", "mooshroom"]);
 
-export const FUEL_PRIORITY = ["coal", "charcoal", "coal_block", "blaze_rod", "oak_log", "birch_log", "spruce_log", "jungle_log", "acacia_log", "dark_oak_log", "oak_planks", "stick"];

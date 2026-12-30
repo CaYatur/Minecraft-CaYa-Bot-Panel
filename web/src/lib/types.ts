@@ -105,7 +105,6 @@ export interface BotConfig {
       onlyWhenDangerous: boolean;
       autoReclaim?: boolean;
       reclaimWater?: boolean;
-      reclaimBoat?: boolean;
       reclaimBlocks?: boolean;
     };
     waterGuard?: {
@@ -339,7 +338,7 @@ export interface BuildRuntime {
   scaffoldsCleared: number;
   /** temizlenemeyen scaffold (dürüst rapor) */
   scaffoldsLeft?: number;
-  materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
+  materials: Array<{ name: string; item?: string; need: number; have: number; stored?: number; missing: number }>;
   label: string;
   error?: string;
   startedAt: number | null;
@@ -359,6 +358,8 @@ export interface BuildRuntime {
   /** kopunca spawn'da otomatik devam */
   resumePending?: boolean;
   storage?: { containers: number; lastScanAt: number | null };
+  /** the bots building together and the progress of all of them */
+  team?: { id: string; done: number; total: number; members: Array<{ id: string; name: string; placed: number; working: boolean }> } | null;
   /** anlık: Toplanıyor / Kondu / Craft… */
   activity?: string | null;
   activityMaterial?: string | null;
@@ -487,6 +488,8 @@ export interface McpBotStatus {
 export interface McpStatusPayload {
   settings: McpSettings;
   endpoint: string;
+  /** A panel password is set: the key is always needed. */
+  tokenForced?: boolean;
   claudeCommand: string;
   bots: McpBotStatus[];
   tools: Array<{ name: string; category: string; description: string; enabled: boolean }>;
@@ -517,4 +520,41 @@ export interface OllamaModelInfo {
   sizeBytes: number;
   family?: string;
   parameterSize?: string;
+}
+
+/** server/src/core/eventHub.ts */
+export type GameEventType =
+  | "chat" | "whisper" | "server_message" | "player_joined" | "player_left" | "bot_online" | "bot_offline" | "bot_died" | "attacked"
+  | "low_health" | "task_done" | "task_failed" | "inventory_full" | "menu_opened" | "rule_fired" | "rule_failed" | "note";
+export interface GameEvent {
+  id: number;
+  ts: number;
+  type: GameEventType;
+  botId: string;
+  bot: string;
+  player?: string;
+  text?: string;
+  data?: Record<string, unknown>;
+  ownBot?: boolean;
+  alsoSeenBy?: string[];
+}
+
+/** server/src/modules/automation/runs.ts */
+export interface RuleRun {
+  id: string;
+  ruleId: string;
+  rule: string;
+  botId: string;
+  bot: string;
+  ts: number;
+  ms?: number;
+  result: "running" | "done" | "failed" | "stopped" | "skipped";
+  why?: "cooldown" | "minute-limit" | "conditions" | "still-running";
+  unmet?: string[];
+  branch?: "then" | "else";
+  trigger?: string;
+  steps: Array<{ kind: string; text?: string; ok: boolean; error?: string }>;
+  error?: string;
+  test?: boolean;
+  times?: number;
 }

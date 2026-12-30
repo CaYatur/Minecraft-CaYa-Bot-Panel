@@ -19,6 +19,8 @@ import {
   listSchematics,
   loadParsedSchematic
 } from "../modules/build";
+import { viewPagePath } from "../modules/view/proxy";
+import { itemIcon } from "../modules/view/icons";
 import { getCatalog } from "../modules/catalog/minecraftCatalog";
 import {
   accounts,
@@ -30,6 +32,8 @@ import { writeLoginSecret } from "../modules/alwaysOn/secrets";
 import { discordPublicState, testWebhook, updateDiscordSettings } from "../modules/discord/hub";
 import { validateTemplate, templateFromRules } from "../modules/templates/schema";
 import { deleteUserTemplate, getTemplate, listTemplates, saveUserTemplate } from "../modules/templates/store";
+import { knownVillagers } from "../modules/village/trade";
+import { readMap } from "../modules/map";
 import { describeBot, renderSnapshot, startView, stopView, touchView, viewStatus } from "../modules/view/session";
 import type { AgentService } from "../modules/agent";
 import { runInventoryOp } from "../modules/inventory";
@@ -240,9 +244,25 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
       const inst = manager.mustGet(req.params.id!);
       if (!inst.bot || inst.status !== "online") throw new PanelError("Bot is not online");
       const version = manager.getServer(inst.config.serverId)?.version ?? inst.bot.version;
-      const started = await startView(inst.config.id, inst.bot, version);
+      const started = await startView(inst.config.id, inst.bot, version, req.body?.eyes === true);
       if (!started.ok) throw new PanelError(started.message, 409);
-      res.json(started);
+      // `page` works from every device; `url` only on this computer
+      res.json({ ...started, page: viewPagePath(inst.config.id) });
+    })
+  );
+  r.get(
+    "/bots/:id/trades",
+    h((req, res) => {
+      const bot = manager.mustGet(req.params.id!).bot;
+      res.json({ villagers: bot ? knownVillagers(bot) : [] });
+    })
+  );
+  r.get(
+    "/bots/:id/map",
+    h((req, res) => {
+      const inst = manager.mustGet(req.params.id!);
+      if (!inst.bot?.entity || inst.status !== "online") throw new PanelError("Bot is not online");
+      res.json(readMap(inst.bot, req.query));
     })
   );
   r.post(
@@ -558,8 +578,34 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h(async (req, res) => {
       const botId = String(req.body?.botId ?? "");
       if (!botId) throw new PanelError("botId is required");
-      await manager.rules.testRule(req.params.id!, botId);
-      res.json({ ok: true });
+      const rule = manager.rules.list().find((x) => x.id === req.params.id);
+      if (!rule) throw new PanelError("Rule not found.", 404);
+      res.json({ ok: true, run: await manager.rules.testRule(rule, botId) });
+    })
+  );
+  // the same for one that is still being written
+  r.post(
+    "/rules/try",
+    h(async (req, res) => {
+      const botId = String(req.body?.botId ?? "");
+      if (!botId) throw new PanelError("botId is required");
+      const rule = req.body?.rule;
+      if (!rule || typeof rule !== "object" || typeof rule.trigger?.type !== "string") throw new PanelError("rule is required");
+      res.json({ ok: true, run: await manager.rules.tryDraft(rule, botId) });
+    })
+  );
+  r.get(
+    "/rules/runs",
+    h((req, res) => {
+      const id = String(req.query.rule ?? "");
+      res.json(id ? { runs: manager.rules.runs.of(id) } : { latest: manager.rules.runs.latest() });
+    })
+  );
+  r.get(
+    "/events",
+    h((req, res) => {
+      const limit = Math.max(1, Math.min(300, Number(req.query.limit) || 100));
+      res.json({ events: manager.events.after(0).filter((e) => e.type !== "server_message").slice(-limit) });
     })
   );
   r.get(
@@ -650,6 +696,14 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
   );
 
   // ---- catalog (Faz 13) — sürüme göre item/ore listesi ---------------------------
+  // item picture; 204 = none, the panel shows the name
+  r.get("/icon/:name", (req, res) => {
+    const png = itemIcon(String(req.params.name));
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    if (!png) return void res.status(204).end();
+    res.type("png").send(png);
+  });
+
   r.get(
     "/catalog",
     h((req, res) => {
@@ -664,6 +718,8 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h((_req, res) => {
       res.json({
         triggers: TRIGGER_META,
+        // minutes east of UTC here; "at a time of day" rules follow this clock
+        utcOffset: -new Date().getTimezoneOffset(),
         actions: ACTION_META,
         conditions: CONDITION_META,
         templates: RULE_BLUEPRINTS.map((row) => row.name),
@@ -710,8 +766,7 @@ export function createRestRouter(manager: BotManager, supportedVersions: string[
     h(async (req, res) => {
       const meta = getSchematicMeta(req.params.id!);
       if (!meta) throw new PanelError("Schematic not found", 404);
-      const version = String(req.query.version ?? "1.20.4");
-      const parsed = await loadParsedSchematic(meta.id, version);
+      const parsed = await loadParsedSchematic(meta.id, req.query.version ? String(req.query.version) : undefined);
       res.json({
         meta: parsed.meta,
         blockCount: parsed.blocks.length,

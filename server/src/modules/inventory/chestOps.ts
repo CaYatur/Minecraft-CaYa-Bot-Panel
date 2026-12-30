@@ -94,7 +94,7 @@ export function countPlayerItemsInWindow(bot: Bot, win: ContainerWindow, name: s
 }
 
 /** Hedef sandığı çöz: koordinat verildiyse orada konteyner ara, yoksa en yakın. */
-export function resolveContainerBlock(instance: BotInstance, spec: ChestTargetSpec): Block {
+export function resolveContainerBlock(instance: BotInstance, spec: ChestTargetSpec, skip: readonly Vec3[] = []): Block {
   const bot = requireBot(instance);
   if (spec.x != null && spec.y != null && spec.z != null) {
     const v = new Vec3(Math.floor(spec.x), Math.floor(spec.y), Math.floor(spec.z));
@@ -107,9 +107,35 @@ export function resolveContainerBlock(instance: BotInstance, spec: ChestTargetSp
     return block;
   }
   const radius = Math.max(4, Math.min(64, spec.searchRadius ?? 32));
-  const found = bot.findBlock({ matching: (b) => CONTAINER_BLOCKS.has(b.name), maxDistance: radius });
-  if (!found) throw new Error(`No chest/barrel within ${radius} blocks.`);
-  return found;
+  for (const pos of bot.findBlocks({ matching: (b) => CONTAINER_BLOCKS.has(b.name), maxDistance: radius, count: 64 })) {
+    const block = bot.blockAt(pos);
+    if (block && !alreadyTried(bot, block, skip)) return block;
+  }
+  throw new Error(skip.length ? `No other chest/barrel within ${radius} blocks.` : `No chest/barrel within ${radius} blocks.`);
+}
+
+/** This container, or the other half of the same double chest, is one of those. */
+export function alreadyTried(bot: Pick<Bot, "blockAt">, block: Block, tried: readonly Vec3[]): boolean {
+  return tried.some((pos) => {
+    if (pos.equals(block.position)) return true;
+    if (pos.y !== block.position.y || pos.distanceTo(block.position) !== 1) return false;
+    const other = bot.blockAt(pos);
+    if (!other || other.name !== block.name) return false;
+    const [a, b] = [block.getProperties(), other.getProperties()];
+    // before 1.13 the block has no such property, and two chests side by side are always one
+    if (a.type === undefined) return block.name !== "barrel";
+    return a.type !== "single" && b.type !== "single" && a.type !== b.type && a.facing === b.facing;
+  });
+}
+
+/** How many containers one job goes through at most. */
+const MAX_CONTAINERS = 8;
+
+/** Nothing went in or out here; another container may still do. */
+class ContainerMiss extends Error {
+  constructor(message: string, readonly chest: Vec3) {
+    super(message);
+  }
 }
 
 /** dünya-hafızasına sandık içeriğini bildir (panel storage görünümü) */
@@ -178,6 +204,50 @@ export async function depositToChest(
   token: TaskToken,
   report: ProgressFn
 ): Promise<DepositResult> {
+  if (spec.x != null && spec.y != null && spec.z != null) return depositOnce(instance, spec, [], token, report);
+  // No chest named: what does not fit in the nearest one goes in the next, then in a new one.
+  const tried: Vec3[] = [];
+  let sum: DepositResult | null = null;
+  let miss: ContainerMiss | null = null;
+  while (tried.length < MAX_CONTAINERS) {
+    let part: DepositResult;
+    try {
+      part = await depositOnce(instance, spec, tried, token, report);
+    } catch (e) {
+      if (token.cancelled) throw e;
+      if (e instanceof ContainerMiss) {
+        miss ??= e;
+        tried.push(e.chest);
+        continue;
+      }
+      if (sum) break; // no further chest: the rest stays with the bot
+      throw miss ?? e;
+    }
+    tried.push(new Vec3(part.chest.x, part.chest.y, part.chest.z));
+    if (!sum) sum = part;
+    else {
+      for (const m of part.moved) {
+        const same = sum.moved.find((x) => x.name === m.name);
+        if (same) same.count += m.count;
+        else sum.moved.push(m);
+      }
+      sum.movedTotal += part.movedTotal;
+      sum.left = part.left;
+      sum.chestFull = part.chestFull;
+    }
+    if (!part.left.length) break;
+  }
+  if (!sum) throw miss ?? new Error("Deposit failed — no chest took anything.");
+  return sum;
+}
+
+async function depositOnce(
+  instance: BotInstance,
+  spec: DepositSpec,
+  tried: readonly Vec3[],
+  token: TaskToken,
+  report: ProgressFn
+): Promise<DepositResult> {
   const bot = requireBot(instance);
   report({ done: 0, total: 1, label: "locating chest" });
 
@@ -204,11 +274,11 @@ export async function depositToChest(
 
   let chest: Block;
   try {
-    chest = resolveContainerBlock(instance, spec);
+    chest = resolveContainerBlock(instance, spec, tried);
   } catch (e) {
     // no chest in range: use a remembered one or put one down (issue #19)
     const fixedSpot = spec.x != null && spec.y != null && spec.z != null;
-    const own = fixedSpot || makePlan().size === 0 ? null : await ensureStorageContainer(instance, bot, token, report);
+    const own = fixedSpot || makePlan().size === 0 ? null : await ensureStorageContainer(instance, bot, token, report, (b) => alreadyTried(bot, b, tried));
     if (!own) {
       if (fixedSpot || instance.config.inventory.autoPlaceChest === false) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)} Give the bot a chest or 3 logs and it will place one.`);
@@ -217,8 +287,7 @@ export async function depositToChest(
   }
   const cPos = chest.position;
 
-  await runGoto(instance, cPos.x, cPos.y, cPos.z, 2, token, report);
-  if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  await gotoContainer(instance, cPos, token, report);
 
   // after the chest is settled: crafting one used some of the wood
   const plan = makePlan();
@@ -241,7 +310,7 @@ export async function depositToChest(
   }
   const targets = new Map<string, number>();
 
-  const win = await openContainerSafe(bot, chest, token);
+  const win = await openOrMiss(bot, chest, token);
   let lastError = "";
   try {
     const total = [...plan.values()].reduce((a, b) => a + b, 0);
@@ -314,14 +383,34 @@ export async function depositToChest(
 
   result.chestFull = result.left.length > 0;
   if (result.movedTotal === 0) {
-    throw new Error(
-      `Deposit failed — nothing was stored${lastError ? ` (${lastError})` : ""}. Chest may be full; empty it or target another chest.`
+    throw new ContainerMiss(
+      `Deposit failed — nothing was stored${lastError ? ` (${lastError})` : ""}. Chest may be full; empty it or target another chest.`,
+      cPos
     );
   }
   const movedTxt = result.moved.map((m) => `${m.name}×${m.count}`).join(", ");
   const leftTxt = result.left.length ? ` · could NOT fit: ${result.left.map((m) => `${m.name}×${m.count}`).join(", ")}` : "";
   report({ done: 1, total: 1, label: `deposited ${movedTxt}${leftTxt}` });
   return result;
+}
+
+async function gotoContainer(instance: BotInstance, at: Vec3, token: TaskToken, report: ProgressFn): Promise<void> {
+  try {
+    await runGoto(instance, at.x, at.y, at.z, 2, token, report);
+  } catch (e) {
+    if (token.cancelled) throw e;
+    throw new ContainerMiss(e instanceof Error ? e.message : String(e), at);
+  }
+  if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+}
+
+async function openOrMiss(bot: Bot, chest: Block, token: TaskToken): Promise<ContainerWindow> {
+  try {
+    return await openContainerSafe(bot, chest, token);
+  } catch (e) {
+    if (token.cancelled) throw e;
+    throw new ContainerMiss(e instanceof Error ? e.message : String(e), chest.position);
+  }
 }
 
 export interface WithdrawSpec extends ChestTargetSpec {
@@ -336,18 +425,52 @@ export async function withdrawFromChest(
   token: TaskToken,
   report: ProgressFn
 ): Promise<number> {
+  if (spec.x != null && spec.y != null && spec.z != null) return withdrawOnce(instance, spec, [], token, report);
+  // No chest named: go on to the next one until there is enough.
+  const tried: Vec3[] = [];
+  const wanted = Math.max(1, Math.floor(spec.count));
+  let got = 0;
+  let miss: ContainerMiss | null = null;
+  while (got < wanted && tried.length < MAX_CONTAINERS) {
+    try {
+      const chest: { at?: Vec3 } = {};
+      got += await withdrawOnce(instance, { ...spec, count: wanted - got }, tried, token, report, chest);
+      if (chest.at) tried.push(chest.at);
+    } catch (e) {
+      if (token.cancelled) throw e;
+      if (e instanceof ContainerMiss) {
+        miss ??= e;
+        tried.push(e.chest);
+        continue;
+      }
+      if (got > 0) break; // no further chest: be content with that
+      throw miss ?? e;
+    }
+  }
+  if (got <= 0) throw miss ?? new Error(`Withdraw failed: ${spec.item}`);
+  return got;
+}
+
+async function withdrawOnce(
+  instance: BotInstance,
+  spec: WithdrawSpec,
+  tried: readonly Vec3[],
+  token: TaskToken,
+  report: ProgressFn,
+  used: { at?: Vec3 } = {}
+): Promise<number> {
   const bot = requireBot(instance);
   const item = spec.item.replace(/^minecraft:/, "").trim().toLowerCase();
   const def = bot.registry.itemsByName[item];
   if (!def) throw new Error(`Unknown item: ${item}`);
 
   report({ done: 0, total: 1, label: "locating chest" });
-  const chest = resolveContainerBlock(instance, spec);
-  await runGoto(instance, chest.position.x, chest.position.y, chest.position.z, 2, token, report);
-  if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  const chest = resolveContainerBlock(instance, spec, tried);
+  used.at = chest.position;
+  await gotoContainer(instance, chest.position, token, report);
 
   const before = countByName(bot, item);
-  const win = await openContainerSafe(bot, chest, token);
+  const win = await openOrMiss(bot, chest, token);
   const beforeInWin = countPlayerItemsInWindow(bot, win, item);
   let lastError = "";
   try {
@@ -391,7 +514,7 @@ export async function withdrawFromChest(
 
   const got = countByName(bot, item) - before;
   if (got <= 0) {
-    throw new Error(`Withdraw failed: ${item} — ${lastError || "not found in chest"}`);
+    throw new ContainerMiss(`Withdraw failed: ${item} — ${lastError || "not found in chest"}`, chest.position);
   }
   report({ done: 1, total: 1, label: `withdrew ${item}×${got}` });
   return got;

@@ -1,8 +1,10 @@
+import { readEnchants } from "./enchants";
 import type { Bot, EquipmentDestination } from "mineflayer";
 import type { Item } from "prismarine-item";
 import type { BotInstance } from "../../core/BotInstance";
 import { PanelError } from "../../core/errors";
 import type { InventoryItem, InventorySnapshot } from "../../types";
+import { dropFrom } from "./drop";
 
 /** Oyuncu inventoryi window düzeni (TODO.md Faz 5) */
 export const SLOTS = {
@@ -43,13 +45,7 @@ function serializeItem(bot: Bot, item: Item): InventoryItem {
     /* bazı eşyalarda nbt ayrıştırması sürpriz yapabilir — dayanıklılıksız göster */
   }
 
-  let enchants: string[] = [];
-  try {
-    const raw = (item as unknown as { enchants?: Array<{ name: string; lvl: number }> }).enchants;
-    if (Array.isArray(raw)) enchants = raw.map((e) => `${e.name} ${e.lvl}`);
-  } catch {
-    /* noop */
-  }
+  const enchants = readEnchants((bot as unknown as { registry?: unknown }).registry, item).map((e) => `${e.name} ${e.level}`);
 
   return {
     slot: item.slot,
@@ -139,8 +135,7 @@ export async function runInventoryOp(instance: BotInstance, input: InventoryOp):
         throw new PanelError(`"${item.displayName}" is kept — remove keep before dropping.`);
       }
       const amount = Math.max(1, Math.min(item.count, Math.floor(Number(input.amount ?? item.count))));
-      if (amount >= item.count) await bot.tossStack(item);
-      else await bot.toss(item.type, null, amount);
+      await dropFrom(bot, item, amount);
       return;
     }
     case "setHotbar": {

@@ -29,10 +29,13 @@ const finiteVec = (v: { x?: unknown; y?: unknown; z?: unknown } | null | undefin
   !!v && finite(v.x) && finite(v.y) && finite(v.z);
 
 const patchedProtos = new WeakSet<object>();
+/** whose world it is: the one to be named in the report */
+const reporters = new WeakMap<object, (detail: string) => void>();
 
 /** Patch the world class once: every bot shares it, and a dimension change makes a new world. */
 function guardRaycast(world: unknown, onBad: (detail: string) => void) {
   if (!world || typeof world !== "object") return;
+  reporters.set(world, onBad);
   const proto = Object.getPrototypeOf(world) as { raycast?: (...a: unknown[]) => unknown } | null;
   if (!proto || typeof proto.raycast !== "function" || patchedProtos.has(proto)) return;
   patchedProtos.add(proto);
@@ -40,7 +43,7 @@ function guardRaycast(world: unknown, onBad: (detail: string) => void) {
   proto.raycast = function (this: unknown, from: unknown, direction: unknown, range: unknown, ...rest: unknown[]) {
     const r = Number(range);
     if (!finiteVec(from as never) || !finiteVec(direction as never) || !Number.isFinite(r)) {
-      onBad(`raycast from ${fmt(from)} dir ${fmt(direction)} range ${String(range)}`);
+      reporters.get(this as object)?.(`raycast from ${fmt(from)} dir ${fmt(direction)} range ${String(range)}`);
       return null;
     }
     return original.call(this, from, direction, Math.min(r, MAX_RANGE), ...rest);

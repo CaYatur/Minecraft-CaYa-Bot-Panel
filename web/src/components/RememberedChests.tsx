@@ -24,9 +24,9 @@ export function RememberedChests({ botId }: { botId: string }) {
 
   return (
     <div className="mt-2">
-      <div className="mb-1 text-[10px] text-zinc-500">{t("gatherCraft.rememberedChests")}</div>
+      <div className="mb-1 text-xs text-zinc-400">{t("gatherCraft.rememberedChests")}</div>
       {mine.length === 0 ? (
-        <p className="text-[11px] text-zinc-600 italic">{t("gatherCraft.noRememberedChests")}</p>
+        <p className="text-xs text-zinc-400 italic">{t("gatherCraft.noRememberedChests")}</p>
       ) : (
         <div className="max-h-36 space-y-1 overflow-y-auto">
           {mine.map((c) => {
@@ -34,9 +34,9 @@ export function RememberedChests({ botId }: { botId: string }) {
             const total = c.items.reduce((n, i) => n + i.count, 0);
             return (
               <div key={c.id} className="flex items-center gap-2 rounded-lg bg-zinc-900/60 px-2 py-1.5 text-sm">
-                <span className="mono text-[11px] text-zinc-300">{fmtPos(c)}</span>
-                <span className="truncate text-[10px] text-zinc-500">{c.dimension}</span>
-                <span className="text-[10px] text-zinc-500">
+                <span className="mono text-xs text-zinc-300">{fmtPos(c)}</span>
+                <span className="truncate text-xs text-zinc-400">{c.dimension}</span>
+                <span className="text-xs text-zinc-400">
                   {t("gatherCraft.chestStock", { kinds, total })}
                 </span>
                 <button

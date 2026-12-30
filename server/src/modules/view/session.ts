@@ -19,6 +19,7 @@ interface LiveSession {
   close: () => void;
   lastSeen: number;
   bot: Bot;
+  eyes: boolean;
 }
 
 const sessions = new Map<string, LiveSession>();
@@ -176,15 +177,16 @@ setInterval(() => {
  * One local page per bot. prismarine-viewer is optional; without it the panel
  * explains that the 3D view is unavailable instead of opening a port.
  */
-export function startView(botId: string, bot: Bot, version: string): Promise<StartResult> {
+/** `eyes`: seen from the bot's head, for driving. Otherwise a camera that can be moved around it. */
+export function startView(botId: string, bot: Bot, version: string, eyes = false): Promise<StartResult> {
   const inFlight = starting.get(botId);
   if (inFlight) return inFlight;
-  const job = startViewNow(botId, bot, version).finally(() => starting.delete(botId));
+  const job = startViewNow(botId, bot, version, eyes).finally(() => starting.delete(botId));
   starting.set(botId, job);
   return job;
 }
 
-async function startViewNow(botId: string, bot: Bot, version: string): Promise<StartResult> {
+async function startViewNow(botId: string, bot: Bot, version: string, eyes: boolean): Promise<StartResult> {
   if (!version) return { ok: false, code: "viewer.version", message: "This bot has no Minecraft version yet." };
   // The page receives bot.version (the version actually negotiated), not the
   // server profile value, which can be "auto".
@@ -192,7 +194,7 @@ async function startViewNow(botId: string, bot: Bot, version: string): Promise<S
   if (!support.ok) return support;
   const extra = { textures: support.textures, ...(support.note ? { note: support.note } : {}) };
   const existing = sessions.get(botId);
-  if (existing && existing.bot === bot) {
+  if (existing && existing.bot === bot && existing.eyes === eyes) {
     existing.lastSeen = Date.now();
     return { ok: true, url: `http://127.0.0.1:${existing.port}`, port: existing.port, ...extra };
   }
@@ -220,7 +222,7 @@ async function startViewNow(botId: string, bot: Bot, version: string): Promise<S
     await runWithLocalViewerServer(() => {
       // The page gets the texture version, and chunks use that version's block state ids.
       const shown = support.textures === bot.version ? bot : viewerBot(bot, support.textures, remapFor(bot, support.textures));
-      viewer!(shown, { port, firstPerson: false });
+      viewer!(shown, { port, firstPerson: eyes });
     }, (created) => {
       server = created;
     });
@@ -238,6 +240,7 @@ async function startViewNow(botId: string, bot: Bot, version: string): Promise<S
   sessions.set(botId, {
     port,
     bot,
+    eyes,
     lastSeen: Date.now(),
     close: () => {
       try {

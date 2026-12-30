@@ -151,15 +151,15 @@ export class CraftService {
       if (!log) throw new Error("No logs for planks");
       const plankName = log.name.replace("_log", "_planks");
       const pid = bot.registry.itemsByName[plankName]?.id;
-      if (pid == null) throw new Error("plank id yok");
+      if (pid == null) throw new Error("These logs give no planks");
       const r = bot.recipesFor(pid, null, 1, null);
-      if (!r.length) throw new Error("plank tarifi yok");
+      if (!r.length) throw new Error("No recipe for planks");
       await bot.craft(r[0]!, 1, undefined);
     }
     const tid = bot.registry.itemsByName.crafting_table?.id;
-    if (tid == null) throw new Error("crafting_table yok");
+    if (tid == null) throw new Error("No crafting table in this version");
     const tr = bot.recipesFor(tid, null, 1, null);
-    if (!tr.length) throw new Error("masa tarifi yok");
+    if (!tr.length) throw new Error("No recipe for a crafting table");
     await bot.craft(tr[0]!, 1, undefined);
     const item = bot.inventory.items().find((i) => i.name === "crafting_table");
     if (!item) throw new Error("masa craft edilemedi");

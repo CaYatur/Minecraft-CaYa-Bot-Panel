@@ -27,16 +27,17 @@ function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
 
+/** Before 1.13 the oak ones are called just "fence_gate" and "trapdoor". */
 export function isWoodenOpenableBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name || name.includes("iron_")) return false;
-  return name.endsWith("_door") || name.endsWith("_fence_gate") || name.endsWith("_trapdoor");
+  return name.endsWith("_door") || name.endsWith("fence_gate") || name.endsWith("trapdoor");
 }
 
 function isDoorOrGateBlock(block: { name?: string } | null | undefined): boolean {
   const name = String(block?.name ?? "").toLowerCase();
   if (!name) return false;
-  if (name.endsWith("_fence_gate") && !name.includes("iron_")) return true;
+  if (name.endsWith("fence_gate") && !name.includes("iron_")) return true;
   return name.endsWith("_door");
 }
 
@@ -160,9 +161,10 @@ function centerDoorPathNodes(bot: Bot, path: Array<{ x: number; y: number; z: nu
     const door = isDoorOrGateBlock(here) ? here : isDoorOrGateBlock(below) ? below : null;
     if (!door) continue;
     const feet = resolveDoorActivateTarget(bot, door);
-    node.x = feet.position.x + 0.5;
+    const off = awayFromHinge(feet);
+    node.x = feet.position.x + 0.5 + off.x;
     node.y = feet.position.y;
-    node.z = feet.position.z + 0.5;
+    node.z = feet.position.z + 0.5 + off.z;
   }
 }
 
@@ -184,7 +186,10 @@ function cellIsPassage(bot: Bot, x: number, y: number, z: number): boolean {
   return isAirishBlock(feet) && isAirishBlock(head);
 }
 
-/** Which face holds the 0.1875 collision leaf (vanilla DoorBlock / FenceGateBlock). */
+/**
+ * Which of the four leaf boxes the block has (vanilla DoorBlock / FenceGateBlock). The game names them after the
+ * way the door faces, and the leaf lies on the other side: the "north" one at the south end of the cell.
+ */
 function doorCollisionFace(block: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): DoorFace | null {
   const name = String(block.name ?? "").toLowerCase();
   const props = propsOf(block);
@@ -220,13 +225,32 @@ function slabBlocksAxis(slab: DoorFace | null, axis: "x" | "z"): boolean {
   return slab === "north" || slab === "south";
 }
 
+/** From the middle of the cell to the middle of the room the leaf leaves. */
 function passOffset(slab: DoorFace | null): { x: number; z: number } {
-  const o = 0.22;
-  if (slab === "north") return { x: 0, z: o };
-  if (slab === "south") return { x: 0, z: -o };
-  if (slab === "west") return { x: o, z: 0 };
-  if (slab === "east") return { x: -o, z: 0 };
+  const o = 0.09;
+  if (slab === "north") return { x: 0, z: -o };
+  if (slab === "south") return { x: 0, z: o };
+  if (slab === "west") return { x: -o, z: 0 };
+  if (slab === "east") return { x: o, z: 0 };
   return { x: 0, z: 0 };
+}
+
+/**
+ * In the exact middle of a doorway only a hundredth of a block is left beside the leaf, and old servers put a bot back
+ * that got into it. Shut or open, the leaf lies at the corner with the hinge: the way leads past a little away from there.
+ */
+function awayFromHinge(door: { name?: string; getProperties?: () => unknown; _properties?: Record<string, unknown> }): { x: number; z: number } {
+  if (!String(door.name ?? "").endsWith("_door")) return { x: 0, z: 0 };
+  const [shut, open] = [false, true].map((to) => passOffset(doorCollisionFace({ name: door.name, _properties: { ...propsOf(door), open: to } })));
+  return { x: shut!.x + open!.x, z: shut!.z + open!.z };
+}
+
+/** From the door cell sideways and on from there (`turned`: straight out first). A second door shut the same way is a wall. */
+function leadsRound(bot: Bot, door: { x: number; y: number; z: number }, nx: number, nz: number, turned = false): boolean {
+  const [x, z] = turned ? [door.x, door.z + nz] : [door.x + nx, door.z];
+  if (!cellIsPassage(bot, x, door.y, z)) return false;
+  const beside = bot.blockAt(new Vec3(x, door.y, z));
+  return !isDoorOrGateBlock(beside) || !slabBlocksAxis(doorCollisionFace(beside!), turned ? "x" : "z");
 }
 
 function travelThroughDoor(
@@ -238,6 +262,11 @@ function travelThroughDoor(
     for (const n of lastPath) {
       const nx = Math.floor(n.x) - door.position.x;
       const nz = Math.floor(n.z) - door.position.z;
+      if (nx !== 0 && nz !== 0) {
+        // the route turns right behind the door: with a wall beside it the bot still goes straight out
+        if (!leadsRound(bot, door.position, nx, nz)) return { dx: 0, dz: nz };
+        if (!leadsRound(bot, door.position, nx, nz, true)) return { dx: nx, dz: 0 };
+      }
       if (nx !== 0 || nz !== 0) return { dx: nx, dz: nz };
     }
   }
@@ -299,7 +328,7 @@ function failMap(bot: Bot): Map<string, DoorFail> {
   return m;
 }
 
-function isDoorOnCooldown(bot: Bot, pos: { x: number; y: number; z: number }, now = Date.now()): boolean {
+export function isDoorOnCooldown(bot: Bot, pos: { x: number; y: number; z: number }, now = Date.now()): boolean {
   const s = failMap(bot).get(posKey(pos));
   return Boolean(s && s.until > now);
 }
@@ -380,6 +409,77 @@ function pathfinderHasGoal(bot: Bot): boolean {
   } catch {
     return false;
   }
+}
+
+/** Clicked doors and hatches the server has not answered for yet: what they looked like, and until when to wait. */
+const asked = new WeakMap<Bot, Map<string, { state: number | undefined; until: number }>>();
+const ANSWER_MS = 1_500;
+
+/** On a slow server a second click before the answer to the first shut the hatch again, and so on. */
+export function awaitsDoor(bot: Pick<Bot, "blockAt">, now = Date.now()): string[] {
+  const open = asked.get(bot as Bot);
+  if (!open?.size) return [];
+  for (const [key, was] of open) {
+    const [x, y, z] = key.split(",").map(Number) as [number, number, number];
+    if (was.until <= now || bot.blockAt(new Vec3(x, y, z), false)?.stateId !== was.state) open.delete(key);
+  }
+  return [...open.keys()];
+}
+
+export function noteAsked(bot: Pick<Bot, "blockAt">, pos: { x: number; y: number; z: number }, now = Date.now()): void {
+  const open = asked.get(bot as Bot) ?? new Map<string, { state: number | undefined; until: number }>();
+  asked.set(bot as Bot, open);
+  open.set(posKey(pos), { state: bot.blockAt(new Vec3(pos.x, pos.y, pos.z), false)?.stateId, until: now + ANSWER_MS });
+}
+
+/** Bots that turn to a door on their way to click it, and bots that go through one on purpose. */
+const turning = new WeakSet<Bot>();
+const passing = new WeakSet<Bot>();
+/** A click on a door was begun and may not be made yet. */
+export const isClickingDoor = (bot: Bot): boolean => turning.has(bot) || passing.has(bot);
+
+/**
+ * Clicks a door on the way, or the button for it. The head needs up to a second to turn there, and when the walk
+ * ends meanwhile the click would only leave a door open that nobody goes through: then it is not made.
+ */
+export async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<ReturnType<Bot["blockAt"]>>): Promise<void> {
+  if (turning.has(bot) || awaitsDoor(bot).includes(posKey(door))) return;
+  turning.add(bot);
+  const at = block.position.offset(0.5, 0.5, 0.5);
+  try {
+    await bot.lookAt(at, false);
+    if (!pathfinderHasGoal(bot)) return;
+    noteDoorToggle(bot, door);
+    // the walk has turned the head back already: the click must not wait for it a second time
+    const { yaw, pitch } = bot.entity;
+    void bot.lookAt(at, true);
+    noteAsked(bot, door);
+    const click = bot.activateBlock(block);
+    void bot.look(yaw, pitch, true);
+    await click;
+  } catch {
+    /* the next step tries it again */
+  } finally {
+    turning.delete(bot);
+  }
+}
+
+/**
+ * The next step is up into a doorway one block higher, or a jump over a gap into one. That door is out of
+ * the usual range, so it stayed shut and the bot stood in front of it. It only needs opening: jumping in works.
+ * What counts is the side the bot comes from; the route may turn right behind the door.
+ */
+function raisedDoor(bot: Bot, next: { x: number; y: number; z: number }): NonNullable<ReturnType<Bot["blockAt"]>> | null {
+  const p = bot.entity.position;
+  const block = bot.blockAt(new Vec3(Math.floor(next.x), Math.floor(next.y), Math.floor(next.z)));
+  if (!block || !isDoorOrGateBlock(block) || isIronDoorBlock(block)) return null;
+  const door = resolveDoorActivateTarget(bot, block);
+  if (Math.abs(door.position.y - p.y) > 1.25) return null;
+  const dx = door.position.x + 0.5 - p.x;
+  const dz = door.position.z + 0.5 - p.z;
+  if (Math.hypot(dx, dz) > 4 || propsOf(door).open === true) return null;
+  const shut = (Math.abs(dx) > 0.5 && shouldToggleDoor(bot, door, { dx, dz: 0 })) || (Math.abs(dz) > 0.5 && shouldToggleDoor(bot, door, { dx: 0, dz }));
+  return shut ? door : null;
 }
 
 /** Installed once per bot. Centers door waypoints and unsticks from the slab. */
@@ -466,7 +566,14 @@ export function installDoorMovementAssist(bot: Bot): void {
     }
 
     const door = findNearbyDoor(bot, 1.6, { includeOpen: true, doorsAndGatesOnly: true });
-    if (!door) return;
+    if (!door) {
+      const raised = nextDoor && entity.onGround ? raisedDoor(bot, next!) : null;
+      if (raised && now - lastActivateAt >= ACTIVATE_COOLDOWN_MS && !isDoorOnCooldown(bot, raised.position, now)) {
+        lastActivateAt = now;
+        void clickOnTheWay(bot, raised.position, raised);
+      }
+      return;
+    }
     const live = bot.blockAt(door.position);
     const target = live ? resolveDoorActivateTarget(bot, live) : door;
     const name = String(target.name ?? "").toLowerCase();
@@ -485,16 +592,15 @@ export function installDoorMovementAssist(bot: Bot): void {
     const travel = travelThroughDoor(bot, target, lastPath);
     if (!isTrap && !isIronDoorBlock(target) && now - lastActivateAt >= ACTIVATE_COOLDOWN_MS && shouldToggleDoor(bot, target, travel)) {
       lastActivateAt = now;
-      noteDoorToggle(bot, target.position, now);
-      void bot.activateBlock(target).catch(() => {});
+      void clickOnTheWay(bot, target.position, target);
     }
     if (isIronDoorBlock(target) && propsOf(target).open !== true && now - lastActivateAt >= 650) {
       const ctrl = findDoorControl(bot, target);
       if (ctrl) {
         lastActivateAt = now;
-        noteDoorToggle(bot, target.position, now);
         const kind = controlKind(ctrl.name);
         if (kind === "plate") {
+          noteDoorToggle(bot, target.position, now);
           try {
             void bot.lookAt(ctrl.position.offset(0.5, 0.2, 0.5), true);
             bot.setControlState("forward", true);
@@ -503,7 +609,7 @@ export function installDoorMovementAssist(bot: Bot): void {
             /* */
           }
         } else {
-          void bot.activateBlock(ctrl).catch(() => {});
+          void clickOnTheWay(bot, target.position, ctrl);
         }
       }
     }
@@ -519,6 +625,8 @@ export function installDoorMovementAssist(bot: Bot): void {
       }
     }
 
+    // it stands still on purpose while it digs; pushed on, it left the dig and walked along the wall and over the edge
+    if (bot.targetDigBlock) lastProgressAt = now;
     const stalled = now - lastProgressAt >= STALL_MS;
     if (!stalled) return;
     if (now - lastProgressAt >= 2800) {
@@ -618,6 +726,17 @@ async function walkThroughDoorway(bot: Bot, door: NonNullable<ReturnType<Bot["bl
  * the clear side of the cell. Reversed and maze doors may need to be closed.
  */
 export async function tryPassNearbyDoor(instance: BotInstance, radius = 2.8): Promise<boolean> {
+  const bot = instance.bot;
+  if (!bot) return false;
+  passing.add(bot);
+  try {
+    return await passNearbyDoor(instance, radius);
+  } finally {
+    passing.delete(bot);
+  }
+}
+
+async function passNearbyDoor(instance: BotInstance, radius: number): Promise<boolean> {
   const bot = instance.bot;
   if (!bot || instance.status !== "online" || !bot.entity) return false;
   const door = findNearbyDoor(bot, radius, { includeOpen: true, doorsAndGatesOnly: true });
@@ -724,10 +843,10 @@ export function patchMovementsForDoors(bot: Bot, movements: object): void {
     if (!b?.name) return b;
     const name = b.name.toLowerCase();
     if (name.includes("iron_") && name.endsWith("_trapdoor")) return b;
-    const doorOrGate = name.endsWith("_door") || (name.endsWith("_fence_gate") && !name.includes("iron_"));
-    const trap = name.endsWith("_trapdoor");
+    const doorOrGate = name.endsWith("_door") || (name.endsWith("fence_gate") && !name.includes("iron_"));
+    const trap = name.endsWith("trapdoor");
     if (!doorOrGate && !trap) return b;
-    const open = propsOf(b as { getProperties?: () => unknown }).open === true;
+    const open = String(propsOf(b as { getProperties?: () => unknown }).open) === "true"; // up to 1.12 a trapdoor says it in words
     // An iron door opens only by redstone. With a button, lever or pressure plate next to it the
     // bot presses that on the way (door assist); with none a closed one is a wall (the bot pushed
     // into one forever).

@@ -1,3 +1,4 @@
+import { taskInWords } from "../../core/gameEvents";
 import * as crypto from "crypto";
 import { EventEmitter } from "events";
 import * as fs from "fs";
@@ -42,6 +43,7 @@ export interface McpBotStatus {
 export interface McpStatusPayload {
   settings: McpSettings;
   endpoint: string;
+  tokenForced: boolean;
   claudeCommand: string;
   bots: McpBotStatus[];
   tools: Array<{ name: string; category: string; description: string; enabled: boolean }>;
@@ -63,7 +65,7 @@ export class AgentService extends EventEmitter {
 
   constructor(
     private readonly manager: BotManager,
-    private readonly netInfo: { host: string; port: number }
+    private readonly netInfo: { host: string; port: number; tokenForced?: () => boolean }
   ) {
     super();
     this.settings = loadMcpSettings();
@@ -91,6 +93,11 @@ export class AgentService extends EventEmitter {
     return `http://${this.netInfo.host}:${this.netInfo.port}/mcp`;
   }
 
+  /** A panel password also closes /mcp: it could do everything the panel does. */
+  get tokenRequired(): boolean {
+    return this.settings.mcpServer.requireToken || Boolean(this.netInfo.tokenForced?.());
+  }
+
   getStatus(): McpStatusPayload {
     const bots: McpBotStatus[] = [...this.manager.bots.values()].map((inst) => {
       const bs = this.settings.bots[inst.config.id];
@@ -106,12 +113,13 @@ export class AgentService extends EventEmitter {
         lastRunAt: rt?.lastRunAt ?? 0
       };
     });
-    const headerFlag = this.settings.mcpServer.requireToken
+    const headerFlag = this.tokenRequired
       ? ` --header "Authorization: Bearer ${this.settings.mcpServer.token}"`
       : "";
     return {
       settings: this.settings,
       endpoint: this.endpoint,
+      tokenForced: Boolean(this.netInfo.tokenForced?.()),
       claudeCommand: `claude mcp add --transport http caya-bot ${this.endpoint}${headerFlag}`,
       bots,
       tools: AGENT_TOOLS.map((t) => ({
@@ -153,7 +161,7 @@ export class AgentService extends EventEmitter {
     return next;
   }
 
-  private emitStatus() {
+  emitStatus() {
     this.emit("status", this.getStatus());
   }
 
@@ -315,7 +323,7 @@ export class AgentService extends EventEmitter {
     const onTask = (p: { kind: "done" | "failed"; label: string; error?: string; taskType: string }) => {
       if (!this.isAutopilotActive(inst)) return;
       const rt = this.ensureRuntime(inst);
-      rt.pushEvent(p.kind === "done" ? `Task finished: ${p.label}` : `Task FAILED: ${p.label}${p.error ? ` (${p.error})` : ""}`);
+      rt.pushEvent(p.kind === "done" ? `Task finished: ${taskInWords(p.taskType, p.label)}` : `Task FAILED: ${taskInWords(p.taskType, p.label)}${p.error ? ` (${p.error})` : ""}`);
     };
     const onAttacked = (p: { attacker?: string; source: "mob" | "player" }) => {
       if (!this.isAutopilotActive(inst)) return;

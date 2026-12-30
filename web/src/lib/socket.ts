@@ -1,5 +1,6 @@
 import { io } from "socket.io-client";
-import { setApiSocketId } from "./api";
+import { api, setApiSocketId } from "./api";
+import { refreshAuth, useAuth } from "./auth";
 import { useAppStore } from "../stores/useAppStore";
 import { EV } from "./events";
 import type {
@@ -8,6 +9,7 @@ import type {
   ServerCommandList,
   ChatEntry,
   CombatRuntime,
+  GameEvent,
   InventorySnapshot,
   LogEntry,
   McpStatusPayload,
@@ -15,16 +17,33 @@ import type {
   TaskSummary
 } from "./types";
 
-// Aynı origin (vite proxy → 3001). Tek socket örneği, modül yüklenince bağlanır.
-export const socket = io({ transports: ["websocket", "polling"] });
+// Same origin (vite proxies to 3001). One socket; App connects it once the panel may be used.
+export const socket = io({ transports: ["websocket", "polling"], autoConnect: false });
 
 const store = () => useAppStore.getState();
 
 socket.on("connect", () => {
   if (socket.id) setApiSocketId(socket.id);
   store().setConnected(true);
+  void api
+    .get<LogEntry[]>("/api/logs?limit=1000")
+    .then((entries) => store().setLogHistory(entries))
+    .catch(() => {});
+  void api
+    .get<{ events: GameEvent[] }>("/api/events?limit=300")
+    .then((r) => store().setEventHistory(r.events))
+    .catch(() => {});
 });
-socket.on("disconnect", () => store().setConnected(false));
+socket.on("disconnect", (reason) => {
+  store().setConnected(false);
+  // The server closed it on purpose (password changed, logged out elsewhere): this client does not retry by itself.
+  if (reason === "io server disconnect")
+    void refreshAuth().then(() => {
+      if (useAuth.getState().status?.authed) socket.connect();
+    });
+});
+// Refused or unreachable: find out whether a login is missing.
+socket.on("connect_error", () => void refreshAuth());
 
 socket.on(EV.STATE_SNAPSHOT, (s: StateSnapshot) => store().applySnapshot(s));
 
@@ -65,6 +84,7 @@ socket.on(EV.BOT_CHAT_QUEUE, (p: { botId: string; length: number }) => store().s
 socket.on(EV.BOT_SERVER_COMMANDS, (p: { botId: string; commands: ServerCommandList | null }) =>
   store().patchBot(p.botId, { serverCommands: p.commands })
 );
+socket.on(EV.GAME_EVENT, (e: GameEvent) => store().addEvent(e));
 socket.on(EV.BOT_LOG, (e: LogEntry) => store().addLog(e));
 socket.on(EV.PANEL_NOTIFY, (p: { level?: "info" | "success" | "error"; message: string }) =>
   store().toast(p.level ?? "info", p.message)

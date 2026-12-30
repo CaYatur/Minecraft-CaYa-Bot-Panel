@@ -7,6 +7,7 @@ import type { BotSnapshot, ServerProfile } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
 import { StatBar } from "./Bars";
 import { StatusBadge } from "./StatusBadge";
+import { TaskLine } from "./TaskLine";
 
 export function BotCard({
   bot,
@@ -68,10 +69,10 @@ export function BotCard({
               {account?.username || bot.config.username}
             </div>
             {bot.config.auth === "microsoft" && (
-              <span className="rounded bg-indigo-950 px-1.5 py-0.5 text-[10px] text-indigo-300">{t("accounts.premium")}</span>
+              <span className="rounded bg-indigo-950 px-1.5 py-0.5 text-xs text-indigo-300">{t("accounts.premium")}</span>
             )}
           </div>
-          <div className="truncate text-xs text-zinc-500">
+          <div className="truncate text-xs text-zinc-400">
             {server ? `${server.name} · ${server.host}:${server.port}` : t("botCard.noServer")}
           </div>
         </Link>
@@ -94,12 +95,15 @@ export function BotCard({
             label={t("botDetail.food")}
             icon={<Drumstick className="h-3 w-3 text-amber-400" />}
           />
-          <div className="mono flex items-center justify-between text-[11px] text-zinc-500">
-            <span className="flex items-center gap-1">
-              <MapPin className="h-3 w-3 shrink-0" /> {fmtPos(bot.runtime.position)} ·{" "}
-              {dimensionLabel(bot.runtime.dimension, locale)}
+          <TaskLine bot={bot} />
+          <div className="mono flex items-center justify-between gap-x-2 text-xs text-zinc-400">
+            <span className="flex min-w-0 items-center gap-1" title={`${fmtPos(bot.runtime.position)} · ${dimensionLabel(bot.runtime.dimension, locale)}`}>
+              <MapPin className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {fmtPos(bot.runtime.position)} · {dimensionLabel(bot.runtime.dimension, locale)}
+              </span>
             </span>
-            <span className="flex items-center gap-2">
+            <span className="flex shrink-0 items-center gap-2">
               {invUsed !== null && invUsed >= 30 && (
                 <span
                   className={`flex items-center gap-1 ${invUsed >= 36 ? "text-red-400" : "text-amber-400"}`}
@@ -117,7 +121,7 @@ export function BotCard({
           {problem}
         </div>
       ) : (
-        <div className="text-xs text-zinc-600 italic">{t("botCard.offline")}</div>
+        <div className="text-xs text-zinc-400 italic">{t("botCard.offline")}</div>
       )}
 
       <div className="mt-auto flex items-center gap-2">

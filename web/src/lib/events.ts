@@ -16,6 +16,8 @@ export const EV = {
   BOT_WINDOW: "bot:window",
   BOT_SERVER_COMMANDS: "bot:serverCommands",
   PANEL_NOTIFY: "panel:notify",
+  GAME_EVENT: "game:event",
+  RULE_RUN: "rule:run",
   MCP_STATUS: "mcp:status",
   MCP_ACTIVITY: "mcp:activity",
   MCP_CHAT: "mcp:chat",
@@ -23,5 +25,6 @@ export const EV = {
   AUTH_DONE: "auth:done",
   SEND_CHAT: "bot:sendChat",
   BOT_ACTION: "bot:action",
-  BOT_GUI: "bot:gui"
+  BOT_GUI: "bot:gui",
+  BOT_DRIVE: "bot:drive"
 } as const;

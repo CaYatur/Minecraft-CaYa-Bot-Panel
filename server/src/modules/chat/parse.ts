@@ -53,6 +53,8 @@ export function isLikelySystemMessage(plainText: string): boolean {
     return true;
   }
 
+  if (/^\S+ has (made the advancement|completed the challenge|reached the goal) \[/.test(p)) return true;
+
   // İstatistik / panel satırları: "hesaplar:2" "online: 5"
   if (/^(hesaplar|online|oyuncu|players?|tps|ms)\s*:\s*[\d./]+$/i.test(p)) return true;
 
@@ -312,7 +314,9 @@ function fromTranslate(obj: Record<string, unknown> | null | undefined): ParsedC
     translate.includes("chat.type.announcement") ||
     translate.includes("multiplayer.player.joined") ||
     translate.includes("multiplayer.player.left") ||
-    translate.includes("chat.type.admin")
+    translate.includes("chat.type.admin") ||
+    // "Alex has made the advancement [Stone Age]" is about Alex, not from Alex
+    /^(chat\.type\.advancement|death\.|sleep\.|multiplayer\.|commands\.(?!message\.))/.test(translate)
   ) {
     return { kind: "server", text: componentToPlain(obj) };
   }

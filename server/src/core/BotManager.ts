@@ -1,3 +1,4 @@
+import { forgetBuilder } from "../modules/build";
 import { secretStatus } from "../security/secretBox";
 import { normalizeViaProxyMode } from "../modules/versions/viaProxy";
 import { EventEmitter } from "events";
@@ -15,6 +16,8 @@ import type { BotAuthType, BotConfig, ServerProfile, StateSnapshot, Waypoint } f
 import { USERNAME_RE, defaultBotConfig, mergeConfig, newId } from "../types";
 import { createLogger } from "../utils/logger";
 import { BotInstance } from "./BotInstance";
+import { EventHub } from "./eventHub";
+import { reportEvents, taskInWords } from "./gameEvents";
 import { PanelError } from "./errors";
 import { WaypointStore } from "./Waypoints";
 
@@ -42,6 +45,8 @@ export class BotManager extends EventEmitter {
   readonly waypoints = new WaypointStore();
   readonly worldMemory = new WorldMemory();
   readonly rules = new RuleEngine(this);
+  /** what happened in the game, for the panel and for assistants that wait for it */
+  readonly events = new EventHub();
   servers: ServerProfile[] = [];
   private readonly log = createLogger("manager");
 
@@ -262,6 +267,7 @@ export class BotManager extends EventEmitter {
 
   removeBot(id: string) {
     const inst = this.mustGet(id);
+    forgetBuilder(id);
     inst.dispose();
     deleteLoginSecret(id);
     void stopView(id);
@@ -278,7 +284,7 @@ export class BotManager extends EventEmitter {
   }
 
   stopBot(id: string) {
-    this.rules.cancelRunsForBot(id, "bot durduruldu", 0);
+    this.rules.cancelRunsForBot(id, "bot stopped", 0);
     this.mustGet(id).stop();
   }
 
@@ -315,7 +321,7 @@ export class BotManager extends EventEmitter {
   stopAll(ids?: string[]) {
     const targets = (ids ?? [...this.bots.keys()]).map((id) => this.bots.get(id)).filter(isDefined);
     for (const t of targets) {
-      this.rules.cancelRunsForBot(t.config.id, "botlar topluca durduruldu", 0);
+      this.rules.cancelRunsForBot(t.config.id, "all bots stopped", 0);
       t.stop();
     }
     return targets.length;
@@ -442,6 +448,7 @@ export class BotManager extends EventEmitter {
         finishPrompt: (accountId, result) => accounts.finishPrompt(accountId, result)
       }
     );
+    reportEvents(this, inst);
     // A viewer belongs to one mineflayer connection; close it when that connection ends.
     inst.on("status", (p: { status?: string }) => {
       if (p?.status !== "online") stopViewIfStale(inst.config.id, p?.status === "connecting" ? null : inst.bot);
@@ -544,7 +551,7 @@ export class BotManager extends EventEmitter {
         error?: string;
         progress?: { done: number; total: number; label?: string };
       }) => {
-        notifyDiscord(inst.config.username, p.kind === "done" ? "taskDone" : "taskFailed", `${p.label}${p.error ? `: ${p.error}` : ""}`);
+        notifyDiscord(inst.config.username, p.kind === "done" ? "taskDone" : "taskFailed", `${taskInWords(p.taskType, p.label)}${p.error ? `: ${p.error}` : ""}`);
         this.rules.onTaskEvent(p.botId, p.kind, p.taskType, p.label, {
           taskId: p.taskId,
           state: p.state,

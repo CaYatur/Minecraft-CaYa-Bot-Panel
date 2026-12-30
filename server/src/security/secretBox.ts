@@ -42,6 +42,14 @@ interface KeyReply {
  * Electron. Must finish before any secret store is read.
  */
 export function initSecretBox(timeoutMs = 5000): Promise<SecretStatus> {
+  // Without a desktop (Docker, a plain server) the owner can bring a key.
+  const own = process.env.CAYA_SECRET_KEY;
+  if (own && process.env.CAYA_SECRET_IPC !== "1") {
+    if (own.length < 16) throw new Error("CAYA_SECRET_KEY needs at least 16 characters.");
+    key = crypto.scryptSync(own, "caya-secret-box", 32);
+    status = { encrypted: true, reason: null };
+    return Promise.resolve(status);
+  }
   if (typeof process.send !== "function" || process.env.CAYA_SECRET_IPC !== "1") {
     status = { encrypted: false, reason: "no-desktop-shell" };
     log.warn("Secrets are stored without encryption (running outside the desktop app).");

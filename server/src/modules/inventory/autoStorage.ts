@@ -69,7 +69,7 @@ function heldContainer(bot: Bot) {
 }
 
 /** Walk to the nearest chest from world memory that is still there. */
-async function gotoKnownChest(instance: BotInstance, bot: Bot, token: TaskToken, report: ProgressFn): Promise<Block | null> {
+async function gotoKnownChest(instance: BotInstance, bot: Bot, token: TaskToken, report: ProgressFn, tried: (b: Block) => boolean): Promise<Block | null> {
   const me = bot.entity.position;
   const known = instance
     .getKnownChests()
@@ -81,6 +81,7 @@ async function gotoKnownChest(instance: BotInstance, bot: Bot, token: TaskToken,
   for (const { pos } of known) {
     const seen = bot.blockAt(pos);
     if (seen && !CONTAINERS.has(seen.name)) continue; // loaded and gone
+    if (seen && tried(seen)) continue; // already full
     try {
       report({ done: 0, total: 1, label: `known chest ${pos.x},${pos.y},${pos.z}` });
       await runGoto(instance, pos.x, pos.y, pos.z, 2, token, report);
@@ -89,7 +90,7 @@ async function gotoKnownChest(instance: BotInstance, bot: Bot, token: TaskToken,
       continue;
     }
     const block = bot.blockAt(pos);
-    if (block && CONTAINERS.has(block.name)) return block;
+    if (block && CONTAINERS.has(block.name) && !tried(block)) return block;
   }
   return null;
 }
@@ -102,9 +103,10 @@ export async function ensureStorageContainer(
   instance: BotInstance,
   bot: Bot,
   token: TaskToken,
-  report: ProgressFn
+  report: ProgressFn,
+  tried: (block: Block) => boolean = () => false
 ): Promise<Block | null> {
-  const known = await gotoKnownChest(instance, bot, token, report);
+  const known = await gotoKnownChest(instance, bot, token, report, tried);
   if (known) return known;
   if (instance.config.inventory.autoPlaceChest === false) return null;
 

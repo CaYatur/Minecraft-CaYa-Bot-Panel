@@ -249,7 +249,6 @@ export interface BotConfig {
       onlyWhenDangerous: boolean;
       autoReclaim?: boolean;
       reclaimWater?: boolean;
-      reclaimBoat?: boolean;
       reclaimBlocks?: boolean;
     };
     /** suda boğulmama + karaya çık (spawn/otomatik) */
@@ -553,7 +552,6 @@ export function defaultBotConfig(username: string, serverId: string): BotConfig 
         onlyWhenDangerous: true,
         autoReclaim: true,
         reclaimWater: true,
-        reclaimBoat: true,
         reclaimBlocks: true
       },
       waterGuard: {

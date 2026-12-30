@@ -1,7 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, Copy, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Copy, X } from "lucide-react";
 import { ItemPicker } from "../ItemPicker";
 import { GuiActionFields } from "./GuiActionFields";
+import { ActionTypeSelect, MoreActionFields } from "./MoreActionFields";
 
 export type FlowAction = Record<string, unknown> & { type: string };
 export type BotCondition = Record<string, unknown> & { type: string };
@@ -168,27 +169,27 @@ export function AdvancedFlowBuilder(props: Props) {
     <div className="space-y-3 rounded-lg border border-indigo-900/50 bg-indigo-950/10 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <div>
-          <div className="text-[11px] font-semibold tracking-wide text-indigo-300 uppercase">
+          <div className="text-xs font-semibold tracking-wide text-indigo-300 uppercase">
             {props.t("automations.advanced.flowTitle")}
           </div>
-          <p className="mt-0.5 text-[10px] text-zinc-500">{props.t("automations.advanced.flowHint")}</p>
+          <p className="mt-0.5 text-xs text-zinc-400">{props.t("automations.advanced.flowHint")}</p>
         </div>
-        <span className="ml-auto rounded bg-zinc-900 px-2 py-1 text-[10px] text-zinc-400">
+        <span className="ml-auto rounded bg-zinc-900 px-2 py-1 text-xs text-zinc-400">
           {props.t("automations.advanced.nodeCount", { n: countFlowNodes(props.value) })}
         </span>
       </div>
-      <div className="rounded-lg border border-indigo-900/40 bg-zinc-950/50 px-3 py-2 text-[10px] leading-relaxed text-zinc-500">
+      <div className="rounded-lg border border-indigo-900/40 bg-zinc-950/50 px-3 py-2 text-xs leading-relaxed text-zinc-400">
         <div className="font-medium text-indigo-300">{props.t("automations.advanced.resultTitle")}</div>
         <div>{props.t("automations.advanced.resultHint")}</div>
-        <code className="mt-1 block text-[10px] text-zinc-400">
+        <code className="mt-1 block text-xs text-zinc-400">
           {"{mineResult.status} · {mineResult.taskId} · {mineResult.error} · {last.status}"}
         </code>
       </div>
       <details className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
-        <summary className="cursor-pointer text-[10px] font-medium text-zinc-400">
+        <summary className="cursor-pointer text-xs font-medium text-zinc-400">
           {props.t("automations.advanced.flowJson")}
         </summary>
-        <p className="my-1 text-[10px] text-zinc-600">{props.t("automations.advanced.flowJsonHint")}</p>
+        <p className="my-1 text-xs text-zinc-400">{props.t("automations.advanced.flowJsonHint")}</p>
         <textarea
           key={JSON.stringify(props.value)}
           defaultValue={JSON.stringify(props.value, null, 2)}
@@ -204,7 +205,7 @@ export function AdvancedFlowBuilder(props: Props) {
           }}
           className={`${fieldCls} mono mt-2 min-h-48 w-full`}
         />
-        {flowJsonError && <p className="mt-1 text-[10px] text-red-400">{flowJsonError}</p>}
+        {flowJsonError && <p className="mt-1 text-xs text-red-400">{flowJsonError}</p>}
       </details>
       <FlowList {...props} nodes={props.value} onChange={props.onChange} depth={0} />
     </div>
@@ -245,9 +246,9 @@ function FlowList({ nodes, onChange, depth, title, tone, ...props }: FlowListPro
 
   return (
     <div className={`space-y-2 rounded-lg border p-2 ${toneClass}`}>
-      {title && <div className="text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">{title}</div>}
+      {title && <div className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{title}</div>}
       {nodes.length === 0 && (
-        <p className="rounded border border-dashed border-zinc-800 px-3 py-4 text-center text-[10px] text-zinc-600">
+        <p className="rounded border border-dashed border-zinc-800 px-3 py-4 text-center text-xs text-zinc-400">
           {props.t("automations.advanced.emptyBranch")}
         </p>
       )}
@@ -297,7 +298,7 @@ interface NodeEditorProps extends Omit<FlowListProps, "nodes" | "onChange" | "ti
 }
 
 function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
-  const shell = "rounded-lg border border-zinc-700/80 bg-zinc-900/80 p-3 pr-32";
+  const shell = "rounded-lg border border-zinc-700/80 bg-zinc-900/80 p-3";
   if (node.type === "action") {
     return (
       <div className={shell}>
@@ -307,55 +308,59 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           onChange={(action) => onChange({ ...node, action })}
           {...props}
         />
-        <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-          <Field label={props.t("automations.advanced.saveAs")}>
-            <input
-              value={node.saveAs ?? ""}
-              onChange={(event) => onChange({ ...node, saveAs: event.target.value })}
-              placeholder="mineResult"
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.timeoutMs")}>
-            <input
-              type="number"
-              value={node.timeoutMs ?? 120000}
-              onChange={(event) => onChange({ ...node, timeoutMs: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.retries")}>
-            <input
-              type="number"
-              min={0}
-              max={10}
-              value={node.retries ?? 0}
-              onChange={(event) => onChange({ ...node, retries: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.retryDelayMs")}>
-            <input
-              type="number"
-              value={node.retryDelayMs ?? 500}
-              onChange={(event) => onChange({ ...node, retryDelayMs: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-        </div>
-        <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-zinc-400">
+        <div className="mt-2 text-xs text-zinc-300">
           <Check
             checked={Boolean(node.waitForTask)}
             onChange={(checked) => onChange({ ...node, waitForTask: checked })}
             label={props.t("automations.advanced.waitForTask")}
           />
-          <Check
-            checked={Boolean(node.continueOnError)}
-            onChange={(checked) => onChange({ ...node, continueOnError: checked })}
-            label={props.t("automations.advanced.continueOnError")}
-          />
         </div>
-        {(node.onError?.length ?? 0) > 0 ? (
+        <details className="group mt-2">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200">
+            <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
+            {props.t("automations.advanced.more")}
+            <NodeExtras node={node} t={props.t} />
+          </summary>
+          <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+            <Field label={props.t("automations.advanced.saveAs")}>
+              <input
+                value={node.saveAs ?? ""}
+                onChange={(event) => onChange({ ...node, saveAs: event.target.value })}
+                placeholder="mineResult"
+                className={fieldCls}
+              />
+            </Field>
+            <Field label={props.t("automations.advanced.timeout")}>
+              <Seconds ms={node.timeoutMs ?? 120_000} onChange={(timeoutMs) => onChange({ ...node, timeoutMs })} />
+            </Field>
+            <Field label={props.t("automations.advanced.retries")}>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={node.retries ?? 0}
+                onChange={(event) => onChange({ ...node, retries: Number(event.target.value) })}
+                className={fieldCls}
+              />
+            </Field>
+            <Field label={props.t("automations.advanced.retryDelay")}>
+              <Seconds ms={node.retryDelayMs ?? 500} onChange={(retryDelayMs) => onChange({ ...node, retryDelayMs })} />
+            </Field>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-zinc-400">
+            <Check
+              checked={Boolean(node.continueOnError)}
+              onChange={(checked) => onChange({ ...node, continueOnError: checked })}
+              label={props.t("automations.advanced.continueOnError")}
+            />
+            {!node.onError?.length && (
+              <button type="button" onClick={() => onChange({ ...node, onError: [makeFlowNode("action")] })} className="text-red-400 hover:underline">
+                + {props.t("automations.advanced.addNodeOnError")}
+              </button>
+            )}
+          </div>
+        </details>
+        {(node.onError?.length ?? 0) > 0 && (
           <div className="mt-3">
             <FlowList
               {...props}
@@ -366,14 +371,6 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
               title={props.t("automations.advanced.nodeOnError")}
             />
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onChange({ ...node, onError: [makeFlowNode("action")] })}
-            className="mt-2 text-[10px] text-red-400 hover:underline"
-          >
-            + {props.t("automations.advanced.addNodeOnError")}
-          </button>
         )}
       </div>
     );
@@ -409,7 +406,7 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
         <button
           type="button"
           onClick={() => onChange({ ...node, else: [...(node.else ?? []), makeFlowNode("if")] })}
-          className="mt-2 text-[10px] text-violet-300 hover:underline"
+          className="mt-2 text-xs text-violet-300 hover:underline"
         >
           + {props.t("automations.advanced.addElseIf")}
         </button>
@@ -447,14 +444,14 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           <button
             type="button"
             onClick={() => onChange({ ...node, until: undefined, seconds: node.seconds ?? 1 })}
-            className={`rounded px-2 py-1 text-[10px] ${!untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
+            className={`rounded px-2 py-1 text-xs ${!untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
           >
             {props.t("automations.advanced.waitDuration")}
           </button>
           <button
             type="button"
             onClick={() => onChange({ ...node, until: node.until ?? emptyConditionGroup() })}
-            className={`rounded px-2 py-1 text-[10px] ${untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
+            className={`rounded px-2 py-1 text-xs ${untilMode ? "bg-amber-700 text-white" : "bg-zinc-800 text-zinc-400"}`}
           >
             {props.t("automations.advanced.waitUntil")}
           </button>
@@ -463,8 +460,8 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           <>
             <ConditionGroupEditor group={node.until!} onChange={(until) => onChange({ ...node, until })} {...props} />
             <div className="mt-2 grid gap-2 md:grid-cols-2">
-              <Field label={props.t("automations.advanced.timeoutMs")}>
-                <input type="number" value={node.timeoutMs ?? 30000} onChange={(event) => onChange({ ...node, timeoutMs: Number(event.target.value) })} className={fieldCls} />
+              <Field label={props.t("automations.advanced.timeout")}>
+                <Seconds ms={node.timeoutMs ?? 30_000} onChange={(timeoutMs) => onChange({ ...node, timeoutMs })} />
               </Field>
               <Field label={props.t("automations.advanced.pollMs")}>
                 <input type="number" value={node.pollMs ?? 250} onChange={(event) => onChange({ ...node, pollMs: Number(event.target.value) })} className={fieldCls} />
@@ -536,15 +533,26 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
   );
 }
 
+/** Kept in milliseconds, written in seconds. */
+function Seconds({ ms, onChange }: { ms: number; onChange: (ms: number) => void }) {
+  return <input type="number" min={0} step="any" value={ms / 1000} onChange={(event) => onChange(Math.round(Number(event.target.value) * 1000))} className={fieldCls} />;
+}
+
+/** What is set in the closed part of an action. */
+function NodeExtras({ node, t }: { node: Extract<FlowNode, { type: "action" }>; t: Translate }) {
+  const set = [node.saveAs && `${t("automations.advanced.saveAs")}: ${node.saveAs}`, node.retries && `${t("automations.advanced.retries")}: ${node.retries}`, node.continueOnError && t("automations.advanced.continueOnError")].filter(Boolean);
+  return set.length ? <span className="text-indigo-300">{set.join(" · ")}</span> : null;
+}
+
 function NodeHeading({ title, node, onChange, t }: { title: string; node: FlowNode; onChange: (node: FlowNode) => void; t: Translate }) {
   return (
-    <div className="mb-2 flex min-w-0 items-center gap-2 pr-8">
-      <span className="rounded bg-zinc-950 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">{title}</span>
+    <div className="mb-2 flex min-w-0 items-center gap-2 pr-28">
+      <span className="rounded bg-zinc-950 px-2 py-0.5 text-xs font-semibold text-zinc-300">{title}</span>
       <input
         value={node.label ?? ""}
         onChange={(event) => onChange({ ...node, label: event.target.value })}
         placeholder={t("automations.advanced.nodeLabel")}
-        className="min-w-0 flex-1 border-b border-transparent bg-transparent px-1 text-[10px] text-zinc-500 outline-none focus:border-zinc-700"
+        className="min-w-0 flex-1 border-b border-transparent bg-transparent px-1 text-xs text-zinc-400 outline-none focus:border-zinc-700"
       />
       <Check checked={!node.disabled} onChange={(checked) => onChange({ ...node, disabled: !checked })} label={t("automations.active")} />
     </div>
@@ -558,7 +566,7 @@ function ConditionGroupEditor({ group, onChange, ...props }: Omit<Props, "value"
   return (
     <div className="space-y-2 rounded border border-sky-900/40 bg-zinc-950/35 p-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] text-zinc-500">{props.t("automations.advanced.groupMode")}</span>
+        <span className="text-xs text-zinc-400">{props.t("automations.advanced.groupMode")}</span>
         <select value={group.operator} onChange={(event) => onChange({ ...group, operator: event.target.value as ConditionGroup["operator"] })} className={fieldCls}>
           <option value="all">{props.t("automations.advanced.all")}</option>
           <option value="any">{props.t("automations.advanced.any")}</option>
@@ -676,10 +684,12 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
     <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
         <Field label={props.t("automations.actionLabel")}>
-          <select
+          <ActionTypeSelect
             value={type}
-            onChange={(event) => {
-              const nextType = event.target.value;
+            actions={props.actionMeta}
+            name={(meta) => props.metaLabel("actions", meta.type, meta.label)}
+            category={props.catLabel}
+            onChange={(nextType) => {
               onChange({
                 type: nextType,
                 ...(["collect", "collect_item", "mine"].includes(nextType) ? { countMode: "add" } : {}),
@@ -696,17 +706,13 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
               });
             }}
             className={fieldCls}
-          >
-            {props.actionMeta.map((meta) => (
-              <option key={meta.type} value={meta.type}>{meta.category ? `${props.catLabel(meta.category)}: ` : ""}{props.metaLabel("actions", meta.type, meta.label)}</option>
-            ))}
-          </select>
+          />
         </Field>
-        {["goto", "follow", "attack", "protect", "social-follow", "social-attack", "unfollow"].includes(type) && (
+        {["follow", "attack", "protect", "social-follow", "social-attack", "unfollow"].includes(type) && (
           <input value={String(action.player ?? "{player}")} onChange={(event) => patch({ player: event.target.value })} placeholder="{player} / {arg0}" className={`${fieldCls} w-40`} />
         )}
         {type === "send_chat" && <input value={String(action.text ?? "")} onChange={(event) => patch({ text: event.target.value })} placeholder={props.t("automations.advanced.phMessage")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
-        {type === "panel_notify" && <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phNotification")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
+        {["panel_notify", "discord_notify", "tell_assistant"].includes(type) && <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phNotification")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
         {["report_status", "bot_status", "durum-raporu"].includes(type) && (
           <>
             <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phStatus")} className={`${fieldCls} min-w-[14rem] flex-1`} />
@@ -737,6 +743,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
         )}
         {["clear-mobs", "clear_mobs", "hunt", "collect_drops"].includes(type) && <input type="number" value={Number(action.radius ?? 16)} onChange={(event) => patch({ radius: Number(event.target.value) })} className={`${fieldCls} w-24`} />}
         {type === "wait" && <input type="number" value={Number(action.seconds ?? 1)} onChange={(event) => patch({ seconds: Number(event.target.value) })} className={`${fieldCls} w-24`} />}
+        <MoreActionFields action={action} patch={patch} t={props.t} fieldCls={fieldCls} />
         <GuiActionFields action={action} patch={patch} t={props.t} fieldCls={fieldCls} />
         {type === "drop_items" && (
           <>
@@ -775,7 +782,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
             )}
           </>
         )}
-        <button type="button" onClick={() => setJsonOpen((open) => !open)} className="rounded bg-zinc-800 px-2 py-1.5 text-[10px] text-zinc-400 hover:text-zinc-200">{props.t("automations.advanced.extraJson")}</button>
+        <button type="button" onClick={() => setJsonOpen((open) => !open)} className="rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-400 hover:text-zinc-200">{props.t("automations.advanced.extraJson")}</button>
       </div>
       {jsonOpen && (
         <div>
@@ -793,7 +800,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
             }}
             className={`${fieldCls} mono min-h-28 w-full`}
           />
-          {jsonError && <p className="mt-1 text-[10px] text-red-400">{jsonError}</p>}
+          {jsonError && <p className="mt-1 text-xs text-red-400">{jsonError}</p>}
         </div>
       )}
     </div>
@@ -813,17 +820,17 @@ function cloneNode(node: FlowNode): FlowNode {
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-zinc-500"><span>{label}</span>{children}</label>;
+  return <label className="flex min-w-0 flex-col gap-0.5 text-xs text-zinc-400"><span>{label}</span>{children}</label>;
 }
 
 function Check({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
-  return <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-zinc-400"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900" />{label}</label>;
+  return <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900" />{label}</label>;
 }
 
 function AddButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
-  return <button type="button" onClick={onClick} className="rounded bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-700">{children}</button>;
+  return <button type="button" onClick={onClick} className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700">{children}</button>;
 }
 
 function MiniButton({ onClick, children, title, disabled, danger }: { onClick: () => void; children: ReactNode; title: string; disabled?: boolean; danger?: boolean }) {
-  return <button type="button" disabled={disabled} onClick={onClick} title={title} className={`rounded bg-zinc-950/90 px-1.5 py-0.5 text-[10px] disabled:opacity-20 ${danger ? "text-red-400 hover:bg-red-950" : "text-zinc-500 hover:text-zinc-200"}`}>{children}</button>;
+  return <button type="button" disabled={disabled} onClick={onClick} title={title} className={`rounded bg-zinc-950/90 px-1.5 py-0.5 text-xs disabled:opacity-20 ${danger ? "text-red-400 hover:bg-red-950" : "text-zinc-400 hover:text-zinc-200"}`}>{children}</button>;
 }

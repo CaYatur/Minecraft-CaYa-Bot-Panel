@@ -1,10 +1,15 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { BotInstance } from "../../core/BotInstance";
+import { quickLook } from "../../core/nearestBlocks";
 import type { ProgressFn, TaskToken } from "../../core/TaskQueue";
 import type { CountMode } from "./index";
-import { boundedOp, digCancelable } from "../build/place";
+import { dive, findSunken } from "./dive";
+import { GatherJob } from "./job";
+import { boundedOp, digCancelable, partOfBuild } from "../build/place";
+import { makeRoomFor } from "../inventory/makeRoom";
 import { runGoto } from "../movement";
+import { canGetDrop, ensureToolFor, lavaBeside, safeUnder } from "./mine";
 import { ringSearch } from "./ringSearch";
 
 interface DropEntityLike {
@@ -48,6 +53,12 @@ export const DROP_SOURCE_BLOCKS: Record<string, string[]> = {
   string: ["cobweb"],
   amethyst_shard: ["amethyst_cluster"]
 };
+
+/** Comes out of an ore in the rock: raw iron, coal, diamond, or the ore block itself. */
+export function isFromOre(name: string): boolean {
+  if (name === "gold_nugget") return false; // out of an ingot, unless one is in the nether
+  return /_ore$/.test(name) || Boolean(DROP_SOURCE_BLOCKS[name]?.every((block) => /_ore$/.test(block))) || name === "ancient_debris";
+}
 
 const RAW_GATHERABLE = new Set([
   "dirt",
@@ -236,7 +247,9 @@ export async function runSmartCollectDrops(
   report: ProgressFn,
   maxDurationMs = 45_000,
   /** right after a dig: one walk to the drop, no parkour, and no second try when there is no way to it */
-  quick = false
+  quick = false,
+  /** drops this task could not get before: they lie where the bot does not fit, and stay there */
+  hopeless?: Set<number>
 ): Promise<number> {
   const bot = requireBot(instance);
   const normalizedFilter = filter?.replace(/^minecraft:/, "").toLowerCase();
@@ -251,6 +264,7 @@ export async function runSmartCollectDrops(
       if (bot.entity.position.distanceTo(entity.position) > radius) return false;
       const name = droppedItemName(entity, bot);
       if (!dropMatchesRequested(name, normalizedFilter)) return false;
+      if (hopeless?.has(entity.id)) return false;
       if ((failures.get(entity.id) ?? 0) >= (quick ? 2 : 3)) return false;
       return true;
     });
@@ -297,15 +311,17 @@ export async function runSmartCollectDrops(
         1,
         token,
         () => {},
-        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false, ...(quick ? { parkour: false } : {}) }
+        { timeoutMs: gotoTimeout, canDig: false, allowPlace: false, ...(quick ? { parkour: false, nearOnly: true } : {}) }
       );
     } catch {
       failures.set(target.id, (failures.get(target.id) ?? 0) + (quick ? 3 : 1));
+      if (!token.cancelled) hopeless?.add(target.id);
       await sleep(120);
       continue;
     }
 
-    if (quick) await stepOnto(bot, target, token);
+    // the path ends a block short, too far away to pick anything up
+    await stepOnto(bot, target, token);
     const waitUntil = Date.now() + (quick ? 900 : 2_400);
     let picked = false;
     while (!token.cancelled && Date.now() < waitUntil) {
@@ -323,6 +339,7 @@ export async function runSmartCollectDrops(
       failures.delete(target.id);
     } else {
       failures.set(target.id, (failures.get(target.id) ?? 0) + 1);
+      if ((failures.get(target.id) ?? 0) >= (quick ? 2 : 3)) hopeless?.add(target.id);
       // Akıntıda veya blok forde remaining item for biraz farklı açıdan tekrar yaklaş.
       try {
         await runGoto(
@@ -333,7 +350,7 @@ export async function runSmartCollectDrops(
           2,
           token,
           () => {},
-          { timeoutMs: 3_500, canDig: false, allowPlace: false }
+          { timeoutMs: quick ? 1_500 : 3_500, canDig: false, allowPlace: false, nearOnly: quick }
         );
       } catch {
         // best effort
@@ -351,11 +368,12 @@ export async function collectDropsAfterDig(
   instance: BotInstance,
   filter: string | undefined,
   token: TaskToken,
-  quick = false
+  quick = false,
+  hopeless?: Set<number>
 ): Promise<void> {
   await sleep(120);
   try {
-    await runSmartCollectDrops(instance, filter, 8, token, () => {}, quick ? 9_000 : 14_000, quick);
+    await runSmartCollectDrops(instance, filter, 8, token, () => {}, quick ? 9_000 : 14_000, quick, hopeless);
   } catch {
     // Kazma işlemini yalnızca pickup best-effort hatası yüzünden failed sayma.
   }
@@ -414,7 +432,8 @@ export async function runSmartCollectBlock(
   amount: number,
   token: TaskToken,
   report: ProgressFn,
-  countMode: CountMode = "add"
+  countMode: CountMode = "add",
+  job?: GatherJob
 ): Promise<void> {
   const bot = requireBot(instance);
   const requested = name.replace(/^minecraft:/, "");
@@ -422,9 +441,10 @@ export async function runSmartCollectBlock(
     ? bot.inventory.items().reduce((sum, item) => sum + ((item.name.endsWith("_log") || item.name.endsWith("_stem")) ? item.count : 0), 0)
     : countNamed(bot, [requested]);
   const start = have();
-  const target = countMode === "add"
+  const asked = countMode === "add"
     ? start + Math.max(1, Math.floor(amount))
     : Math.max(1, Math.floor(amount));
+  const target = job?.target(start, asked) ?? asked;
 
   if (requested.endsWith("_log") || requested.endsWith("_stem") || requested === "log") {
     await instance.gather.runCollectWood(
@@ -432,7 +452,8 @@ export async function runSmartCollectBlock(
       requested === "log" ? undefined : requested,
       token,
       report,
-      "target"
+      "target",
+      job
     );
     return;
   }
@@ -447,9 +468,16 @@ export async function runSmartCollectBlock(
     if (rawWood === "bamboo_block") {
       await runDirectWorldGather(instance, rawWood, rawTarget, token, report);
     } else {
-      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target");
+      await instance.gather.runCollectWood(rawTarget, rawWood, token, report, "target", job && new GatherJob());
     }
     await instance.craft.runCraftInline(requested, target, token, report);
+    return;
+  }
+
+  if (isFromOre(requested)) {
+    // veins lie in the rock: the miner digs its way to them and stays away from lava
+    const missing = target - have();
+    if (missing > 0) await instance.gather.runMine(requested, missing, "legit", token, report, "add", job && new GatherJob());
     return;
   }
 
@@ -462,7 +490,7 @@ export async function runSmartCollectBlock(
     }
   }
 
-  await runDirectWorldGather(instance, requested, target, token, report);
+  await runDirectWorldGather(instance, requested, target, token, report, job);
 }
 
 /**
@@ -495,11 +523,25 @@ interface GatherBlockLike {
  */
 export function isOpenBlock(
   block: GatherBlockLike | null | undefined,
-  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+  blockAt: LookAt,
+  wet: Wet = "any"
 ): boolean {
   const p = block?.position;
   if (!p) return false;
-  return OPEN_CELLS.some(([dx, dy, dz]) => blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox === "empty");
+  return OPEN_CELLS.some(([dx, dy, dz]) => isOpenCell(blockAt, p.x + dx, p.y + dy, p.z + dz, wet));
+}
+
+type LookAt = (x: number, y: number, z: number) => GatherBlockLike | null | undefined;
+/** How much water may be in front of a block: none, a layer the bot can stand in, or a whole lake. */
+type Wet = "dry" | "shallow" | "any";
+const isWet = (b: GatherBlockLike | null | undefined) => /water|lava|kelp|seagrass|bubble_column/.test(b?.name ?? "");
+
+/** Water counts as open too, but digging in it takes five times as long, and a swimming bot does not get down to the drop. */
+function isOpenCell(blockAt: LookAt, x: number, y: number, z: number, wet: Wet): boolean {
+  const b = blockAt(x, y, z);
+  if (b?.boundingBox !== "empty") return false;
+  if (wet === "any" || !isWet(b)) return true;
+  return wet === "shallow" && !/lava/.test(b.name ?? "") && !isWet(blockAt(x, y + 1, z));
 }
 
 const OPEN_CELLS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
@@ -511,18 +553,46 @@ const OPEN_CELLS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as 
 export function isWithinWalk(
   block: GatherBlockLike | null | undefined,
   feetY: number,
-  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined,
+  wet: Wet = "any"
 ): boolean {
   const p = block?.position;
-  if (!p || !isOpenBlock(block, blockAt)) return false;
+  if (!p || !isOpenBlock(block, blockAt, wet)) return false;
   if (Math.abs(p.y - feetY) <= 3) return true;
   const covers = (b: GatherBlockLike | null | undefined) =>
     b?.boundingBox === "block" && !/(_leaves|_log|_wood|_stem)$/.test(b.name ?? "");
   return OPEN_CELLS.some(([dx, dy, dz]) => {
-    if (blockAt(p.x + dx, p.y + dy, p.z + dz)?.boundingBox !== "empty") return false;
+    if (!isOpenCell(blockAt, p.x + dx, p.y + dy, p.z + dz, wet)) return false;
     for (let up = 1; up <= 24; up++) if (covers(blockAt(p.x + dx, p.y + dy + up, p.z + dz))) return false;
     return true;
   });
+}
+
+/**
+ * What falls out of this block ends up where the bot can pick it up: beside or on a place it can
+ * stand on. Dug out of the foot of a wall, the drop lies in a hole one block high, out of reach.
+ * From `feetY` one step up, the way down into a hole needs a third free block for the head.
+ */
+export function dropWithinReach(
+  block: GatherBlockLike | null | undefined,
+  blockAt: (x: number, y: number, z: number) => GatherBlockLike | null | undefined,
+  feetY = -Infinity
+): boolean {
+  const p = block?.position;
+  if (!p) return false;
+  const open = (x: number, y: number, z: number) => (x === p.x && y === p.y && z === p.z) || blockAt(x, y, z)?.boundingBox === "empty";
+  const stand = (x: number, y: number, z: number) => open(x, y, z) && !HURTS.test(blockAt(x, y, z)?.name ?? "");
+  let y = p.y;
+  while (y > p.y - 4 && open(p.x, y - 1, p.z)) y--;
+  if (y === p.y - 4) return false;
+  for (let dx = -1; dx <= 1; dx++)
+    for (let dz = -1; dz <= 1; dz++)
+      // from one block above, a drop in the hole beside the feet is out of reach
+      for (const dy of [0, -1]) {
+        const [x, fy, z] = [p.x + dx, y + dy, p.z + dz];
+        if (stand(x, fy, z) && stand(x, fy + 1, z) && (fy >= feetY || open(x, fy + 2, z)) && blockAt(x, fy - 1, z)?.boundingBox === "block" && !(x === p.x && fy - 1 === p.y && z === p.z)) return true;
+      }
+  return false;
 }
 
 /** Ground as the world makes it: what a bot stuck in its own pit may dig through to get out. */
@@ -530,12 +600,25 @@ export function isNaturalGround(name: string): boolean {
   return /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|stone|granite|diorite|andesite|deepslate|tuff|sand|red_sand|gravel|clay|snow|snow_block|netherrack|end_stone)$/.test(name);
 }
 
+/** The next block is often right here: no way to plan, no turning round first. */
+function atArm(bot: Bot, block: { position: { x: number; y: number; z: number } }): boolean {
+  const e = bot.entity as typeof bot.entity & { isInWater?: boolean };
+  if (!e.onGround || e.isInWater) return false;
+  const c = new Vec3(block.position.x + 0.5, block.position.y + 0.5, block.position.z + 0.5);
+  if (e.position.offset(0, 1.62, 0).distanceTo(c) > 4) return false;
+  return bot.canSeeBlock(block as never);
+}
+
+/** So many blocks are dug from one place before the bot goes and picks up what fell. */
+const AT_ONCE = 5;
+
 async function runDirectWorldGather(
   instance: BotInstance,
   requested: string,
   target: number,
   token: TaskToken,
-  report: ProgressFn
+  report: ProgressFn,
+  job?: GatherJob
 ): Promise<void> {
   const bot = requireBot(instance);
   const matcher = directBlockMatcher(requested);
@@ -549,18 +632,86 @@ async function runDirectWorldGather(
   report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
   let noProgress = 0;
   const skipped = new Set<string>();
-  const matchCandidate = makeDirectGatherMatcher(matcher, skipped);
+  const direct = makeDirectGatherMatcher(matcher, skipped);
+  const matchCandidate: typeof direct = (block) => direct(block) && !partOfBuild(bot, block);
   const at = (x: number, y: number, z: number) => bot.blockAt(new Vec3(x, y, z), false);
-  const walkable = (maxDistance: number) =>
-    bot.findBlock({
-      matching: matchCandidate,
-      maxDistance,
-      useExtraInfo: (b) => isWithinWalk(b, Math.floor(bot.entity.position.y), at)
+  /** Lava would run out over the bot, or the ground under its feet would be gone. */
+  const harmless = (p: { x: number; y: number; z: number }, look: Parameters<typeof lavaBeside>[0] = at) => {
+    if (lavaBeside(look, p)) return false;
+    const e = bot.entity.position;
+    return !(p.y < e.y && Math.abs(e.x - p.x - 0.5) < 0.8 && Math.abs(e.z - p.z - 0.5) < 0.8) || safeUnder(look, p);
+  };
+  /** drops that could not be reached, for the whole task */
+  const hopeless = new Set<number>();
+  /**
+   * The bottom of a lake comes only after a look around, see lastResort. What stands in shallow
+   * water is noted on the way, for when nothing dry is in reach.
+   */
+  const walkable = (maxDistance: number) => {
+    const look = quickLook(bot);
+    const feetY = Math.floor(bot.entity.position.y);
+    const wet: { position: Vec3; d: number }[] = [];
+    const near = search(maxDistance, 48, (x, y, z) => {
+      const position = { x, y, z };
+      if (!isWithinWalk({ position }, feetY, look, "shallow") || !harmless(position, look)) return false;
+      if (isWithinWalk({ position }, feetY, look, "dry")) return true;
+      const p = new Vec3(x, y, z);
+      if (matchCandidate({ name: look(x, y, z)?.name, position: p })) wet.push({ position: p, d: p.distanceTo(bot.entity.position) });
+      return false;
     });
+    const all = near.length ? near : wet.sort((a, b) => a.d - b.d).slice(0, 48).map((w) => w.position);
+    // nearest first; one whose drop the bot can get may lie a little farther away
+    const best = all.find((p) => dropWithinReach({ position: p }, look, Math.floor(bot.entity.position.y + 0.01))) ?? all[0];
+    return best ? bot.blockAt(best) : null;
+  };
+  const search = (maxDistance: number, count: number, cell: (x: number, y: number, z: number) => boolean) =>
+    bot.findBlocks({ matching: matchCandidate, maxDistance, count, cell } as never);
   /** then any open block, and a buried one only when there is no other */
-  const lastResort = () =>
-    bot.findBlock({ matching: matchCandidate, maxDistance: 32, useExtraInfo: (b) => isOpenBlock(b, at) }) ??
-    bot.findBlock({ matching: matchCandidate, maxDistance: 32 });
+  const lastResort = () => {
+    const look = quickLook(bot);
+    const p =
+      search(32, 1, (x, y, z) => isOpenBlock({ position: { x, y, z } }, look) && harmless({ x, y, z }, look))[0] ??
+      search(32, 1, (x, y, z) => harmless({ x, y, z }, look))[0];
+    return p ? bot.blockAt(p) : null;
+  };
+  let canDive = true;
+  /** One on the bottom of a lake or a river that a dive reaches. */
+  const sunken = () => {
+    const spot = canDive ? findSunken(bot, matchCandidate as never) : null;
+    return spot && canGetDrop(bot, spot.block) ? spot : null;
+  };
+  const equipFor = async (block: unknown) => {
+    const toolBot = bot as unknown as { tool?: { equipForBlock(block: unknown): Promise<void> }; loadPlugin(plugin: unknown): void };
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      if (!toolBot.tool) toolBot.loadPlugin(require("mineflayer-tool").plugin);
+      await toolBot.tool?.equipForBlock(block);
+    } catch {
+      // optional plugin
+    }
+  };
+  const digNow = async (live: NonNullable<ReturnType<Bot["blockAt"]>>) => {
+    await equipFor(live);
+    const wait = typeof bot.digTime === "function" ? bot.digTime(live) : 1_000;
+    const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
+    await boundedOp(digCancelable(bot, live, token), token, ms, `dig ${live.name}`, () => {
+      try {
+        (bot as unknown as { stopDigging?(): void }).stopDigging?.();
+      } catch {
+        /* */
+      }
+    });
+  };
+  /**
+   * The next block the bot can dig from where it stands. One step down at most: from a deeper hole it
+   * would not get the drop.
+   */
+  const alsoInReach = () => {
+    if (!bot.entity?.onGround) return null;
+    const next = walkable(5);
+    if (!next || next.position.y < Math.floor(bot.entity.position.y + 0.01) - 1) return null;
+    return atArm(bot, next) && canGetDrop(bot, next) && bot.canDigBlock(next) && dropWithinReach(next, at, Math.floor(bot.entity.position.y + 0.01)) ? next : null;
+  };
   let searched = false;
   let noWay = 0;
   /** Blocks next to one that could not be reached are out of reach too. */
@@ -571,8 +722,58 @@ async function runDirectWorldGather(
           skipped.add(`${Math.floor(p.x) + dx},${Math.floor(p.y) + dy},${Math.floor(p.z) + dz}`);
   };
 
+  /** Eight tries here brought nothing: that is this spot, not the world. Three other places get a chance. */
+  let moves = 0;
+  const giveUp = async (why: string) => {
+    if (noProgress < 8) return;
+    if (moves++ >= 3) throw new Error(`${requested}: ${why}`);
+    const from = bot.entity.position.clone();
+    const found = await ringSearch(instance, token, report, {
+      step: 24,
+      maxRadius: 72,
+      surfaceTravel: true,
+      movement: { canDig: false, allowPlace: false, parkour: true, timeoutMs: 30_000 },
+      probe: () => bot.entity.position.distanceTo(from) > 12 && Boolean(walkable(20) ?? sunken())
+    });
+    if (!found) throw new Error(`${requested}: ${why}`);
+    noProgress = 0;
+    noWay = 0;
+  };
+
   while (got < target && !token.cancelled) {
-    let block = walkable(32) ?? (searched ? lastResort() : null);
+    if (job) {
+      await makeRoomFor(instance, (n) => n === requested, token, report);
+      got = countHave();
+      target = job.target(got, target);
+      if (got >= target) break;
+    }
+    let block = walkable(32);
+    if (!block) {
+      const spot = sunken();
+      if (spot) {
+        const came = await dive(instance, spot, { item: requested, matching: matchCandidate as never, have: countHave, target, equip: equipFor }, token, (label) =>
+          report({ done: Math.min(got, target), total: target, label })
+        ).catch((e) => {
+          if (token.cancelled) throw e;
+          instance.getLogger().debug("Gather", `dive: ${e instanceof Error ? e.message : String(e)}`);
+          return 0;
+        });
+        if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+        got = countHave();
+        report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
+        if (came > 0) {
+          noProgress = 0;
+          continue;
+        }
+        // one dive that brought nothing says little about the rest of the lake
+        const { x, y, z } = spot.block.position;
+        if (noProgress % 2) skipAround(spot.block.position);
+        else skipped.add(`${x},${y},${z}`);
+        if (++noProgress >= 4) canDive = false;
+        continue;
+      }
+    }
+    block ??= searched ? lastResort() : null;
     if (!block) {
       const again = searched;
       searched = true;
@@ -582,87 +783,93 @@ async function runDirectWorldGather(
         maxRadius: !again && lastResort() ? 48 : RAW_GATHERABLE.has(requested) ? 96 : 112,
         surfaceTravel: true,
         movement: { canDig: false, allowPlace: false, parkour: true, timeoutMs: 45_000 },
-        probe: () => Boolean(walkable(20))
+        // clay lies under water nearly always: who looks for it on land only walks past rivers full of it
+        probe: () => Boolean(walkable(20) ?? sunken())
       });
-      block = walkable(32) ?? lastResort();
+      block = walkable(32);
+      if (!block && sunken()) continue;
+      block ??= lastResort();
       if (!block && (!found || again)) {
         throw new Error(`${requested} not found nearby (use Mine for underground ores)`);
       }
     }
     if (!block) continue;
+    if (!canGetDrop(bot, block)) {
+      await ensureToolFor(instance, bot, block, token, report);
+      got = countHave(); // stone dug for the tool counts too
+      continue;
+    }
 
     const key = `${Math.floor(block.position.x)},${Math.floor(block.position.y)},${Math.floor(block.position.z)}`;
     const before = got;
+    const startedAt = Date.now();
+    let walked = 0;
+    let dug = 0;
     const feetY = Math.floor(bot.entity.position.y);
     const standY =
       Math.abs(block.position.y - feetY) <= 2 || isWithinWalk(block, feetY, at) ? block.position.y : feetY;
     try {
-      await runGoto(instance, block.position.x, standY, block.position.z, 3, token, () => {}, {
+      if (!atArm(bot, block)) await runGoto(instance, block.position.x, standY, block.position.z, 3, token, () => {}, {
         canDig: false,
         allowPlace: false,
         parkour: true,
         timeoutMs: 30_000,
+        // many blocks to choose from: the next one is cheaper than a long search for this one
+        nearOnly: noWay < 3,
         // no way to three in a row: the bot sits in a pit it dug, let it dig itself out
         ...(noWay >= 3 && instance.config.movement.canDig !== false ? { breakOnly: isNaturalGround } : {})
       });
       noWay = 0;
+      walked = Date.now() - startedAt;
     } catch {
       noWay++;
       skipAround(block.position);
       noProgress++;
-      if (noProgress >= 8) throw new Error(`${requested}: no reachable block nearby`);
+      await giveUp("no reachable block nearby");
       continue;
     }
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
 
     const live = bot.blockAt(block.position);
-    if (!live || !matcher(live.name) || !bot.canDigBlock(live)) {
+    if (!live || !matcher(live.name) || !bot.canDigBlock(live) || !harmless(live.position)) {
       skipped.add(key);
       noProgress++;
-      if (noProgress >= 8) throw new Error(`${requested}: no diggable target found`);
+      await giveUp("no diggable target found");
       continue;
     }
 
     try {
-      const toolBot = bot as unknown as {
-        tool?: { equipForBlock(block: unknown): Promise<void> };
-        loadPlugin(plugin: unknown): void;
-      };
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const toolPlugin = require("mineflayer-tool").plugin;
-        if (!toolBot.tool) toolBot.loadPlugin(toolPlugin);
-        await toolBot.tool?.equipForBlock(live);
-      } catch {
-        // optional plugin
-      }
-      const wait = typeof bot.digTime === "function" ? bot.digTime(live) : 1_000;
-      const ms = Math.max(3_000, Math.min(12_000, (Number.isFinite(wait) ? wait : 1_000) + 3_500));
-      await boundedOp(digCancelable(bot, live, token), token, ms, `dig ${live.name}`, () => {
+      await digNow(live);
+      for (let n = 1; n < AT_ONCE && got + n < target && !token.cancelled; n++) {
+        const next = alsoInReach();
+        if (!next) break;
         try {
-          (bot as unknown as { stopDigging?(): void }).stopDigging?.();
+          await digNow(next);
         } catch {
-          /* */
+          if (!token.cancelled) skipped.add(`${next.position.x},${next.position.y},${next.position.z}`);
+          break;
         }
-      });
-      await collectDropsAfterDig(instance, requested, token, true);
+      }
+      dug = Date.now() - startedAt - walked;
+      await collectDropsAfterDig(instance, requested, token, true, hopeless);
     } catch (error) {
+      instance.getLogger().debug("Gather", `${live.name} ${key} not dug — walk ${walked} ms, ${error instanceof Error ? error.message : String(error)}`);
       skipped.add(key);
       noProgress++;
-      if (noProgress >= 8) {
-        throw new Error(
-          `${requested} could not dig: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
+      await giveUp(`could not dig: ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
 
     got = countHave();
+    instance
+      .getLogger()
+      .debug("Gather", `${live.name} ${key} ${got > before ? `+${got - before}` : "no drop"} — walk ${walked}, dig ${dug}, pick up ${Date.now() - startedAt - walked - dug} ms`);
     noProgress = got > before ? 0 : noProgress + 1;
     // the drop fell where the bot cannot get it, down a slope for example: dig somewhere else
     if (got <= before) skipAround(block.position);
     report({ done: Math.min(got, target), total: target, label: `${requested} ${got}/${target}` });
-    if (noProgress >= 8) throw new Error(`${requested}: dug but drop did not enter inventory`);
+    if (got > before) moves = 0;
+    await giveUp("dug but drop did not enter inventory");
   }
 
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");

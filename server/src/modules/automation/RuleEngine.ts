@@ -5,6 +5,7 @@ import { newId, type TaskSummary } from "../../types";
 import { findBlueprint, RULE_BLUEPRINTS, type RuleBlueprint } from "./blueprints";
 import { enqueueFish, enqueueSleep } from "./extraActions";
 import { notifyCustom } from "../discord/hub";
+import { RunLog, sayAction, type RuleRun, type SkipReason } from "./runs";
 import { runGuiOp, type GuiOpInput, type WindowSnapshot } from "../window";
 import {
   defaultConditionGroup,
@@ -18,6 +19,8 @@ import {
 } from "./flow.js";
 
 const FILE = "rules.json";
+/** The inventory comes a moment after the login. */
+const ITEMS_SETTLE_MS = 4_000;
 const log = createLogger("rules");
 
 type AutomationContext = Record<string, unknown>;
@@ -44,13 +47,21 @@ interface FlowRunState {
   cancelGeneration: number;
   stopResult?: "success" | "failed";
   stopMessage?: string;
+  run?: RuleRun;
+  /** a try: conditions are looked at, nothing is done and nobody waits */
+  dry?: boolean;
 }
+
+/** Rounds of a loop in a try. */
+const DRY_ROUNDS = 2;
 
 export type TriggerType =
   | "chat"
   | "health_below"
   | "food_below"
   | "interval"
+  /** at a time of day, on chosen weekdays */
+  | "clock"
   | "bot_spawned"
   | "bot_died"
   | "item_count"
@@ -87,6 +98,10 @@ export interface RuleTrigger {
   ore?: string;
   comparison?: "lt" | "lte" | "gt" | "gte" | "eq";
   everyMs?: number;
+  /** clock: "HH:MM" in the server's time zone */
+  at?: string;
+  /** clock: 0 = Sunday … 6 = Saturday; empty = every day */
+  days?: number[];
   radius?: number;
   /** attacked: mob | player | all */
   source?: "mob" | "player" | "all";
@@ -176,15 +191,36 @@ export interface AutomationRule {
   maxTriggersPerMinute: number;
 }
 
+/** Chat and players coming and going reach every bot; one answer is enough. */
+const SEEN_BY_ALL: ReadonlySet<string> = new Set(["chat", "player_joined", "player_left"]);
+
+/** What set a rule off, in a few words. */
+function sayTrigger(ctx: AutomationContext): string | undefined {
+  const parts = ["player", "text", "item", "taskLabel", "windowTitle"].map((k) => (k === "taskLabel" && !ctx.taskStatus ? "" : ctx[k])).filter((v) => typeof v === "string" && v);
+  return parts.length ? parts.join(": ").slice(0, 160) : undefined;
+}
+
+/** Is this the minute? A wrong or missing time never is. */
+export function clockDue(trigger: { at?: string; days?: number[] }, now: Date): boolean {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(trigger.at ?? "").trim());
+  if (!m || Number(m[1]) !== now.getHours() || Number(m[2]) !== now.getMinutes()) return false;
+  return !Array.isArray(trigger.days) || trigger.days.length === 0 || trigger.days.includes(now.getDay());
+}
+
 export class RuleEngine {
   rules: AutomationRule[] = [];
   private lastFire = new Map<string, number>();
   private minuteHits = new Map<string, number[]>();
-  private intervals = new Map<string, NodeJS.Timeout>();
-  private dryRun = false;
+  private intervals = new Map<string, { ms: number; timer: NodeJS.Timeout }>();
+  /** clock: rule id -> the minute it last ran in; survives editing the rule */
+  private clockRan = new Map<string, string>();
+  /** what each rule did lately, or why it did not */
+  readonly runs = new RunLog((run) => this.reportRun(run));
   private knownPlayers = new Map<string, Set<string>>(); // botId -> names
   /** item_gained: botId -> itemName -> last count */
   private itemSnapshots = new Map<string, Map<string, number>>();
+  /** botId -> from then on a new item was gained and did not just arrive with the login */
+  private itemsSettledAt = new Map<string, number>();
   /** window_opened: botId -> son açık pencere id'si (aynı menü tekrar tetiklemesin) */
   private openWindows = new Map<string, number>();
   /** ruleId:botId -> çalışan gelişmiş akış sayısı */
@@ -250,25 +286,74 @@ export class RuleEngine {
 
   remove(id: string) {
     this.rules = this.rules.filter((r) => r.id !== id);
+    this.runs.forget(id);
     this.persist();
     this.rewireIntervals();
     this.manager.emit("changed");
   }
 
-  setDryRun(v: boolean) {
-    this.dryRun = v;
+  /**
+   * What the rule would do right now with this bot, step by step. Conditions are looked at as they are,
+   * nothing is carried out; also for a rule that is not saved yet.
+   */
+  async testRule(rule: AutomationRule, botId: string, values: Record<string, string> = {}): Promise<RuleRun> {
+    const ctx: AutomationContext = {
+      ...this.liveBotContext(botId),
+      ...(rule.variables ?? {}),
+      player: "Steve",
+      text: rule.trigger.pattern ?? "hello",
+      arg: "",
+      attacker: "Zombie",
+      item: rule.trigger.item ?? "stick",
+      ...values
+    };
+    const run = this.openRun(rule, botId, ctx, true);
+    if (rule.flow?.length) await this.executeFlow(rule, botId, ctx, run);
+    else {
+      run.unmet = this.unmetConditions(rule, botId, ctx);
+      run.branch = run.unmet.length ? "else" : "then";
+      const actions = run.branch === "then" ? rule.actions : rule.elseActions;
+      if (actions?.length) await this.execute(rule, botId, stringifyContext({ ...ctx, branch: run.branch }), run.branch, run);
+      else Object.assign(run, { result: "skipped", why: "conditions" });
+    }
+    return run;
   }
 
-  async testRule(id: string, botId: string) {
-    const rule = this.rules.find((r) => r.id === id);
-    if (!rule) throw new Error("Rule not found");
-    const prev = this.dryRun;
-    this.dryRun = true;
-    try {
-      await this.execute(rule, botId, { player: "Test", text: "test", arg: "", attacker: "Test", ore: "iron", item: "stick" });
-    } finally {
-      this.dryRun = prev;
-    }
+  /** A try of a rule that is still being written. */
+  tryDraft(draft: Partial<AutomationRule>, botId: string): Promise<RuleRun> {
+    const rule = normalizeAutomationRule({ id: "draft", name: "Draft", enabled: false, botIds: [botId], cooldownMs: 0, maxTriggersPerMinute: 10, ...draft } as AutomationRule);
+    if (rule.flow?.length) rule.flow = prepareFlow(rule.flow);
+    return this.testRule(rule, botId);
+  }
+
+  private openRun(rule: AutomationRule, botId: string, ctx: AutomationContext, test = false): RuleRun {
+    return this.runs.begin({ ruleId: rule.id, rule: rule.name, botId, bot: this.manager.get(botId)?.config.username ?? "", ...(test ? { test } : { trigger: sayTrigger(ctx) }) });
+  }
+
+  private skip(rule: AutomationRule, botId: string, why: SkipReason, ctx: AutomationContext, unmet?: string[]) {
+    this.runs.skipped({ ruleId: rule.id, rule: rule.name, botId, bot: this.manager.get(botId)?.config.username ?? "", why, trigger: sayTrigger(ctx), unmet });
+  }
+
+  /** For the panel, and for an assistant that waits for events. */
+  private reportRun(run: RuleRun) {
+    this.manager.emit?.("ruleRun", run);
+    if (run.result !== "done" && run.result !== "failed") return;
+    this.manager.events?.add({
+      type: run.result === "done" ? "rule_fired" : "rule_failed",
+      botId: run.botId,
+      bot: run.bot,
+      text: run.error ? `${run.rule}: ${run.error}` : run.rule,
+      data: { ruleId: run.ruleId }
+    });
+  }
+
+  /** A rule that cannot even be looked at (a broken pattern) is switched off; its owner finds the reason beside it. */
+  private switchOff(rule: AutomationRule, botId: string, error: string) {
+    rule.enabled = false;
+    this.persist();
+    const run = this.openRun(rule, botId, {});
+    this.runs.end(run, "failed", `Switched off: ${error}`);
+    this.manager.emit?.("changed");
   }
 
   onChat(botId: string, username: string | undefined, text: string) {
@@ -287,8 +372,7 @@ export class RuleEngine {
         this.tryFire(rule, botId, { player: username ?? "", text, ...hit });
       } catch (e) {
         log.error(`Rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
-        rule.enabled = false;
-        this.persist();
+        this.switchOff(rule, botId, e instanceof Error ? e.message : String(e));
       }
     }
   }
@@ -463,8 +547,6 @@ export class RuleEngine {
         log.error(`item_count rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
       }
     }
-    // inventorye yeni eşya / adet artışı
-    this.onItemGainedTick(botId);
   }
 
   /**
@@ -474,9 +556,14 @@ export class RuleEngine {
    */
   onItemGainedTick(botId: string) {
     const inst = this.manager.get(botId);
-    if (!inst || inst.status !== "online") return;
+    if (!inst || inst.status !== "online") {
+      this.itemSnapshots.delete(botId);
+      this.itemsSettledAt.delete(botId);
+      return;
+    }
     const snap = inst.getSnapshot().inventory;
     if (!snap) return;
+    if (!this.itemsSettledAt.has(botId)) this.itemsSettledAt.set(botId, Date.now() + ITEMS_SETTLE_MS);
 
     const nowMap = new Map<string, number>();
     for (const s of snap.slots) {
@@ -492,7 +579,8 @@ export class RuleEngine {
     }
     this.itemSnapshots.set(botId, nowMap);
     // ilk snapshot — tetikleme (yanlış “allni aldı” spam’i olmasın)
-    if (prev.size === 0) return;
+    // what a bot brings along when it joins is not gained; an empty inventory is a start like any other
+    if (Date.now() < this.itemsSettledAt.get(botId)!) return;
     if (!gains.length) return;
 
     for (const rule of this.rules) {
@@ -534,8 +622,7 @@ export class RuleEngine {
         this.tryFire(rule, botId, ctx);
       } catch (e) {
         log.error(`Rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
-        rule.enabled = false;
-        this.persist();
+        this.switchOff(rule, botId, e instanceof Error ? e.message : String(e));
       }
     }
   }
@@ -545,8 +632,9 @@ export class RuleEngine {
    * IF tutmazsa elseActions (varsa); THEN hata verirse onErrorActions.
    * Her ateşte canlı bot durumu (görev, takip, can…) context’e eklenir → {task} sohbette de dolar.
    */
-  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>) {
-    if (!this.rateOk(rule)) return;
+  private tryFire(rule: AutomationRule, botId: string, ctx: Record<string, string>, unlimited = false) {
+    const held = unlimited ? null : this.heldBack(rule, botId);
+    if (held) return this.skip(rule, botId, held, ctx);
     const full: AutomationContext = {
       ...this.liveBotContext(botId),
       ...(rule.variables ?? {}),
@@ -558,12 +646,12 @@ export class RuleEngine {
       return;
     }
 
-    const ok = this.conditionsOk(rule, botId, full);
-    if (ok) {
+    const unmet = this.unmetConditions(rule, botId, full);
+    if (!unmet.length) {
       void this.execute(rule, botId, stringifyContext({ ...full, branch: "then" }), "then");
     } else if (rule.elseActions && rule.elseActions.length > 0) {
       void this.execute(rule, botId, stringifyContext({ ...full, branch: "else" }), "else");
-    }
+    } else this.skip(rule, botId, "conditions", full, unmet);
   }
 
   /**
@@ -640,36 +728,62 @@ export class RuleEngine {
     };
   }
 
+  /**
+   * Called on every change to a rule. A timer that still fits goes on: starting them all again put off
+   * an hourly rule for as long as its owner kept working on another one.
+   */
   private rewireIntervals() {
-    for (const t of this.intervals.values()) clearInterval(t);
-    this.intervals.clear();
-    for (const rule of this.rules) {
-      if (!rule.enabled || rule.trigger.type !== "interval") continue;
-      const ms = Math.max(5000, rule.trigger.everyMs ?? 60_000);
-      const timer = setInterval(() => {
-        const bots = rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds;
-        for (const botId of bots) {
-          try {
-            this.tryFire(rule, botId, {});
-          } catch (e) {
-            log.error(`Interval rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
-          }
-        }
-      }, ms);
-      this.intervals.set(rule.id, timer);
-    }
-
-    // item_count / item_gained polling
-    const itemTimer = setInterval(() => {
-      for (const id of this.manager.bots.keys()) this.onItemCountTick(id);
-    }, 20_000);
-    this.intervals.set("__item_count_poll__", itemTimer);
-
+    const poll = (key: string, ms: number, run: () => void) => {
+      if (!this.intervals.has(key)) this.intervals.set(key, { ms, timer: setInterval(run, ms) });
+    };
+    const each = (run: (botId: string) => void) => () => {
+      for (const id of this.manager.bots.keys()) run(id);
+    };
+    poll("__item_count_poll__", 20_000, each((id) => this.onItemCountTick(id)));
+    poll("__item_gained_poll__", 3_000, each((id) => this.onItemGainedTick(id)));
     // oyuncu uzak / takip menzil dışı — sık poll
-    const distTimer = setInterval(() => {
-      for (const id of this.manager.bots.keys()) this.onDistanceTick(id);
-    }, 2_500);
-    this.intervals.set("__distance_poll__", distTimer);
+    poll("__distance_poll__", 2_500, each((id) => this.onDistanceTick(id)));
+    poll("__clock_poll__", 5_000, () => this.onClockTick(new Date()));
+
+    const every = new Map<string, number>();
+    for (const rule of this.rules) {
+      if (rule.enabled && rule.trigger.type === "interval") every.set(rule.id, Math.max(5000, rule.trigger.everyMs ?? 60_000));
+    }
+    for (const [key, { ms, timer }] of this.intervals) {
+      if (key.startsWith("__") || every.get(key) === ms) continue;
+      clearInterval(timer);
+      this.intervals.delete(key);
+    }
+    for (const [id, ms] of every) poll(id, ms, () => this.onIntervalTick(id));
+  }
+
+  private onIntervalTick(ruleId: string) {
+    const rule = this.rules.find((r) => r.id === ruleId);
+    if (!rule) return;
+    for (const botId of rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds) {
+      try {
+        this.tryFire(rule, botId, {});
+      } catch (e) {
+        log.error(`Interval rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
+  /** Runs each due clock rule once in its minute, for every bot it belongs to, online or not. */
+  onClockTick(now: Date) {
+    for (const rule of this.rules) {
+      if (!rule.enabled || rule.trigger.type !== "clock" || !clockDue(rule.trigger, now)) continue;
+      const minute = `${now.toDateString()} ${now.getHours()}:${now.getMinutes()}`;
+      if (this.clockRan.get(rule.id) === minute) continue;
+      this.clockRan.set(rule.id, minute);
+      for (const botId of rule.botIds === "all" ? [...this.manager.bots.keys()] : rule.botIds) {
+        try {
+          this.tryFire(rule, botId, {}, true);
+        } catch (e) {
+          log.error(`Clock rule error (${rule.name})`, e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
   }
 
   /**
@@ -850,20 +964,24 @@ export class RuleEngine {
     return lower.includes(pat.toLowerCase()) ? {} : null;
   }
 
-  private rateOk(rule: AutomationRule): boolean {
+  /** The limits count for each bot on its own, else a rule for all bots only ever ran on the first one. */
+  /** Counts this time, unless the rule ran too lately or too often. */
+  private heldBack(rule: AutomationRule, botId: string): SkipReason | null {
     const now = Date.now();
-    const last = this.lastFire.get(rule.id) ?? 0;
-    if (now - last < (rule.cooldownMs ?? 0)) return false;
-    const hits = (this.minuteHits.get(rule.id) ?? []).filter((t) => now - t < 60_000);
-    if (hits.length >= (rule.maxTriggersPerMinute ?? 10)) return false;
+    // what every bot sees at once is answered by one of them
+    const key = SEEN_BY_ALL.has(rule.trigger.type) ? rule.id : `${rule.id}|${botId}`;
+    const last = this.lastFire.get(key) ?? 0;
+    if (now - last < (rule.cooldownMs ?? 0)) return "cooldown";
+    const hits = (this.minuteHits.get(key) ?? []).filter((t) => now - t < 60_000);
+    if (hits.length >= (rule.maxTriggersPerMinute ?? 10)) return "minute-limit";
     hits.push(now);
-    this.minuteHits.set(rule.id, hits);
-    this.lastFire.set(rule.id, now);
-    return true;
+    this.minuteHits.set(key, hits);
+    this.lastFire.set(key, now);
+    return null;
   }
 
-  private conditionsOk(rule: AutomationRule, botId: string, ctx: AutomationContext = {}): boolean {
-    return (rule.conditions ?? []).every((condition) => this.conditionOk(condition, botId, ctx));
+  private unmetConditions(rule: AutomationRule, botId: string, ctx: AutomationContext = {}): string[] {
+    return (rule.conditions ?? []).filter((c) => !this.conditionOk(c, botId, ctx)).map((c) => `${c.type} ${sayAction(c as unknown as Record<string, unknown>)}`.trim());
   }
 
   private conditionOk(c: RuleCondition, botId: string, ctx: AutomationContext): boolean {
@@ -956,7 +1074,7 @@ export class RuleEngine {
     );
   }
 
-  private async executeFlow(rule: AutomationRule, botId: string, initial: AutomationContext) {
+  private async executeFlow(rule: AutomationRule, botId: string, initial: AutomationContext, dryRun?: RuleRun) {
     const key = `${rule.id}:${botId}`;
     const policy = {
       concurrency: rule.runPolicy?.concurrency ?? "skip",
@@ -964,11 +1082,13 @@ export class RuleEngine {
       maxSteps: clampNumber(rule.runPolicy?.maxSteps, 1, 5_000, 500)
     } as const;
     const running = this.activeRuns.get(key) ?? 0;
-    if (policy.concurrency === "skip" && running > 0) {
+    if (!dryRun && policy.concurrency === "skip" && running > 0) {
       log.warn(`Rule skipped (still running): ${rule.name}`, `bot=${botId}`);
+      this.skip(rule, botId, "still-running", initial);
       return;
     }
-    this.activeRuns.set(key, running + 1);
+    if (!dryRun) this.activeRuns.set(key, running + 1);
+    const run = dryRun ?? this.openRun(rule, botId, initial);
 
     const ctx: AutomationContext = { ...initial };
     for (const [name, value] of Object.entries(initial)) ctx[`event.${name}`] = value;
@@ -982,7 +1102,9 @@ export class RuleEngine {
       steps: 0,
       stopped: false,
       botId,
-      cancelGeneration: this.currentCancelGeneration(botId)
+      cancelGeneration: this.currentCancelGeneration(botId),
+      run,
+      dry: Boolean(dryRun)
     };
 
     log.info(`Advanced rule trigger: ${rule.name}`, `bot=${botId} · nodes=${rule.flow?.length ?? 0}`);
@@ -990,20 +1112,23 @@ export class RuleEngine {
       await this.executeNodes(rule.flow ?? [], rule, botId, ctx, state);
       if (state.stopResult === "failed") throw new Error(state.stopMessage || "Flow stopped as failed");
       log.success(`Advanced rule completed: ${rule.name}`, `steps=${state.steps}`);
+      this.runs.end(run, "done");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const cancelledByUser = this.currentCancelGeneration(botId) !== state.cancelGeneration;
       if (cancelledByUser) {
         log.info(`Advanced rule stopped by user: ${rule.name}`, `bot=${botId}`);
+        this.runs.end(run, "stopped");
         return;
       }
+      this.runs.end(run, "failed", message);
       ctx.error = message;
       ctx.failedAction = String(ctx.failedAction ?? ctx.lastAction ?? "flow");
       log.error(`Advanced rule error (${rule.name})`, message);
       if (rule.onErrorActions?.length) {
         for (const action of rule.onErrorActions) {
           try {
-            await this.runAction(botId, action, stringifyContext(ctx));
+            await this.runAction(botId, action, stringifyContext(ctx), state.dry);
           } catch (nested) {
             log.error(
               `Advanced onError action error (${action.type})`,
@@ -1014,7 +1139,9 @@ export class RuleEngine {
       }
     } finally {
       const left = Math.max(0, (this.activeRuns.get(key) ?? 1) - 1);
-      if (left === 0) this.activeRuns.delete(key);
+      if (dryRun) {
+        /* it was never counted */
+      } else if (left === 0) this.activeRuns.delete(key);
       else this.activeRuns.set(key, left);
     }
   }
@@ -1042,6 +1169,7 @@ export class RuleEngine {
       if (node.type === "if") {
         const matched = this.conditionGroupOk(node.condition, botId, ctx);
         ctx.branch = matched ? "then" : "else";
+        this.runs.step(state.run, { kind: "if", text: ctx.branch as string, ok: true });
         await this.executeNodes(matched ? node.then : node.else ?? [], rule, botId, ctx, state);
         continue;
       }
@@ -1051,9 +1179,12 @@ export class RuleEngine {
         ctx[name] = resolveContextExpression(node.value, ctx);
         ctx.lastVariable = name;
         ctx.lastValue = ctx[name];
+        this.runs.step(state.run, { kind: "set", text: `${name}=${String(ctx[name])}`, ok: true });
         continue;
       }
       if (node.type === "wait") {
+        this.runs.step(state.run, { kind: "wait", text: node.until ? "until" : `${node.seconds ?? 1} s`, ok: true });
+        if (state.dry) continue;
         if (node.until) {
           const timeout = clampNumber(node.timeoutMs, 100, 3_600_000, 30_000);
           const poll = clampNumber(node.pollMs, 50, 60_000, 250);
@@ -1079,7 +1210,8 @@ export class RuleEngine {
         const requested = node.times == null
           ? maxIterations
           : Number(resolveContextExpression(node.times, ctx));
-        const iterations = Math.min(maxIterations, Math.max(0, Number.isFinite(requested) ? Math.floor(requested) : 0));
+        const iterations = Math.min(state.dry ? DRY_ROUNDS : maxIterations, Math.max(0, Number.isFinite(requested) ? Math.floor(requested) : 0));
+        this.runs.step(state.run, { kind: "repeat", text: String(node.times ?? "while"), ok: true });
         for (let index = 0; index < iterations; index += 1) {
           this.assertFlowBudget(state);
           this.refreshLiveContext(botId, ctx);
@@ -1095,6 +1227,7 @@ export class RuleEngine {
         state.stopped = true;
         state.stopResult = node.result ?? "success";
         state.stopMessage = interpolateValue(String(node.message ?? ""), ctx);
+        this.runs.step(state.run, { kind: "stop", text: state.stopMessage, ok: state.stopResult === "success" });
       }
     }
   }
@@ -1115,6 +1248,11 @@ export class RuleEngine {
       ctx.attempt = attempt + 1;
       try {
         const action = interpolateRecord(node.action, ctx) as RuleAction;
+        if (state.dry) {
+          this.runs.step(state.run, { kind: String(action.type), text: sayAction(action), ok: true });
+          this.storeActionResult(ctx, node.saveAs, { ok: true, actionType: String(action.type), status: node.waitForTask ? "done" : "completed" });
+          return;
+        }
         const result = await withTimeout(
           this.runActionWithResult(
             botId,
@@ -1129,6 +1267,7 @@ export class RuleEngine {
         );
         this.storeActionResult(ctx, node.saveAs, result);
         if (!result.ok) throw new Error(result.error || `Action failed: ${result.actionType}`);
+        this.runs.step(state.run, { kind: String(action.type), text: sayAction(action), ok: true });
         return;
       } catch (error) {
         lastError = error;
@@ -1136,6 +1275,7 @@ export class RuleEngine {
         ctx.error = message;
         ctx.failedAction = String(node.action.type);
         ctx.failedNode = node.id;
+        this.runs.step(state.run, { kind: String(node.action.type), text: sayAction(node.action), ok: false, error: message });
         if (attempt < retries) {
           await sleep(clampNumber(node.retryDelayMs, 0, 60_000, 500));
           continue;
@@ -1258,7 +1398,8 @@ export class RuleEngine {
     rule: AutomationRule,
     botId: string,
     ctx: Record<string, string>,
-    branch: "then" | "else" = "then"
+    branch: "then" | "else" = "then",
+    dryRun?: RuleRun
   ) {
     const inst = this.manager.get(botId);
     if (!inst) return;
@@ -1268,6 +1409,9 @@ export class RuleEngine {
         : rule.actions ?? [];
     if (!list.length) return;
     const cancelGeneration = this.currentCancelGeneration(botId);
+    const run = dryRun ?? this.openRun(rule, botId, ctx);
+    run.branch = branch;
+    const say = (action: RuleAction) => sayAction(Object.fromEntries(Object.entries(action).map(([k, v]) => [k, typeof v === "string" ? interpolate(v, ctx) : v])));
 
     log.info(
       `Rule trigger: ${rule.name}`,
@@ -1277,15 +1421,19 @@ export class RuleEngine {
     for (const action of list) {
       try {
         this.assertRunActive(botId, cancelGeneration);
-        await this.runAction(inst.config.id, action, ctx);
+        await this.runAction(inst.config.id, action, ctx, Boolean(dryRun));
         this.assertRunActive(botId, cancelGeneration);
+        this.runs.step(run, { kind: String(action.type), text: say(action), ok: true });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (this.currentCancelGeneration(botId) !== cancelGeneration) {
           log.info(`Rule stopped by user: ${rule.name}`, `bot=${botId}`);
+          this.runs.end(run, "stopped");
           break;
         }
         log.error(`Action error (${action.type})`, msg);
+        this.runs.step(run, { kind: String(action.type), text: say(action), ok: false, error: msg });
+        this.runs.end(run, "failed", msg);
         // error during THEN → single onError block (once)
         if (branch === "then" && rule.onErrorActions && rule.onErrorActions.length > 0) {
           const errCtx = { ...ctx, error: msg, failedAction: String(action.type) };
@@ -1293,6 +1441,7 @@ export class RuleEngine {
           for (const errAct of rule.onErrorActions) {
             try {
               await this.runAction(inst.config.id, errAct, errCtx);
+              this.runs.step(run, { kind: String(errAct.type), text: sayAction(errAct), ok: true });
             } catch (e2) {
               log.error(
                 `onError action error (${errAct.type})`,
@@ -1304,15 +1453,16 @@ export class RuleEngine {
         break; // zinciri durdur
       }
     }
+    if (run.result === "running") this.runs.end(run, "done");
   }
 
-  private async runAction(botId: string, action: RuleAction, ctx: Record<string, string>) {
+  private async runAction(botId: string, action: RuleAction, ctx: Record<string, string>, dry = false) {
     const inst = this.manager.get(botId);
     if (!inst) return;
     const type = String(action.type);
 
-    if (this.dryRun) {
-      log.info(`[TEST] ${type}`, JSON.stringify({ ...action, ctx }));
+    if (dry) {
+      log.info(`[TEST] ${type}`, JSON.stringify(action));
       return;
     }
 
@@ -1329,12 +1479,37 @@ export class RuleEngine {
       inst.sendChat(interpolate(String(action.text ?? ""), ctx));
       return;
     }
+    if (type === "tell_assistant") {
+      const text = interpolate(String(action.message ?? action.text ?? ""), ctx);
+      this.manager.events.add({ type: "note", botId: inst.config.id, bot: inst.config.username, ...(ctx.player ? { player: ctx.player } : {}), text });
+      return;
+    }
     if (type === "discord_notify") {
       notifyCustom(inst.config.username, interpolate(String(action.message ?? action.text ?? ""), ctx));
       return;
     }
     if (type === "fish") {
       enqueueFish(inst);
+      return;
+    }
+    if (type === "fishing") {
+      const count = Number(interpolate(String(action.count ?? 0), ctx));
+      if (!Number.isFinite(count)) throw new Error("fishing: count is not a number");
+      inst.enqueueAction({ type, count, deposit: action.deposit });
+      return;
+    }
+    if (type === "breed" || type === "trade" || type === "enchant" || type === "dig-area") {
+      const filled: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(action)) filled[k] = typeof v === "string" ? interpolate(v, ctx) : v;
+      inst.enqueueAction({ ...filled, type });
+      return;
+    }
+    if (type === "start_bot") {
+      this.manager.startBot(botId);
+      return;
+    }
+    if (type === "stop_bot") {
+      this.manager.stopBot(botId);
       return;
     }
     if (type === "sleep") {
@@ -1453,7 +1628,13 @@ export class RuleEngine {
         const name = interpolate(String(action.waypoint), ctx).trim();
         const list = this.manager.waypoints.forServer(inst.config.serverId);
         const wp = list.find((w) => w.name.toLowerCase() === name.toLowerCase() || w.id === name);
-        if (wp) inst.enqueueAction({ type: "goto", x: wp.x, y: wp.y, z: wp.z, label: `waypoint: ${wp.name}` });
+        if (!wp) throw new Error(`There is no saved place called "${name}" on this server.`);
+        inst.enqueueAction({ type: "goto", x: wp.x, y: wp.y, z: wp.z, label: `waypoint: ${wp.name}` });
+      } else if (action.x != null && !action.player) {
+        // whoever set the rule off is in ctx.player: the coordinates come first
+        const [x, y, z] = [action.x, action.y, action.z].map((v) => Number(interpolate(String(v ?? ""), ctx).trim() || NaN));
+        if (![x, y, z].every(Number.isFinite)) throw new Error("Go: x, y and z must be numbers.");
+        inst.enqueueAction({ type: "goto", x, y, z });
       } else if (action.player || ctx.player) {
         const p = interpolate(String(action.player ?? ctx.player ?? ""), ctx).trim();
         if (!p || p.startsWith("{")) {
@@ -1465,8 +1646,6 @@ export class RuleEngine {
           return;
         }
         inst.enqueueAction({ type: "goto-player", player: p });
-      } else if (action.x != null) {
-        inst.enqueueAction({ type: "goto", x: action.x, y: action.y, z: action.z });
       }
       return;
     }
@@ -2057,6 +2236,12 @@ export const TRIGGER_META: Array<{ type: TriggerType; label: string; fields: str
   },
   { type: "inventory_full", label: "Inventory full", fields: [] },
   { type: "interval", label: "Timer", fields: ["everyMs"] },
+  {
+    type: "clock",
+    label: "At a time of day",
+    fields: ["at", "days"],
+    hint: "at = HH:MM in the server's time zone; days = 0 (Sunday) to 6, empty = every day. Also runs for bots that are offline, e.g. with start_bot"
+  },
   { type: "bot_spawned", label: "Bot spawned", fields: [] },
   { type: "bot_died", label: "Bot died", fields: [] },
   {
@@ -2150,7 +2335,51 @@ export const ACTION_META: Array<{ type: string; label: string; fields: string[];
   { type: "send_chat", label: "Write to chat", fields: ["text"], category: "Chat" },
   { type: "panel_notify", label: "Panel notification", fields: ["message", "level"], category: "Chat" },
   { type: "discord_notify", label: "Discord notification", fields: ["message"], category: "Chat" },
+  {
+    type: "tell_assistant",
+    label: "Tell the connected assistant (MCP)",
+    fields: ["message"],
+    hint: "Reaches an assistant that waits with wait_for_events. Vars like {player} and {text} are filled in",
+    category: "Chat"
+  },
   { type: "fish", label: "Fish once", fields: [], category: "Survival" },
+  {
+    type: "fishing",
+    label: "Keep fishing",
+    fields: ["count", "deposit"],
+    hint: "count = catches, 0 = until stopped. deposit=false: stop when the inventory is full instead of using a chest",
+    category: "Work"
+  },
+  {
+    type: "breed",
+    label: "Breed animals",
+    fields: ["animal", "count", "limit", "radius"],
+    hint: "animal empty = every kind there is food for; count = pairs, 0 = all that are ready; limit = no more once that many of the kind are around",
+    category: "Farm"
+  },
+  {
+    type: "trade",
+    label: "Trade with villagers",
+    fields: ["get", "give", "count", "maxPrice", "radius"],
+    hint: "get = item to receive and/or give = item to hand over; count = trades, 0 = as many as possible; maxPrice = highest price",
+    category: "Work"
+  },
+  {
+    type: "enchant",
+    label: "Enchant an item",
+    fields: ["item", "minLevel"],
+    hint: "Needs an enchanting table within 32 blocks, lapis lazuli and experience. minLevel 30 = only the best offers",
+    category: "Work"
+  },
+  {
+    type: "dig-area",
+    label: "Dig out an area",
+    fields: ["x1", "y1", "z1", "x2", "y2", "z2"],
+    hint: "Digs everything between the two corners; or length, width, height and direction for a tunnel. Leaves containers and what lies next to lava",
+    category: "Work"
+  },
+  { type: "start_bot", label: "Connect the bot", fields: [], category: "Work" },
+  { type: "stop_bot", label: "Disconnect the bot", fields: [], category: "Work" },
   { type: "sleep", label: "Sleep in a nearby bed", fields: [], category: "Survival" },
   {
     type: "report_status",
@@ -2323,7 +2552,7 @@ export const CONTEXT_VARS_COMMON: ContextVarDoc[] = [
   { name: "error", desc: "ON ERROR: error message" },
   { name: "failedAction", desc: "ON ERROR: failed action type" },
   { name: "runId", desc: "Advanced flow run id" },
-  { name: "last.status", desc: "Son aksiyon: completed | queued | done | failed | cancelled | timeout" },
+  { name: "last.status", desc: "Last action: completed | queued | done | failed | cancelled | timeout" },
   { name: "last.taskId", desc: "Task id created by last action" },
   { name: "last.taskType", desc: "Last action task type" },
   { name: "last.label", desc: "Last action task label" },
@@ -2340,8 +2569,8 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
     { name: "command", desc: "Command name (match=command, e.g. come)" },
     { name: "arg", desc: "All args after command (space-separated)" },
     { name: "args", desc: "same as arg" },
-    { name: "arg0", desc: "1st argument — /topla cobble 32 → cobble" },
-    { name: "arg1", desc: "2nd argument — /topla cobble 32 → 32" },
+    { name: "arg0", desc: "1st argument — /collect cobble 32 → cobble" },
+    { name: "arg1", desc: "2nd argument — /collect cobble 32 → 32" },
     { name: "arg2", desc: "3rd argument" }
   ],
   attacked: [
@@ -2360,7 +2589,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   follow_out_of_range: [
     { name: "player", desc: "Followed player" },
-    { name: "distance", desc: "Mesafe veya ∞" },
+    { name: "distance", desc: "Distance or ∞" },
     { name: "radius", desc: "Distance threshold" },
     { name: "followDistance", desc: "Configured follow distance" }
   ],
@@ -2376,7 +2605,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   item_count: [
     { name: "item", desc: "Watched item name" },
-    { name: "count", desc: "Inventory has insufficientki adet" }
+    { name: "count", desc: "How many the inventory has" }
   ],
   item_gained: [
     { name: "item", desc: "Gained item" },
@@ -2411,6 +2640,7 @@ export const CONTEXT_VARS_BY_TRIGGER: Record<string, ContextVarDoc[]> = {
   ],
   inventory_full: [],
   interval: [],
+  clock: [],
   bot_spawned: [],
   bot_died: [],
   window_opened: [

@@ -33,6 +33,8 @@ export interface SchematicBlock {
 export interface ParsedSchematic {
   meta: SchematicMeta;
   blocks: SchematicBlock[];
+  /** blocks the server's version does not know, left out of `blocks` */
+  unknown?: Record<string, number>;
   width: number;
   height: number;
   length: number;
@@ -40,6 +42,8 @@ export interface ParsedSchematic {
 
 export interface MaterialNeed {
   name: string;
+  /** the item it is placed with, when that has another name (wall_torch → torch) */
+  item?: string;
   need: number;
   have: number;
   /** counted in indexed nearby containers (chest/barrel/shulker) */
@@ -57,6 +61,8 @@ export interface BuildOrigin {
   z?: number;
   player?: string;
 }
+
+import type { TeamInfo } from "./team";
 
 export type BuildPhase =
   | "idle"
@@ -138,6 +144,8 @@ export interface BuildRuntime {
   activity?: string | null;
   /** material currently being worked on */
   activityMaterial?: string | null;
+  /** the bots building together, with the progress of all of them */
+  team?: TeamInfo | null;
 }
 
 export function emptyBuildRuntime(): BuildRuntime {
