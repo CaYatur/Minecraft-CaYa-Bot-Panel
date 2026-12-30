@@ -1,3 +1,4 @@
+import { awaitsDoor, isClickingDoor } from "./doors";
 import type { Bot } from "mineflayer";
 import type { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -193,6 +194,7 @@ export function installStepGuard(instance: BotInstance): void {
   let ticks = 0;
   let work = "";
   let idle = 0;
+  let door = 0;
 
   bot.on("path_update" as never, ((r: Found) => {
     path = r.path ?? [];
@@ -274,8 +276,14 @@ export function installStepGuard(instance: BotInstance): void {
     }
     // Still searching. Whoever follows somebody has a new plan every second and is no further for that.
     if (!step) return;
-    if (step.hash !== next) still = 0;
+    if (step.hash !== next) still = door = 0;
     next = step.hash;
+    // a hatch or door was clicked and the server has not answered: the step begins when it is open
+    if (door < AT_DOOR && (isClickingDoor(bot) || awaitsDoor(bot).length)) {
+      door++;
+      still = ticks = 0;
+      return;
+    }
     if (moved < 0.01) still++;
     if (!step.parkour) ticks++;
     if (still < (step.parkour ? STILL_AT_JUMP : STILL) && ticks < NOWHERE) return;

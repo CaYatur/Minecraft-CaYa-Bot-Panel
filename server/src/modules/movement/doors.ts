@@ -411,6 +411,27 @@ function pathfinderHasGoal(bot: Bot): boolean {
   }
 }
 
+/** Clicked doors and hatches the server has not answered for yet: what they looked like, and until when to wait. */
+const asked = new WeakMap<Bot, Map<string, { state: number | undefined; until: number }>>();
+const ANSWER_MS = 1_500;
+
+/** On a slow server a second click before the answer to the first shut the hatch again, and so on. */
+export function awaitsDoor(bot: Pick<Bot, "blockAt">, now = Date.now()): string[] {
+  const open = asked.get(bot as Bot);
+  if (!open?.size) return [];
+  for (const [key, was] of open) {
+    const [x, y, z] = key.split(",").map(Number) as [number, number, number];
+    if (was.until <= now || bot.blockAt(new Vec3(x, y, z), false)?.stateId !== was.state) open.delete(key);
+  }
+  return [...open.keys()];
+}
+
+export function noteAsked(bot: Pick<Bot, "blockAt">, pos: { x: number; y: number; z: number }, now = Date.now()): void {
+  const open = asked.get(bot as Bot) ?? new Map<string, { state: number | undefined; until: number }>();
+  asked.set(bot as Bot, open);
+  open.set(posKey(pos), { state: bot.blockAt(new Vec3(pos.x, pos.y, pos.z), false)?.stateId, until: now + ANSWER_MS });
+}
+
 /** Bots that turn to a door on their way to click it, and bots that go through one on purpose. */
 const turning = new WeakSet<Bot>();
 const passing = new WeakSet<Bot>();
@@ -422,7 +443,7 @@ export const isClickingDoor = (bot: Bot): boolean => turning.has(bot) || passing
  * ends meanwhile the click would only leave a door open that nobody goes through: then it is not made.
  */
 export async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<ReturnType<Bot["blockAt"]>>): Promise<void> {
-  if (turning.has(bot)) return;
+  if (turning.has(bot) || awaitsDoor(bot).includes(posKey(door))) return;
   turning.add(bot);
   const at = block.position.offset(0.5, 0.5, 0.5);
   try {
@@ -432,6 +453,7 @@ export async function clickOnTheWay(bot: Bot, door: Vec3, block: NonNullable<Ret
     // the walk has turned the head back already: the click must not wait for it a second time
     const { yaw, pitch } = bot.entity;
     void bot.lookAt(at, true);
+    noteAsked(bot, door);
     const click = bot.activateBlock(block);
     void bot.look(yaw, pitch, true);
     await click;

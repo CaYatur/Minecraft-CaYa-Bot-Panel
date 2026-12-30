@@ -87,7 +87,14 @@ A tidier panel that also opens on your phone, several bots on one build, and new
 - **Jobs right after joining, a death or a teleport** looked round before the world had come in and ended with nothing done. They wait for it now. Tilling, planting and harvesting that got nothing done count as failed and say why.
 - **Digging out a long area** ended at the edge of what was loaded at the start. The bot goes on to the rest.
 - **Digging under water.** The bot swam up between two blocks and dug the next one afloat, which takes five times as long, or gave it up. It stays at work while it has air.
-- **Shut hatches.** The bot stood on a trapdoor over a ladder or a drop, or hung below one, and never opened it. It opens wooden ones on its way up and down now.
+- **Shut hatches.** The bot stood on a trapdoor over a ladder or a drop, or hung below one, and never opened it. It opens wooden ones on its way up and down now, on old versions too. While building it could open the one it stood on and fall to the ground; it steps aside first.
+- **Falls while building.** Down from a roof the bot jumped seven blocks although there was a ladder, until it died of it. It takes the way that does not hurt. It also dug away the block that carried it by the edge of its feet, stepped onto a bridge that was not finished, let go of the keys in the middle of a jump, and walked round a corner with no floor. High up it now goes back to the building before it takes its own bridge away.
+- **Building on top of a ladder.** The bot let go one block below its place, slid all the way down and climbed up again, for every block.
+- **Building goes on sooner** where a place cannot be reached: the bot tries the next one instead of searching for ten seconds.
+- **Decorated pots** that stand wrong are taken up whole. Broken with a tool they fell into bricks, and the build ran out of pots.
+- **Slow servers.** With a long delay the bot opened a hatch and shut it again.
+- **Down a ladder in a narrow shaft** the bot sometimes bobbed on the spot for seconds.
+- **Air.** The bot took the air of any animal or player under water nearby for its own.
 - **Ladders.** From beside a ladder the bot ran against its edge, and where the way out lies a block above the top it let go and slid all the way down, again and again. It gets on from the side and climbs out over the top now.
 - **Long searches for a way** moved steps on ladders and slabs up or down by a block each time the bot looked again, so it walked to places that were not there.
 - **Waiting beside the block.** A building bot that stood on a carpet or a slab waited seven seconds before it went on, and it gave up long walks up a tower halfway.

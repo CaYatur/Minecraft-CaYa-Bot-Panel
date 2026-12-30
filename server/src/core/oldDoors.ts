@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
+import type { Vec3 } from "vec3";
 
 /**
  * Before 1.13 each half of a door stored only half of its state: the lower one where it faces and whether
@@ -65,12 +66,42 @@ function shapeByState({ blocks, blockCollisionShapes: all }: Kinds): void {
   }
 }
 
+type Cells = { getBlock(p: Vec3): Block | null };
+interface Steps {
+  simulatePlayer?: (state: unknown, world: Cells) => unknown;
+}
+
+/** From 1.9 on an open trapdoor on top of a ladder that faces the same way is climbed like it; the physics know that from 1.13 on only. */
+export function climbOpenHatches(physics: Steps, ladder: number): void {
+  const step = physics.simulatePlayer?.bind(physics);
+  if (!step) return;
+  const known = new WeakMap<Cells, Cells>();
+  const say = (b: Block) => b.getProperties() as { open?: unknown; facing?: string };
+  physics.simulatePlayer = (state, world) => {
+    let seen = known.get(world);
+    if (!seen) {
+      seen = {
+        getBlock: (p) => {
+          const b = world.getBlock(p);
+          if (!b?.name.endsWith("trapdoor") || String(say(b).open) !== "true") return b;
+          const under = world.getBlock(p.offset(0, -1, 0));
+          return under?.type === ladder && say(under).facing === say(b).facing ? (Object.create(b, { type: { value: ladder } }) as Block) : b;
+        }
+      };
+      known.set(world, seen);
+    }
+    return step(state, seen);
+  };
+}
+
 /** Call it after the library fixes: they keep blocks, and a kept half must not keep the state of the other one. */
 export function installOldDoors(bot: Bot): void {
   const install = () => {
     const { version } = bot.registry as unknown as { version: { "<"(v: string): boolean } };
     if (!version["<"]("1.13")) return;
     shapeByState(bot.registry as unknown as Kinds);
+    const ladder = bot.registry.blocksByName.ladder?.id;
+    if (!version["<"]("1.9") && ladder !== undefined && bot.physics) climbOpenHatches(bot.physics as unknown as Steps, ladder);
     const blockAt = bot.blockAt;
     const cell = { x: 0, y: 0, z: 0 };
 

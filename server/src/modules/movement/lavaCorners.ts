@@ -1,5 +1,7 @@
 interface Cell {
   name?: string;
+  height?: number;
+  liquid?: boolean;
   physical?: boolean;
 }
 interface Node {
@@ -28,6 +30,30 @@ export function avoidLavaCorners(m: { getBlock(node: Node, dx: number, dy: numbe
     if (!sides.some(([x, z]) => lavaIn(m, node, x, z))) continue;
     if (sides.some(([x, z]) => m.getBlock(node, x, 0, z).physical || m.getBlock(node, x, 1, z).physical)) neighbors.splice(i, 1);
     else n.cost += DETOUR;
+  }
+}
+
+/**
+ * The same where the open side has no floor: along the wall the bot walks out over the deep and falls before it
+ * is round the corner. (Up a block it jumps round it.)
+ */
+export function avoidDeepCorners(m: { getBlock(node: Node, dx: number, dy: number, dz: number): Cell }, node: Node, neighbors: unknown[]): void {
+  const wall = (x: number, z: number) => {
+    const low = m.getBlock(node, x, 0, z);
+    return Boolean((low.physical && (low.height ?? Infinity) > node.y + 0.6) || m.getBlock(node, x, 1, z).physical);
+  };
+  const deep = (x: number, z: number) => {
+    for (let dy = 0; dy >= -4; dy--) {
+      const b = m.getBlock(node, x, dy, z);
+      if (b.physical || b.liquid) return false;
+    }
+    return true;
+  };
+  for (let i = neighbors.length - 1; i >= 0; i--) {
+    const n = neighbors[i] as Step & { parkour?: boolean };
+    const [dx, dz] = [Math.round(n.x - node.x), Math.round(n.z - node.z)];
+    if (n.parkour || Math.abs(dx) !== 1 || Math.abs(dz) !== 1 || n.y > node.y) continue;
+    if ((wall(dx, 0) && deep(0, dz)) || (wall(0, dz) && deep(dx, 0))) neighbors.splice(i, 1);
   }
 }
 

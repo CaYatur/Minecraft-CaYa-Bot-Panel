@@ -23,16 +23,20 @@ function ticks(block: Pick<Block, "digTime">, item: ToolLike | undefined, effect
   return (block.digTime as (...a: unknown[]) => number)(item ? item.type : null, false, false, false, enchants, effects);
 }
 
+/** These break a decorated pot into its bricks; by hand, or with any other item, the pot itself drops. */
+const BREAKS_POTS = /_(sword|axe|pickaxe|shovel|hoe|spear)$|^(trident|mace)$/;
+
 /**
  * The fastest allowed item, `undefined` for the bare hand, or null when nothing will do. The one in the hand
  * stays when it is as good.
  */
 export function pickTool<T extends ToolLike>(
-  block: Pick<Block, "digTime" | "canHarvest">,
+  block: Pick<Block, "digTime" | "canHarvest"> & { name?: string },
   items: T[],
   opts: { banned: readonly string[]; held?: T | null; bareHand: boolean; mustHarvest?: boolean; effects?: unknown }
 ): T | undefined | null {
-  const choice: (T | undefined)[] = items.filter((i) => !opts.banned.includes(i.name));
+  const whole = block.name === "decorated_pot";
+  const choice: (T | undefined)[] = items.filter((i) => !opts.banned.includes(i.name) && !(whole && BREAKS_POTS.test(i.name)));
   if (opts.bareHand) choice.unshift(undefined);
   const able = opts.mustHarvest ? choice.filter((i) => (block.canHarvest as (t: number | null) => boolean)(i ? i.type : null)) : choice;
   if (!able.length) return null;

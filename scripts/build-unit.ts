@@ -4,9 +4,10 @@
  */
 import { fakeWorld, type PlannedBlock } from "./build-world";
 import * as files from "./build-files";
-import { nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
+import { lastRungs } from "../server/src/modules/build/rungs";
+import { firmGround, nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { ChestStockIndex } from "../server/src/modules/build/stock";
-import { findStand, isShutIn, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { fallBelow, findStand, isShutIn, placesToTry, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import { pickUpAround } from "../server/src/modules/build/drops";
 import * as path from "path";
 import { runInThisContext } from "vm";
@@ -60,7 +61,7 @@ import { allowedBag, countScaffoldItems, isScaffoldFamily, pickScaffoldItem } fr
 import { fitToVersion, parseSchem, parseState } from "../server/src/modules/build/schem";
 import { applyTransform, normalizeRotateY, transformProperties, type RotateY } from "../server/src/modules/build/transform";
 import { finishBlock, materialsOf, nextStep, takesMore } from "../server/src/modules/build/finish";
-import { canPlaceFromHere, closeOpened, distToBlock, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt, PLACE_REACH, reachForCleanup } from "../server/src/modules/build/place";
+import { canPlaceFromHere, carriesAlone, closeOpened, distToBlock, firmStep, gentleDrop, guardStructure, itemNameForBlock, leftOpen, partOfBuild, pathNear, placeBlockAt, PLACE_REACH, reachForCleanup } from "../server/src/modules/build/place";
 import { pickBestWeaponName, weaponScore } from "../server/src/modules/combat/weapons";
 
 let failures = 0;
@@ -187,6 +188,20 @@ function towers() {
   assert("it ends within reach", spots.every((s) => Math.hypot(3 - s.x, 9.5 - s.footY - 1.62, s.z) <= 4.5), JSON.stringify(spots));
   const lid: Array<[number, number, number]> = [];
   for (let x = -6; x <= 14; x++) for (let z = -9; z <= 9; z++) lid.push([x, 4, z]);
+  const three = [0, 1, 2, 3].map((x) => ({ x, z: 0, groundY: 5, footY: 7 }));
+  assert("a place for a tower the bot did not get to has its turn later", placesToTry(three, new Map([["0,5,0", 90], ["1,5,0", 10]]), 50).map((s) => s.x).join() === "1,2,3");
+  assert("a bridge high up is not dug away under the feet", fallBelow({ solid: (_x, y) => y <= 100 }, { x: 0, y: 108, z: 0 }) === 8 && fallBelow({ solid: (_x, y) => y <= 107 }, { x: 0, y: 108, z: 0 }) === 1);
+  assert("the weaker the bot, the smaller the jump down it takes while building", [20, 17, 14, 12, 5].map(gentleDrop).join() === "7,5,4,3,3");
+  const bridge = [1, 2, 3].map((x) => ({ x, y: 107, z: 0 }));
+  const roofAt = { solid: (x: number, y: number) => y <= 100 || (y === 107 && x <= 3 && x >= -4), passable: (_x: number, y: number) => y > 107 };
+  const over = (blocks: string[], x: number, z: number, onGround = true) => ({ entity: { position: { x, y: 114, z }, onGround }, game: { gameMode: "survival" }, blockAt: (p: { x: number; y: number; z: number }) => ({ name: "stone", boundingBox: p.y <= 100 || blocks.includes(`${p.x},${p.y},${p.z}`) ? "block" : "empty" }) }) as never;
+  const edge = { x: 0, y: 113, z: 4 };
+  const rungs = (y: number, onGround = false) => ({ entity: { position: { x: 0.5, y, z: 0.5 }, onGround }, blockAt: (p: { y: number }) => ({ name: p.y < 113 ? "ladder" : "air", getProperties: () => ({ facing: "north" }) }) }) as never;
+  const on = { x: 0.5, y: 113, z: 0.5 };
+  assert("a block below the top of a ladder it still climbs, there it stops", lastRungs(rungs(112.1), on)?.join() === "0,1" && lastRungs(rungs(113.1), on) !== null && lastRungs(rungs(113, true), on) === null && lastRungs(rungs(110), on) === null && lastRungs(rungs(110.5), { ...on, y: 111 }) === null);
+  assert("a block that carries the bot only by the edge of its feet stays", carriesAlone(over(["0,113,4"], 0.5, 3.91), edge) && !carriesAlone(over(["0,113,4", "0,113,3"], 0.5, 3.91), edge) && !carriesAlone(over(["0,113,4"], 0.5, 3.6), edge) && !carriesAlone(over(["0,113,4", "0,110,4"], 0.5, 3.91), edge));
+  assert("no last step over a bridge that was not finished", !firmStep({ x: 0.5, y: 114, z: 4.9 }, { x: 0.5, y: 114, z: 5.5 }, (_x, z) => (z > 4 ? 13 : 1)) && firmStep({ x: 0.5, y: 114, z: 3.9 }, { x: 0.5, y: 114, z: 4.5 }, (_x, z) => (z > 4 ? 13 : 1)));
+  assert("from a bridge of its own the bot goes back to the roof before it takes it away", JSON.stringify(firmGround(roofAt, bridge, { x: 3, y: 108, z: 0 })) === '{"x":3,"y":108,"z":-1}' && firmGround({ ...roofAt, solid: (_x, y) => y <= 100 }, bridge, { x: 3, y: 108, z: 0 }) === null);
   assert("a tower starts on top of a roof, not under it", towerSpots(world(lid), target, me).every((s) => s.groundY === 5));
   const onto = stepsOnto(world(roof), { x: 2, y: 9, z: 0 });
   assert("from a tower beside the roof it steps onto the roof", onto.length === 1 && onto[0]!.x === 3 && onto[0]!.y === 10, JSON.stringify(onto));

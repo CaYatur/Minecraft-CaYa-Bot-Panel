@@ -3,7 +3,8 @@ import { digsSettled } from "../../core/digAnswer";
 import { dist3, isAirLike, sleep } from "./maneuver";
 import { isCreativeMode } from "./creative";
 import { withHand } from "./hands";
-import { digCancelable, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
+import { digCancelable, NO_TRACES, pathNear, PLACE_REACH, reachForCleanup, stepAside } from "./place";
+import { towerWorld } from "./tower";
 import { equipBestToolForBlock, isScaffoldFamily, pickScaffoldItem } from "./tools";
 import { v3 } from "./vec3util";
 
@@ -148,6 +149,28 @@ export function nextToClear<T extends { x: number; y: number; z: number }>(
   return under && fallBelow(under) <= maxFall ? under : null;
 }
 
+/** The nearest place to stand that is no temporary block, some steps from here. */
+export function firmGround(
+  world: { solid(x: number, y: number, z: number): boolean; passable(x: number, y: number, z: number): boolean },
+  records: readonly { x: number; y: number; z: number }[],
+  from: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } | null {
+  let best: { x: number; y: number; z: number } | null = null;
+  let least = Infinity;
+  for (let x = from.x - 6; x <= from.x + 6; x++) {
+    for (let z = from.z - 6; z <= from.z + 6; z++) {
+      for (let y = from.y + 1; y >= from.y - 3; y--) {
+        const far = Math.hypot(x - from.x, z - from.z) + Math.abs(y - from.y);
+        if (far >= least || !world.solid(x, y - 1, z) || !world.passable(x, y, z) || !world.passable(x, y + 1, z)) continue;
+        if (records.some((r) => r.x === x && r.y === y - 1 && r.z === z)) continue;
+        best = { x, y, z };
+        least = far;
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * Remove the temporary blocks: everything within reach first, then the tower the bot stands on, block
  * by block down to the ground, then the ones elsewhere (on foot, or with a new tower next to them).
@@ -172,6 +195,8 @@ export async function cleanupScaffolds(
   // walking to it and digging it are counted apart: one out of reach from up here may be easy from below
   const walks = new Map<ScaffoldRecord, number>();
   const digs = new Map<ScaffoldRecord, number>();
+  const backs = new Map<ScaffoldRecord, number>();
+  const began = tracker.count;
   let secondLook = false;
   const failed: ScaffoldRecord[] = [];
   let digsSinceSweep = 0;
@@ -231,13 +256,27 @@ export async function cleanupScaffolds(
     if (!tracker.count) continue;
 
     const creative = isCreativeMode(bot);
+    // On a bridge of its own high up: back to the building first. It dug the way back away and sat on the last
+    // block, and with every new bridge it laid from there it had more to take away.
+    const own = creative ? undefined : tracker.records.find((r) => underFeet(r) && bot.entity.position.y - r.y < 1.3);
+    if (own && fallBelow(own) > 4 && (backs.get(own) ?? 0) < 2) {
+      backs.set(own, (backs.get(own) ?? 0) + 1);
+      const firm = firmGround(towerWorld(instance, tracker), tracker.records, bot.entity.position.offset(0, 0.2, 0).floored());
+      if (firm) {
+        const go = (movement?: typeof NO_TRACES) => pathNear(instance, firm.x + 0.5, firm.y, firm.z + 0.5, 0.35, token, { clearGoal: true, timeoutMs: 7_000, guess: true, movement });
+        await go(NO_TRACES);
+        if (underFeet(own)) await go();
+        continue;
+      }
+    }
     const next = nextToClear(tracker.records, bot.entity.position, reach, fallBelow, creative ? 99 : 4);
     const rec =
       next ?? [...tracker.records].sort((a, b) => underFeet(a) - underFeet(b) || dist3(bot, a.x + 0.5, a.y, a.z + 0.5) - dist3(bot, b.x + 0.5, b.y, b.z + 0.5))[0]!;
     const tries = next ? digs : walks;
     const n = (tries.get(rec) ?? 0) + 1;
     tries.set(rec, n);
-    if (n > 3) {
+    // (whoever lays more and more of them to get to the last one does not come to an end)
+    if (n > 3 || (!next && cleared + failed.length + tracker.count > began + 40)) {
       giveUp(rec);
       continue;
     }
@@ -246,7 +285,7 @@ export async function cleanupScaffolds(
       if (!next && underFeet(rec)) {
         // nothing else left to go to: step off it
         await stepAside(instance, token, pos);
-        if (underFeet(rec)) await pathNear(instance, rec.x + 3.5, rec.y - fallBelow(rec) + 1, rec.z + 0.5, 1.5, token, { clearGoal: true, timeoutMs: 9_000 });
+        if (underFeet(rec)) await pathNear(instance, rec.x + 3.5, rec.y - fallBelow(rec) + 1, rec.z + 0.5, 1.5, token, { clearGoal: true, timeoutMs: 9_000, movement: NO_TRACES });
         continue;
       }
       if (!next) {

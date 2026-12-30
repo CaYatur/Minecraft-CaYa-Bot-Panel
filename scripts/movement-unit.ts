@@ -2,19 +2,21 @@
  * Pure movement and MLG decisions. No Minecraft server.
  * These numbers are the current fall, parkour, door, and look rules.
  */
-import { EventEmitter } from "node:events";
 import { installWaterMovementAssist, liftToSurface, slowDiggingAfloat, swimAtSurface } from "../server/src/modules/movement/water";
 import { holdAgainstCurrent } from "../server/src/modules/movement/current";
 import { underRoof, wayToAir } from "../server/src/modules/survival/air";
-import { installDoorMovementAssist, isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
+import { awaitsDoor, installDoorMovementAssist, noteAsked, isWoodenOpenableBlock, patchMovementsForDoors } from "../server/src/modules/movement/doors";
+import { EventEmitter } from "node:events";
+import { installOwnAir } from "../server/src/core/libraryFixes";
+import { climbOpenHatches } from "../server/src/core/oldDoors";
 import { PlayerTrail } from "../server/src/modules/movement/trail";
 import { entityLookPoint } from "../server/src/modules/movement/look";
-import { limitReturnPos, stopMovement } from "../server/src/modules/movement";
+import { limitReturnPos, sparePainfulDrops, stopMovement } from "../server/src/modules/movement";
 import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
 import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
 import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, pruneThroughFloor, putBackRoom, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
 import { installHatchAssist, passedCells } from "../server/src/modules/movement/hatches";
-import { aimOntoLadders, installLadderAssist, plateToMount } from "../server/src/modules/movement/ladders";
+import { aimOntoLadders, installLadderAssist, mustCling, offTheEdge, plateToMount, slidesDown } from "../server/src/modules/movement/ladders";
 import { SurvivalService } from "../server/src/modules/survival";
 import { goals } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -168,6 +170,49 @@ async function shafts() {
   const cut = [step(0, 65, 0)];
   aimOntoLadders(cut, [step(0, 64, 0), cut[0]!], "0,64,1", at as never);
   assert("a bot that climbs already is not turned round", cut[0]!.x < 0.3);
+  const shut = cells({ "0,64,0": rung, "0,65,0": rung, "0,66,0": ["oak_trapdoor", { facing: "west", half: "top", open: false, powered: false, waterlogged: false }] });
+  const through = [step(0, 65, 0), step(0, 66, 0), step(1, 67, 0)];
+  aimOntoLadders(through, through.slice(), "0,64,0", shut as never);
+  assert("on the way up through a shut hatch the bot does not aim at its top", through[1]!.y === 66 && through[1]!.x === 0.5 && through[0]!.y === 66);
+  const old = require("prismarine-block")("1.12.2");
+  const hatchOver = (data: number) => {
+    const world = { getBlock: (p: Vec3) => Object.assign(new old(p.y === 60 ? 96 : 65, 1, p.y === 60 ? data : 5), { position: p }) };
+    let seen = 0;
+    const physics = { simulatePlayer: (_: unknown, w: typeof world) => void (seen = w.getBlock(new Vec3(0, 60, 0)).type) };
+    climbOpenHatches(physics as never, 65);
+    physics.simulatePlayer({}, world);
+    return seen;
+  };
+  assert("on 1.12 an open hatch over a ladder is climbed when it faces the same way", hatchOver(7) === 65 && hatchOver(3) === 96 && hatchOver(6) === 96);
+  const below = step(0, 64, 0);
+  const open = (isOpen: boolean) => cells({ "0,65,0": rung, "0,66,0": ["oak_trapdoor", { facing: "west", half: "top", open: isOpen, powered: false, waterlogged: false }] }) as never;
+  const edge = offTheEdge(open(true), new Vec3(0.3, 67, 0.5), true, below);
+  assert("off the edge of the hatch that opened under it the bot steps to the middle", edge !== null && edge[0] > 0.19 && edge[1] === 0 && !offTheEdge(open(false), new Vec3(0.3, 67, 0.5), true, below) && !offTheEdge(open(true), new Vec3(0.3, 67, 0.5), true, step(1, 67, 0)));
+  const dig = { ...below, toBreak: [{}] } as never;
+  assert("digging from a ladder the bot holds on to it", mustCling(open(true), new Vec3(0.5, 65.9, 0.5), false, dig) && !mustCling(open(true), new Vec3(0.5, 65.9, 0.5), false, below) && !mustCling(open(true), new Vec3(1.5, 65.9, 0.5), false, dig));
+  assert("and there it lets itself fall", offTheEdge(open(true), new Vec3(0.5125, 67, 0.5), true, below)?.join() === "0,0" && offTheEdge(open(true), new Vec3(0.46, 67, 0.5), true, below)?.[0]! > 0.03);
+  let state = 5;
+  const slow = { blockAt: () => ({ stateId: state }) } as never;
+  noteAsked(slow, { x: 1, y: 2, z: 3 }, 1000);
+  const waits = [awaitsDoor(slow, 1400).join(), awaitsDoor(slow, 2600).join()];
+  noteAsked(slow, { x: 1, y: 2, z: 3 }, 3000);
+  state = 6;
+  assert("a hatch is not clicked again before the server has answered", waits[0] === "1,2,3" && waits[1] === "" && awaitsDoor(slow, 3100).length === 0);
+  assert("straight down a ladder no key is held", slidesDown(shut as never, new Vec3(0.49, 65.6, 0.5), false, below) && !slidesDown(shut as never, new Vec3(0.49, 65.6, 0.5), true, below));
+  assert("up a ladder, off it, and from its rim the walker goes on", !slidesDown(shut as never, new Vec3(0.49, 64.2, 0.5), false, step(0, 65, 0)) && !slidesDown(shut as never, new Vec3(0.49, 65.2, 0.5), false, step(1, 64, 0)) && !slidesDown(shut as never, new Vec3(0.9, 65.2, 0.5), false, below));
+  const client = new EventEmitter();
+  const diver = { entity: { id: 7 }, _client: client, oxygenLevel: undefined as number | undefined };
+  client.on("entity_metadata", (p: { air: number }) => (diver.oxygenLevel = p.air));
+  installOwnAir(diver);
+  const heard = [[9, 3], [7, 12], [9, 0]].map(([entityId, air]) => (client.emit("entity_metadata", { entityId, air }), diver.oxygenLevel));
+  client.emit("respawn");
+  assert("the air of others is not the bot's own, and a new body has all of it", heard.join() === ",12,12" && diver.oxygenLevel === 20);
+  const drops = (liquid: boolean, health = 20) => {
+    const m = { getNeighbors: () => [61, 57, 53].map((y) => Object.assign(new Vec3(1, y, 0), { cost: 1 })), getBlock: () => ({ liquid }) };
+    sparePainfulDrops(m, () => health);
+    return m.getNeighbors(new Vec3(0, 60, 0) as never).map((s) => s.cost).join();
+  };
+  assert("a fall that hurts costs a detour, one of three blocks or into water does not", drops(false) === "1,1,17" && drops(true) === "1,1,1" && drops(false, 10) === "1,1,33", drops(false));
   const up = step(1, 68, 0);
   const press = (y: number, ground: boolean, to = up) => plateToMount(at as never, new Vec3(0.4875, y, 0.5), ground, to)?.join();
   assert("off the top of a ladder a block higher the bot climbs onto the plate first", press(66.3, false) === "-1,0" && press(67.05, false) === "-1,0");
@@ -634,6 +679,21 @@ async function main() {
         return gaveUp;
       };
       assert("beside a shut door it takes its time, but not for ever", beside("oak_door", 60) === 0 && beside("oak_door", 130) === 1);
+      {
+        const was = planned;
+        plan(way, { status: "noPath" });
+        plan(way);
+        Object.assign(bot, { blockAt: () => ({ name: "oak_trapdoor", stateId: 5 }) });
+        noteAsked(bot as never, { x: 0, y: 63, z: 0 });
+        ticks(40);
+        const waited = planned - was;
+        Object.assign(bot, { blockAt: () => ({ name: "air", boundingBox: "empty", stateId: 6 }) });
+        ticks(8);
+        const opened = planned - was;
+        ticks(6);
+        assert("the time for a step begins when the clicked hatch is open", waited === 0 && opened === 0 && planned - was === 1);
+        planned = was;
+      }
       assert("a trapdoor nearby is no reason to wait", beside("oak_trapdoor", 16) === 1);
       const refuse = (n: number) => {
         plan(way, { status: "noPath" });

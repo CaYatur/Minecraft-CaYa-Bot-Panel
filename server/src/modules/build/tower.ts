@@ -328,6 +328,25 @@ export function towerWorld(instance: BotInstance, scaffolds: ScaffoldTracker): T
 }
 
 /** Get within reach of a block that no standing place reaches. False when it could not. */
+/** How far the bot falls when the block it stands on goes. */
+export function fallBelow(world: Pick<TowerWorld, "solid">, block: Cell): number {
+  let deep = 1;
+  while (deep < 32 && !world.solid(block.x, block.y - deep, block.z)) deep++;
+  return deep;
+}
+
+/** Places for a tower the bot did not get to: with every block nearby it searched for a way there again. */
+const noWayTo = new WeakMap<BotInstance, Map<string, number>>();
+const NO_WAY_MS = 45_000;
+
+/** The rest of the build stands: what was out of reach may have a way now. */
+export const forgetNoWay = (instance: BotInstance) => void noWayTo.delete(instance);
+
+/** Up to three places to try now. */
+export function placesToTry(spots: readonly TowerSpot[], missed: ReadonlyMap<string, number> | undefined, now: number): TowerSpot[] {
+  return spots.filter((s) => (missed?.get(cellKey({ x: s.x, y: s.groundY, z: s.z })) ?? 0) <= now).slice(0, 3);
+}
+
 export async function towerToward(
   instance: BotInstance,
   target: Cell,
@@ -343,7 +362,9 @@ export async function towerToward(
   const cfg = instance.config.movement;
   if (!bot?.entity || cfg.allowPlace === false) return false;
   let short = false;
-  for (const spot of towerSpots(towerWorld(instance, scaffolds), target, bot.entity.position.floored(), 3, sees)) {
+  const missed = noWayTo.get(instance) ?? new Map<string, number>();
+  noWayTo.set(instance, missed);
+  for (const spot of placesToTry(towerSpots(towerWorld(instance, scaffolds), target, bot.entity.position.floored(), 8, sees), missed, Date.now())) {
     if (token.cancelled) throw new Error(token.reason ?? "cancelled");
     const need = spot.footY - spot.groundY;
     if (isCreativeMode(bot)) await creativeEnsureItem(bot, cfg.scaffoldBlocks[0] ?? "dirt", 1);
@@ -353,7 +374,11 @@ export async function towerToward(
     }
     await walkTo(spot.x + 0.5, spot.groundY, spot.z + 0.5);
     const p = bot.entity.position;
-    if (Math.floor(p.x) !== spot.x || Math.floor(p.z) !== spot.z || Math.abs(p.y - spot.groundY) > 0.6) continue;
+    if (Math.floor(p.x) !== spot.x || Math.floor(p.z) !== spot.z || Math.abs(p.y - spot.groundY) > 0.6) {
+      if (missed.size > 200) missed.clear();
+      missed.set(cellKey({ x: spot.x, y: spot.groundY, z: spot.z }), Date.now() + NO_WAY_MS);
+      continue;
+    }
     await climb(spot.footY);
     if (bot.entity.position.y >= spot.footY - 0.5) return true;
   }

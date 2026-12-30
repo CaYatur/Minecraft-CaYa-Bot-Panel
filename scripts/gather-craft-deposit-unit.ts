@@ -30,7 +30,7 @@ import { isBurning, isSource, pointOnFluid } from "../server/src/modules/surviva
 import { wayOut } from "../server/src/modules/survival/hazardGuard";
 import { WaterGuardService } from "../server/src/modules/survival/waterGuard";
 import { aimThrow, dropFrom, stepBackFrom, throwDistance } from "../server/src/modules/inventory/drop";
-import { avoidLavaCorners } from "../server/src/modules/movement/lavaCorners";
+import { avoidDeepCorners, avoidLavaCorners } from "../server/src/modules/movement/lavaCorners";
 import { alreadyTried, countPlayerItemsInWindow } from "../server/src/modules/inventory/chestOps";
 import { pickChestSpot } from "../server/src/modules/inventory/autoStorage";
 import { isLogName, isPartOfHouse } from "../server/src/modules/gather/trees";
@@ -505,6 +505,13 @@ for (const version of ["1.8.8", "1.12.2", "1.21.11"]) {
   const wallAndLava = corner({ "1,63,0": "lava", "0,64,1": "stone" });
   assert("no slanting step between a wall and lava", wallAndLava.length === 1 && wallAndLava[0]!.cost === 1);
   assert("past open lava it costs more, on firm ground nothing", corner({ "1,63,0": "lava" })[0]!.cost > 20 && corner({ "0,64,1": "stone" })[0]!.cost === 1.4);
+  const deepCorner = (open: Record<string, string>, y = 64) => {
+    const steps = [{ x: 1, y, z: 1, cost: 1.4 }, { x: 1, y: 64, z: 0, cost: 1 }];
+    avoidDeepCorners({ getBlock: (n, dx, dy, dz) => { const name = open[`${n.x + dx},${n.z + dz}`] ?? "floor"; const at = n.y + dy; return { name, physical: name === "wall" ? at < 67 : name === "floor" ? at < 64 : name === "step" ? at < 62 : false, height: at + 1 }; } }, { x: 0, y: 64, z: 0 }, steps);
+    return steps.length;
+  };
+  assert("no slanting step between a wall and the deep", deepCorner({ "1,0": "air", "0,1": "wall" }) === 1 && deepCorner({ "1,0": "wall", "0,1": "air" }) === 1);
+  assert("but past two open sides, above a low floor, or up a block", deepCorner({ "1,0": "air", "0,1": "air" }) === 2 && deepCorner({ "1,0": "step", "0,1": "wall" }) === 2 && deepCorner({ "1,0": "air", "0,1": "wall" }, 65) === 2);
   assert("a buried ore has no open side", !hasOpenSide(world({}), p) && hasOpenSide(world({ "0,-1,0": "air" }), p));
   assert("ore names, old ones too", oreVariants("minecraft:deepslate_iron_ore").join() === "iron_ore,deepslate_iron_ore" && oreVariants("quartz").includes("quartz_ore") && oreVariants("redstone").includes("lit_redstone_ore") && oreInventoryNames("raw_iron").has("raw_iron"));
   assert("fuel lasts as long as in the game", burns("coal") === 8 && burns("charcoal") === 8 && burns("oak_planks") === 1.5 && burns("stick") === 0.5 && burns("beef") === 0);

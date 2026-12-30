@@ -61,8 +61,34 @@ export function readDroppedItem(entity: EntityLike, parse: (raw: unknown) => unk
   }
 }
 
+type AirBot = {
+  entity?: { id?: number };
+  oxygenLevel?: number;
+  _client?: { prependListener?(e: string, f: (p: { entityId: number }) => void): unknown; on(e: string, f: () => void): unknown };
+};
+
+/** The library takes the air of every creature in sight for the bot's own: a squid on land, a friend under water. */
+export function installOwnAir(bot: AirBot): void {
+  const client = bot._client;
+  if (!client?.prependListener) return;
+  let own = true;
+  let air = bot.oxygenLevel;
+  Object.defineProperty(bot, "oxygenLevel", {
+    configurable: true,
+    enumerable: true,
+    get: () => air,
+    set: (level: number) => {
+      if (own) air = level;
+    }
+  });
+  client.prependListener("entity_metadata", (p) => (own = p.entityId === bot.entity?.id));
+  // a new body has all its air, and the server does not mention it
+  client.on("respawn", () => (air = air === undefined ? air : 20));
+}
+
 export function installLibraryFixes(bot: Bot): void {
   installSearchBudget();
+  installOwnAir(bot as unknown as AirBot);
   const b = bot as unknown as {
     registry: unknown;
     entity?: object;

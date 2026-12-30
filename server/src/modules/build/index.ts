@@ -31,7 +31,7 @@ import {
   type SchematicBlock
 } from "./types";
 import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
-import { cellKey, isShutIn, towerWorld } from "./tower";
+import { cellKey, forgetNoWay, isShutIn, towerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 /**
@@ -2228,6 +2228,7 @@ export class BuildService {
         owe(needLedger, job);
         this.runtime.failed = Math.max(0, this.runtime.failed - 1);
       }
+      forgetNoWay(instance);
       return jobs.length > 0;
     };
 

@@ -1,4 +1,4 @@
-import { avoidLavaCorners } from "./lavaCorners";
+import { avoidDeepCorners, avoidLavaCorners } from "./lavaCorners";
 import type { Bot } from "mineflayer";
 import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
 import type { Entity } from "prismarine-entity";
@@ -472,6 +472,7 @@ export function patchMovementsForTurningLadders(movements: unknown) {
     pruneJumpsIntoWater(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => { liquid?: boolean; safe?: boolean } }, node, neighbors);
     if (m.bot) pruneJumpsThroughWebs(m.bot, node, neighbors);
     avoidLavaCorners(m as unknown as Parameters<typeof avoidLavaCorners>[0], node, neighbors);
+    avoidDeepCorners(m as unknown as Parameters<typeof avoidDeepCorners>[0], node, neighbors);
     preferFirmFooting(m as unknown as { getBlock: (n: PathNode, dx: number, dy: number, dz: number) => CellInfo & { name?: string } }, node, neighbors);
     pruneVineHops(m as unknown as Parameters<typeof pruneVineHops>[0], node, neighbors);
     const goal = m.bot?.pathfinder?.goal as { isEnd(cell: unknown): boolean } | null | undefined;

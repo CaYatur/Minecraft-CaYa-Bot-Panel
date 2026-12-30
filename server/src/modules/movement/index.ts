@@ -1,4 +1,5 @@
 import { installPathToolChoice } from "../../core/toolChoice";
+import { isCreativeMode } from "../build/creative";
 import type { Bot } from "mineflayer";
 import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
 import type { Block } from "prismarine-block";
@@ -211,6 +212,8 @@ export interface EnsureMovementOpts {
   allowSprintNow?: boolean;
   /** true/false overrides config; omit to use config.allowParkour */
   parkour?: boolean;
+  /** a fall that hurts costs a detour: for work with many ways up and down, where nobody is in a hurry */
+  gentle?: boolean;
   /** takip for canDig kapatılır (başkasının parkurunu/haritasını kazmasın) */
   canDig?: boolean;
   /** kapı ve çit kapılarını kırmak yerine aç */
@@ -252,6 +255,23 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
     /* */
   }
   return bot;
+}
+
+/** Steps of detour that half a heart is worth in full health; the weaker the bot, the more. */
+const STEPS_PER_HP = 4;
+
+/** To the route finder a drop of seven blocks is a step like any other; a building bot came down that way again and again, until it died. */
+export function sparePainfulDrops(m: { getNeighbors(from: Vec3): Array<Vec3 & { cost: number }>; getBlock(at: Vec3, dx: number, dy: number, dz: number): { liquid?: boolean } }, health: () => number = () => 20): void {
+  const steps = m.getNeighbors.bind(m);
+  m.getNeighbors = (from) => {
+    const list = steps(from);
+    const each = STEPS_PER_HP * (20 / Math.min(20, Math.max(1, health())));
+    for (const to of list) {
+      const hurts = from.y - to.y - 3;
+      if (hurts > 0 && !m.getBlock(to, 0, 0, 0).liquid && !m.getBlock(to, 0, -1, 0).liquid) to.cost += hurts * each;
+    }
+    return list;
+  };
 }
 
 /** The moves a route may be made of. */
@@ -379,6 +399,7 @@ function walkingRules(instance: BotInstance, bot: Bot, opts?: EnsureMovementOpts
   }
 
   patchMovementsForTurningLadders(movements);
+  if (opts?.gentle && !isCreativeMode(bot)) sparePainfulDrops(movements as unknown as Parameters<typeof sparePainfulDrops>[0], () => bot.health ?? 20);
   return movements;
 }
 

@@ -29,11 +29,17 @@ const AWAY: Record<string, readonly [x: number, z: number]> = { north: [0, -1], 
 export function aimOntoLadders(path: LadderStep[], whole: LadderStep[], start: string, at: Look): void {
   for (const step of path) {
     const [x, y, z] = cellOf(step.hash);
-    if (at(x, y, z)?.name !== "ladder") continue;
+    const own = at(x, y, z);
+    if (own?.name !== "ladder" && !own?.name.endsWith("trapdoor")) continue;
     const i = whole.indexOf(step);
     const from = i > 0 ? whole[i - 1]!.hash : i === 0 ? start : "";
     if (!from) continue;
     const [fx, fy, fz] = cellOf(from);
+    if (own.name !== "ladder") {
+      // a shut hatch on the way up: nobody comes to stand on it, it is open by then
+      if (fx === x && fz === z && fy < y) Object.assign(step, { x: x + 0.5, y, z: z + 0.5 });
+      continue;
+    }
     if ((fx === x && fz === z) || at(fx, fy, fz)?.name === "ladder" || at(fx, fy - 1, fz)?.name === "ladder") continue;
     step.x = x + 0.5;
     step.z = z + 0.5;
@@ -68,6 +74,37 @@ export function plateToMount(at: Look, p: Vec3, onGround: boolean, step: LadderS
   return top.plate;
 }
 
+/**
+ * Straight down a ladder there is nothing to press. The walker pushed on toward the middle it was a hundredth of a
+ * block past, against the plate, and that is how one climbs: in a narrow shaft it bobbed there for seconds.
+ */
+export function slidesDown(at: Look, p: Vec3, onGround: boolean, step: LadderStep): boolean {
+  if (onGround || step.toBreak.length || step.toPlace.length) return false;
+  const [sx, sy, sz] = cellOf(step.hash);
+  if (Math.floor(p.x) !== sx || Math.floor(p.z) !== sz || sy >= Math.floor(p.y)) return false;
+  if (Math.abs(p.x - sx - 0.5) > 0.2 || Math.abs(p.z - sz - 0.5) > 0.2) return false;
+  return at(sx, Math.floor(p.y), sz)?.name === "ladder" || at(sx, Math.floor(p.y) - 1, sz)?.name === "ladder";
+}
+
+/** The way leads straight down, and the bot stands on the thin edge of a ladder or of the hatch that opened under it: the way to the middle; 0, 0 = there it is.
+ * With the ladder on one side and the open hatch on the other there is a hand's breadth of air more than the bot is wide. */
+export function offTheEdge(at: Look, p: Vec3, onGround: boolean, step: LadderStep): readonly [number, number] | null {
+  if (!onGround || step.toBreak.length || step.toPlace.length) return null;
+  const [sx, sy, sz] = cellOf(step.hash);
+  const y = Math.floor(p.y - 0.01);
+  if (Math.floor(p.x) !== sx || Math.floor(p.z) !== sz || sy > y) return null;
+  const under = at(sx, y, sz);
+  if (under?.name !== "ladder" && !(under?.name.endsWith("trapdoor") && String(propsOf(under).open) === "true")) return null;
+  const way = [sx + 0.5 - p.x, sz + 0.5 - p.z] as const;
+  return Math.max(Math.abs(way[0]), Math.abs(way[1])) < 0.013 ? [0, 0] : way;
+}
+
+/** On a ladder without a key, about to dig or to build from there: it would slide down, and off its lower end. */
+export function mustCling(at: Look, p: Vec3, onGround: boolean, step: LadderStep): boolean {
+  if (onGround || !step.toBreak.length || step.toPlace.length) return false;
+  return at(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))?.name === "ladder";
+}
+
 const installed = new WeakSet<Bot>();
 
 export function installLadderAssist(bot: Bot): void {
@@ -83,11 +120,20 @@ export function installLadderAssist(bot: Bot): void {
     path = [];
   };
   for (const ev of ["path_reset", "path_stop", "goal_updated", "goal_reached"]) bot.on(ev as never, over as never);
+  let clings = false;
   bot.on("physicsTick", () => {
     const step = path[0];
     const e = bot.entity;
+    const cling = Boolean(step && e && bot.pathfinder?.goal) && !isParkourLocked(bot) && mustCling(at, e.position, e.onGround, step!) && !(["forward", "back", "jump"] as const).some((k) => bot.getControlState(k));
+    if (cling || clings) bot.setControlState("sneak", cling);
+    clings = cling;
     if (!step || !e || !bot.pathfinder?.goal || isParkourLocked(bot)) return;
-    const plate = plateToMount(at, e.position, e.onGround, step);
+    const edge = offTheEdge(at, e.position, e.onGround, step);
+    if (slidesDown(at, e.position, e.onGround, step) || (edge && !edge[0] && !edge[1])) {
+      for (const key of ["forward", "sprint", "jump"] as const) bot.setControlState(key, false);
+      return;
+    }
+    const plate = plateToMount(at, e.position, e.onGround, step) ?? edge;
     if (!plate) return;
     void bot.look(Math.atan2(-plate[0], -plate[1]), 0, true);
     bot.setControlState("jump", false);

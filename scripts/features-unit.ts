@@ -301,6 +301,8 @@ async function main() {
     assert("tool: enchantments count", pickTool(block("dirt"), [diamond, quick], free) === quick);
     assert("tool: the bare hand when nothing is faster", pickTool(block("dirt"), [sword], free) === undefined);
     assert("tool: what is in the hand stays when it is as good", pickTool(block("dirt"), [sword], { ...free, held: sword }) === sword);
+    const dirt = item("dirt");
+    assert("tool: a decorated pot is not broken into bricks", pickTool(block("decorated_pot"), [iron, sword], { ...free, held: iron }) === undefined && pickTool(block("decorated_pot"), [iron, dirt], { ...free, held: iron, bareHand: false }) === dirt);
     assert("tool: none that brings the block in", pickTool(block("iron_ore"), [item("diamond_pickaxe"), iron], { ...free, banned: ["diamond_pickaxe"], mustHarvest: true }) === null);
   }
 

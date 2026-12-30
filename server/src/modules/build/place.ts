@@ -9,7 +9,7 @@ import { isTokenAborted, type TaskToken } from "../../core/TaskQueue";
 import { ensureMovement, resetSearchBudget, SEARCH_BUDGETS, setSearchBudget, type EnsureMovementOpts } from "../movement";
 import { holdAgainstCurrent } from "../movement/current";
 import { isClickingDoor } from "../movement/doors";
-import { isParkourLocked } from "../movement/parkour";
+import { isAirborne, isParkourLocked } from "../movement/parkour";
 import { cutPathAtDrop } from "../movement/trail";
 import {
   dist3,
@@ -31,7 +31,8 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, type Cell, type Sees, type TowerWorld } from "./tower";
+import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
+import { climbOut } from "./rungs";
 import { v3 } from "./vec3util";
 
 
@@ -129,12 +130,44 @@ function equipSafe(bot: Bot, item: Parameters<Bot["equip"]>[0], token: TaskToken
 }
 
 
+/** A drop this deep hurts for certain. */
+const DEEP = 4;
+
+/** How far down the next floor is below a cell; water counts as one. */
+function dropBelow(bot: Bot, x: number, y: number, z: number): number {
+  for (let deep = 1; deep <= 24; deep++) {
+    const b = bot.blockAt(v3(x, y - deep, z));
+    if (!b || b.boundingBox === "block" || b.name === "water") return deep;
+  }
+  return 25;
+}
+
+/**
+ * Is it this block alone that keeps the bot from a deep fall? It may stand on it with no more than the edge
+ * of its feet, its middle over the air beside it: such a block was cleared away as if nobody stood there.
+ */
+export function carriesAlone(bot: Bot, block: Cell): boolean {
+  const p = bot.entity?.position;
+  if (!p || !bot.entity.onGround || isCreativeMode(bot)) return false;
+  const y = Math.floor(p.y - 0.01);
+  if (block.y !== y) return false;
+  let carries = false;
+  for (let x = Math.floor(p.x - 0.299); x <= Math.floor(p.x + 0.299); x++) {
+    for (let z = Math.floor(p.z - 0.299); z <= Math.floor(p.z + 0.299); z++) {
+      if (x === block.x && z === block.z) carries = true;
+      else if (bot.blockAt(v3(x, y, z))?.boundingBox === "block") return false;
+    }
+  }
+  return carries && dropBelow(bot, block.x, block.y, block.z) > DEEP;
+}
+
 /**
  * Dig that honors cancel: polls token and calls stopDigging so Stop/Reset
  * cannot hang forever inside `await bot.dig()` (Paper 1.21.x hang report).
  */
 export async function digCancelable(bot: Bot, block: Block, token: TaskToken): Promise<void> {
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  if (block.position && carriesAlone(bot, block.position)) throw new Error("The bot stands on it, high up");
   let settled = false;
   let digErr: unknown = null;
   const letGo = holdAgainstCurrent(bot);
@@ -185,6 +218,12 @@ export function partOfBuild(bot: Bot, block: { name?: string; position?: { x: nu
   return Boolean(planned) && planned === nameOf(bot, block as Block);
 }
 
+/** How deep a bot jumps down that has all the time in the world: weak it goes the way that costs nothing. */
+export const gentleDrop = (health: number): number => 3 + Math.max(0, Math.min(4, Math.floor((health - 12) / 2)));
+
+/** How long the wider search may take for a place that is only a guess. */
+const GUESS_MS = 1_500;
+
 export async function pathNear(
   instance: BotInstance,
   x: number,
@@ -197,13 +236,21 @@ export async function pathNear(
     timeoutMs?: number;
     onTick?: () => void | Promise<void>;
     movement?: EnsureMovementOpts;
+    /** nobody knows whether there is a way: without one nearby the next place is tried, not every way round */
+    guess?: boolean;
   }
 ) {
-  ensureMovement(rawOf(instance), opts?.movement);
+  ensureMovement(rawOf(instance), { ...opts?.movement, gentle: true });
   const bot = instance.bot!;
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
   const structure = planOf(bot);
   let digOut = false;
+  let widenedAt = 0;
+  // no jump down that a weak bot pays for, as long as there is any other way
+  const steps = (bot.pathfinder as unknown as { movements?: { maxDropDown: number } }).movements;
+  const deepest = steps?.maxDropDown ?? 0;
+  const spares = Boolean(steps) && !isCreativeMode(bot) && gentleDrop(bot.health ?? 20) < deepest;
+  if (spares) steps!.maxDropDown = gentleDrop(bot.health ?? 20);
   if (structure) {
     const movements = (bot.pathfinder as unknown as { movements?: { exclusionAreasBreak: Array<(b: Block) => number> } }).movements;
     movements?.exclusionAreasBreak.push((b) => (!digOut && partOfBuild(bot, b) ? 100 : 0));
@@ -224,6 +271,7 @@ export async function pathNear(
   let noPath = false;
   let lastBest = dist3(bot, x, y, z);
   let lastProgressAt = Date.now();
+  let nearAt = 0;
   // The route finder calls it reached when its feet are in the cell, also on a carpet almost a block lower.
   let reached = false;
   const onReached = (which: unknown) => {
@@ -241,6 +289,7 @@ export async function pathNear(
       if (budget < SEARCH_BUDGETS.length - 1) {
         if (r.path) r.path.length = 0;
         budget++;
+        widenedAt ||= Date.now();
         setSearchBudget(bot, budget);
         setImmediate(() => {
           if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
@@ -256,6 +305,14 @@ export async function pathNear(
         });
         return;
       }
+      if (spares && steps!.maxDropDown < deepest) {
+        steps!.maxDropDown = deepest;
+        if (r.path) r.path.length = 0;
+        setImmediate(() => {
+          if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
+        });
+        return;
+      }
       noPath = true;
     }
   };
@@ -265,7 +322,7 @@ export async function pathNear(
   try {
     while (!token.cancelled && inTime()) {
       if (token.cancelled) break;
-      if (noPath) break;
+      if (noPath || (opts?.guess && widenedAt && !way && Date.now() - widenedAt > GUESS_MS)) break;
       if (handUser(bot) === "eat") {
         // nobody runs while eating, and some servers look at that
         const since = Date.now();
@@ -276,7 +333,10 @@ export async function pathNear(
         if (!token.cancelled) bot.pathfinder.setGoal(goal);
       }
       const d = dist3(bot, x, y, z);
-      if (d <= range + 0.55 || reached) break;
+      if (d <= range + 0.55 || reached) {
+        // in the middle of a jump the keys stay as they are: let go of, it comes down beside the roof
+        if (!isAirborne(bot) || Date.now() - (nearAt ||= Date.now()) > 700) break;
+      } else nearAt = 0;
       const left = way ? (way as unknown[]).length : Infinity;
       if (left < fewest) {
         fewest = left;
@@ -314,6 +374,7 @@ export async function pathNear(
     }
   }
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+  if (range < 1 && opts?.clearGoal !== false) await climbOut(bot, { x, y, z }, token);
 }
 
 /**
@@ -698,6 +759,13 @@ function bodyIn(feet: Cell, cell: Cell): boolean {
   return Math.abs(feet.x - cell.x - 0.5) < 0.799 && Math.abs(feet.z - cell.z - 0.5) < 0.799 && feet.y < cell.y + 0.999 && feet.y + 1.8 > cell.y + 0.001;
 }
 
+/** Above the cell, so that whoever opens a hatch in it falls through. */
+export function standsOver(feet: Cell, cell: Cell): boolean {
+  return Math.abs(feet.x - cell.x - 0.5) < 0.8 && Math.abs(feet.z - cell.z - 0.5) < 0.8 && feet.y >= cell.y && feet.y < cell.y + 3;
+}
+
+const opensUnder = (want: Want) => Boolean(want.on) && want.name.endsWith("trapdoor");
+
 /** Nobody can stand in a cell with this block, or wants to. */
 const isSolidName = (bot: Bot, name: string) => bot.registry?.blocksByName[name]?.boundingBox !== "empty" || POURED.test(name) || name === "powder_snow";
 
@@ -709,6 +777,7 @@ function isFree(bot: Bot, cell: Cell): boolean {
 /** The best click with the feet at that place; null when there is none, or when the bot itself is in the way. */
 function seesFrom(bot: Bot, want: Want, rules: ClickRules, feet: Cell = bot.entity.position, ways = waysFor(bot, want), shapes = shapesOf(bot, want.on && want.target)): Click | null {
   if (bodyIn(feet, want.target) && (want.on || isSolidName(bot, want.name))) return null;
+  if (opensUnder(want) && standsOver(feet, want.target)) return null;
   const refused = refusedClicks.get(bot);
   const now = Date.now();
   return bestClick(ways, shapes, eyesAt(bot, feet), { ...rules, not: (way) => Boolean(rules.not?.(way)) || (refused?.get(clickKey(want.target, way, feet)) ?? 0) > now });
@@ -813,7 +882,7 @@ async function comeToClick(
     }
     tried.add(cellKey(stand));
     const [x, z] = [stand.x + 0.5, stand.z + 0.5];
-    await pathNear(instance, x, stand.y, z, 0.35, token, { ...on, timeoutMs: 9_000 });
+    await pathNear(instance, x, stand.y, z, 0.35, token, { ...on, timeoutMs: 9_000, guess: true });
     if (Math.hypot(bot.entity.position.x - x, bot.entity.position.z - z) < 1.3) await stepInto(bot, x, stand.y, z, token);
     else noteStand(instance, target, stand);
   }
@@ -1004,7 +1073,7 @@ async function useBlock(instance: BotInstance, want: Want, item: HeldItem | null
   const bot = instance.bot!;
   await standStill(bot);
   const how = (await comeToClick(instance, want, {}, token, scaffolds, walk)) ?? ((await comeToBlind(instance, want.target, token, scaffolds, walk)) ? "blind" : null);
-  if (!how) return false;
+  if (!how || (opensUnder(want) && standsOver(bot.entity.position, want.target))) return false;
   const { answer, click } = await press(instance, want, item, {}, how, token);
   if (how === "blind" && click) learn(trustIn(instance, "blind"), answer === "changed");
   if (answer === "refused" && click) noteRefused(bot, want, click, how !== "blind");
@@ -1251,6 +1320,7 @@ export async function stepAside(
     const atFeet = bot.blockAt(v3(nx, fy, nz));
     const atHead = bot.blockAt(v3(nx, fy + 1, nz));
     if (!ground || isReplaceableBlock(ground.name)) continue;
+    if (nx === awayFrom.x && nz === awayFrom.z && fy - 1 - down === awayFrom.y) continue; // that is the one to get off
     if (atFeet && !isReplaceableBlock(atFeet.name)) continue;
     if (atHead && !isReplaceableBlock(atHead.name)) continue;
 
@@ -1332,6 +1402,8 @@ export async function clearBlockAt(
     await pathNear(instance, tx, target.y, tz, PATH_RANGE, token);
   }
   if (token.cancelled) throw new Error(token.reason ?? "cancelled");
+
+  if (carriesAlone(bot, target) && (opts?.skipPath || !(await stepAside(instance, token, target)) || carriesAlone(bot, target))) return false;
 
   const live = bot.blockAt(target);
   if (!live || (isReplaceableBlock(live.name) && !isDeepSnow(live))) return true;
@@ -1483,9 +1555,22 @@ export async function closeOpened(
   }
 }
 
+/** Is there a floor under the whole way of the last step? The walk to that place may have ended before its bridge did. */
+export function firmStep(from: Cell, to: Cell, drop: (x: number, z: number) => number): boolean {
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 0.2));
+  for (let i = 1; i <= steps; i++) {
+    const x = from.x + ((to.x - from.x) * i) / steps;
+    const z = from.z + ((to.z - from.z) * i) / steps;
+    if (drop(Math.floor(x), Math.floor(z)) > DEEP) return false;
+  }
+  return true;
+}
+
 /** The last step into a cell next to the bot; the walk ends just short of it. */
 async function stepInto(bot: Bot, x: number, y: number, z: number, token: TaskToken): Promise<void> {
   const until = Date.now() + 1_000;
+  const level = Math.floor(y + 0.01);
+  if (!isCreativeMode(bot) && !firmStep(bot.entity.position, { x, y, z }, (cx, cz) => (bot.blockAt(v3(cx, level, cz))?.boundingBox === "block" ? 0 : dropBelow(bot, cx, level, cz)))) return;
   try {
     bot.setControlState("sprint", false);
     while (!token.cancelled && Date.now() < until) {
@@ -1516,7 +1601,7 @@ async function towerNear(
     token,
     scaffolds,
     async (x, y, z) => {
-      await pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000 });
+      await pathNear(instance, x, y, z, 0.35, token, { clearGoal: true, timeoutMs: 10_000, guess: true });
       await stepInto(instance.bot!, x, y, z, token);
     },
     (footY) => climbWithScaffold(instance, footY, token, scaffolds),
@@ -1552,7 +1637,8 @@ async function climbDown(instance: BotInstance, token: TaskToken, scaffolds: Sca
   for (;;) {
     await landed(bot);
     const rec = ownTower(bot, scaffolds);
-    if (!rec || !(await takeAway(instance, rec, token, scaffolds))) return down > 0;
+    // what it laid as a bridge high up is no tower: it would come down all the way at once
+    if (!rec || fallBelow(towerWorld(instance, scaffolds), rec) > 3 || !(await takeAway(instance, rec, token, scaffolds))) return down > 0;
     down++;
     await nextTick(bot);
   }
@@ -1645,8 +1731,16 @@ export function guardRoutePlacing(seen: Bot, allowed: (name: string) => boolean,
       const held = bot.heldItem?.name;
       if (!held || !allowed(held)) throw new Error(`${held ?? "nothing"} is not for bridging`);
       const [ref, face] = args;
-      clicked(ref.position.plus(face), held);
-      return place.apply(bot, args);
+      const cell = ref.position.plus(face);
+      clicked(cell, held);
+      await place.apply(bot, args);
+      // The server may still have had the item before in the bot's hand: a ladder hung there in place of the dirt,
+      // and the bot stepped onto the thin edge of it.
+      const now = bot.blockAt(cell);
+      if (!now || allowed(now.name) || isReplaceableBlock(now.name) || now.name === held) return;
+      clicked(cell, now.name);
+      if (bot.canDigBlock(now)) await bot.dig(now, true).catch(() => {});
+      throw new Error(`${now.name} got there`);
     });
   } as Bot["placeBlock"];
   bot.placeBlock = guarded;
