@@ -33,6 +33,7 @@ import {
   isAirborne,
   landed,
   runParkourGoto as parkourGoto,
+  shareWalkingRules,
   tryGapJumpTowardPoint,
   tryJumpAcrossToPlayer,
   tryReplayObservedJump,
@@ -46,6 +47,7 @@ import { digMs, jumpsLeadOn, travelByJumps, type TravelHooks } from "./jumpRunne
 import { canSprint } from "./jumpSolver";
 import { installHatchAssist } from "./hatches";
 import { installLadderAssist } from "./ladders";
+import { installScaffoldingAssist, walkThroughScaffolding } from "./scaffolding";
 import { installStepGuard, keepGoal, vinesOnWall } from "./steps";
 import { installWaterMovementAssist } from "./water";
 import { Patience } from "./patience";
@@ -245,6 +247,7 @@ export function ensureMovement(instance: BotInstance, opts?: EnsureMovementOpts)
   installDoorMovementAssist(bot);
   installHatchAssist(bot);
   installLadderAssist(bot);
+  installScaffoldingAssist(bot);
 
   const movements = walkingRules(instance, bot, opts);
   bot.pathfinder.setMovements(movements);
@@ -307,6 +310,7 @@ function walkingRules(instance: BotInstance, bot: Bot, opts?: EnsureMovementOpts
       return b;
     };
   }
+  walkThroughScaffolding(movements, registry.blocksByName.scaffolding?.id);
   // Magma burns a walking player: go round it when a few blocks of detour do (the fire guard
   // otherwise pulled the bot off its route).
   // (state id lookup: called for every cell the search looks at, a Block object each time was slow)
@@ -402,6 +406,7 @@ function walkingRules(instance: BotInstance, bot: Bot, opts?: EnsureMovementOpts
   if (opts?.gentle && !isCreativeMode(bot)) sparePainfulDrops(movements as unknown as Parameters<typeof sparePainfulDrops>[0], () => bot.health ?? 20);
   return movements;
 }
+shareWalkingRules(walkingRules);
 
 // ---- bridge return limit (issue #16) ----
 

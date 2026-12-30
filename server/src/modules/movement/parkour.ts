@@ -74,28 +74,32 @@ export function unlockParkour(bot: Bot): void {
 
 /** Bots on a course that is to stay as it is: no block broken, none put down. */
 const handsOff = new WeakSet<Bot>();
+/** Bots for which nothing but a deep fall leads on. */
+const deepFalls = new WeakSet<Bot>();
 
-/** circular import yok — parkour kendi Movements kurar */
+type RulesFor = (instance: BotInstance, bot: Bot, opts: { mode: "parkour"; allowSprintNow: boolean; canDig?: false; allowPlace?: false }) => Movements;
+let walkingRules: RulesFor | null = null;
+
+/** Doors, webs, vines, magma: a course is walked by the rules of every other walk. (index.ts hands them over, it imports this file.) */
+export function shareWalkingRules(rules: RulesFor): void {
+  walkingRules = rules;
+}
+
 function ensureParkourBot(instance: BotInstance): Bot {
   const bot = instance.bot;
   if (!bot || instance.status !== "online") throw new Error("Bot offline");
   const anyBot = bot as unknown as { pathfinder?: { setMovements(m: unknown): void; setGoal(g: unknown): void } };
   if (!anyBot.pathfinder) bot.loadPlugin(pathfinder);
+  if (!walkingRules) throw new Error("No walking rules");
   const cfg = instance.config.movement;
-  const movements = new Movements(bot);
   const hands = !handsTied(bot) && !handsOff.has(bot);
-  const placeOk = cfg.allowPlace !== false && hands;
-  movements.canDig = cfg.canDig !== false && hands;
-  movements.allowSprinting = cfg.parkourSprint !== false && cfg.allowSprint !== false;
-  movements.allowParkour = cfg.allowParkour !== false;
-  movements.allow1by1towers = placeOk && Boolean(cfg.allowTower);
-  if (!placeOk) movements.scafoldingBlocks = [];
-  try {
-    (movements as { maxDropDown?: number }).maxDropDown = Math.max(cfg.maxDrop ?? 3, Math.min(8, (cfg.parkourMaxGap ?? 3) + 2));
-  } catch {
-    /* */
-  }
-  patchMovementsForTurningLadders(movements);
+  const movements = walkingRules(instance, bot, {
+    mode: "parkour",
+    allowSprintNow: cfg.parkourSprint !== false && cfg.allowSprint !== false,
+    ...(hands ? {} : { canDig: false, allowPlace: false })
+  });
+  // A course is not left for a deep fall the bot would live through, as long as another way leads on.
+  if (!deepFalls.has(bot)) movements.maxDropDown = Math.max(cfg.maxDrop ?? 3, Math.min(8, (cfg.parkourMaxGap ?? 3) + 2));
   bot.pathfinder.setMovements(movements);
   return bot;
 }
@@ -2859,6 +2863,7 @@ export async function runParkourGoto(
     await overTheCourse(instance, bot, x, y, z, range, token, report, opts);
   } finally {
     handsOff.delete(bot);
+    deepFalls.delete(bot);
   }
 }
 
@@ -2977,9 +2982,15 @@ async function overTheCourse(
         const from = bot.entity.position.clone();
         if (await opts?.route?.(new goals.GoalNear(gx, gy, gz, Math.max(1, range)))) continue;
         if (token.cancelled) break;
+        // the search has seen everything, and from here no jump leads on either
+        const atAnEnd = /^(noPath|path timeout)$/.test(msg) && bot.entity && bot.entity.position.distanceTo(from) < 1;
+        if (atAnEnd && opts?.route && !deepFalls.has(bot)) {
+          deepFalls.add(bot);
+          attempts--;
+          continue;
+        }
         if (handsOff.has(bot)) {
-          // the search has seen everything, and from here no jump leads on either
-          if (/^(noPath|path timeout)$/.test(msg) && bot.entity && bot.entity.position.distanceTo(from) < 1) {
+          if (atAnEnd) {
             handsOff.delete(bot);
             attempts--;
           }

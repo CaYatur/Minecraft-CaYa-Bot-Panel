@@ -1519,6 +1519,15 @@ async function main() {
           if (!broken) throw new Error("Digging aborted");
         },
         stopDigging: () => ends?.(false),
+        activateBlock: async (block: { name: string; position: Vec3 }) => {
+          await null;
+          for (const dy of [-1, 0, 1]) {
+            const half = world.at(block.position.offset(0, dy, 0)) as unknown as { name: string; getProperties(): Record<string, unknown> };
+            if (half.name !== block.name) continue;
+            const props = half.getProperties();
+            change(block.position.offset(0, dy, 0), `${half.name}[${Object.entries({ ...props, open: String(props.open) !== "true" }).map(([k, v]) => `${k}=${v}`).join()}]`);
+          }
+        },
         placeBlock: async (on: { position: Vec3 }, face: Vec3) => {
           if (refused-- > 0) {
             // an anti-cheat took it back and tells nobody
@@ -1636,6 +1645,28 @@ async function main() {
     const down = await across(course, [...meadow, ...plate(-1, 1, -1, -1, 1)], new Vec3(20, 60, 6), { at: [0.5, 0, 0.5], movement: still });
     glance = FAST;
     assert("and goes down where that is the way", down.there === true && down.y < -3, JSON.stringify([down.there, down.x, down.y, down.secs]));
+    // What is in the way on a walk is no end of a course either: doors, webs, vines, scaffolding.
+    const slab3 = (x0: number, x1: number, y = -1) => plate(x0, x1, y, -1, 1);
+    const pads = (len: number, dy = 0) => [...slab3(-5, -1), ...slab3(len, len + 4, dy - 1)];
+    const sides = (len: number): Cell[] => Array.from({ length: len }, (_, x) => [0, 1, 2].flatMap((y) => [[x, y, -2], [x, y, 2]] as Cell[])).flat();
+    const fence = (x: number, high: number, spec: (y: number, z: number) => string | undefined): Cell[] => Array.from({ length: high }, (_, y) => [-1, 0, 1].map((z): Cell => [x, y, z, spec(y, z)])).flat();
+    const ways: [string, Cell[], Vec3][] = [
+      ["door", [...pads(4), ...slab3(0, 3), ...sides(4), ...fence(2, 3, (y, z) => (z || y > 1 ? undefined : `oak_door[half=${y ? "upper" : "lower"},facing=east]`))], new Vec3(6, 64, 0)],
+      ["gate", [...pads(4), ...slab3(0, 3), ...sides(4), ...fence(2, 1, (_, z) => (z ? "oak_fence" : "oak_fence_gate[facing=east]"))], new Vec3(6, 64, 0)],
+      ["web", [...pads(5), ...slab3(0, 4), ...sides(5), ...fence(2, 2, () => "cobweb")], new Vec3(7, 64, 0)],
+      ["vine", [...pads(1, 6), [0, -1, 0], ...tower(0, 0, 0, 5, "vine[east=true]"), ...tower(1, 0, -1, 5)], new Vec3(3, 70, 0)],
+      ["deep fall", [...slab3(-5, 1), ...slab3(5, 9, -7)], new Vec3(7, 58, 0)],
+      ["up scaffolding", [...pads(2, 5), ...slab3(0, 1), ...tower(1, 0, 0, 4, "scaffolding")], new Vec3(4, 69, 0)],
+      ["down scaffolding", [...slab3(-5, 1), ...tower(2, 0, -5, -1, "scaffolding"), ...row(2, 7, -6)], new Vec3(5, 59, 0)]
+    ];
+    const walked = [];
+    for (const [what, cells, to] of ways)
+      for (const [how, task] of [["parkour action", course], ["goto", asked1]] as const)
+        for (const movement of [still, {}]) walked.push({ what: `${what}, ${how}`, ...(await across(task, cells, to, { at: [-3.5, 0, 0.5], movement, secs: 25 })) });
+    assert("the parkour action and a walk get through doors, gates and webs, up vines, up and down scaffolding, and break nothing", walked.every((r) => r.there === true && !r.dug.length && r.secs < 10), JSON.stringify(walked.filter((r) => r.there !== true || r.dug.length || r.secs >= 10)));
+    // the short way is a deep fall, the long one has jumps
+    const either = await across(course, [...slab3(-5, 0), [3, -1, 0], [6, -1, 0], ...slab3(9, 11), ...plate(-8, 14, -9, -3, 3), ...tower(12, 0, -8, -1, "ladder[facing=west]"), ...tower(13, 0, -8, -1)], new Vec3(10, 64, 0), { at: [-3.5, 0, 0.5], movement: still });
+    assert("a course is not left for a deep fall while jumps lead on", either.there === true && either.deepest >= -1, JSON.stringify(either));
     // more than 20 seconds of jumps: the action looks for the rest of the way anew then
     const long = [];
     for (const [back, gap, len] of [[4, 2, 3], [6, 3, 4]] as const) {
