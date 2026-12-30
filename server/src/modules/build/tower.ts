@@ -101,6 +101,16 @@ function room(world: TowerWorld, from: Cell, range = 12): Cell[] | null {
 /** The bot is shut in: a walk from `from` ends before it gets `range` blocks away. */
 export const isShutIn = (world: TowerWorld, from: Cell, range?: number): boolean => room(world, from, range) !== null;
 
+/** Hardly a step to go and a block over the head in each place: only breaking one gets the bot out. `more` = with that block too. */
+export function isBoxedIn(world: TowerWorld, from: Cell, more?: Cell): boolean {
+  const there = (x: number, y: number, z: number) => Boolean(more) && x === more!.x && y === more!.y && z === more!.z;
+  const with1: TowerWorld = more
+    ? { ...world, solid: (x, y, z) => there(x, y, z) || world.solid(x, y, z), passable: (x, y, z) => !there(x, y, z) && world.passable(x, y, z), special: (x, y, z) => !there(x, y, z) && world.special(x, y, z) }
+    : world;
+  const cells = room(with1, from, 5);
+  return cells !== null && cells.length < 4 && cells.every((c) => !with1.passable(c.x, c.y + 2, c.z) && !with1.special(c.x, c.y + 2, c.z));
+}
+
 /** Those of the blocks that stand around a bot that is shut in, the nearest first. */
 export function shutInBy<T extends Cell>(world: TowerWorld, from: Cell, blocks: readonly T[]): T[] {
   const at = new Map(blocks.map((b) => [cellKey(b), b]));

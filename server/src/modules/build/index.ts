@@ -10,7 +10,7 @@ import { JobBoard, nextInLayer, nextMove, orderBlocksPrinter, owe, settle, type 
 import { loadParsedSchematic, materialCounts } from "./library";
 import { holds, isFullCube, isLiquid, isReplaceableBlock, namesMatch, sleep } from "./maneuver";
 import { cellsTakenBack, forgetTakenBack, standStill } from "./click";
-import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
+import { canPlaceFromHere, closeOpened, distToBlock, finishAll, guardRoutePlacing, guardStructure, itemNameForBlock, lookAgain, pathNear, placeBlockAt, placeDist, PLACE_REACH, putSlabsBack, standsThere } from "./place";
 import { cleanupScaffolds, ScaffoldTracker } from "./scaffold";
 import { comesBack } from "./tools";
 import { pickUpAround, type PickUpOptions } from "./drops";
@@ -31,7 +31,7 @@ import {
   type SchematicBlock
 } from "./types";
 import { createTeam, endTeam, findTeam, type BuildTeam } from "./team";
-import { cellKey, forgetNoWay, isShutIn, towerWorld } from "./tower";
+import { cellKey, forgetNoWay, isBoxedIn, isShutIn, towerWorld } from "./tower";
 import { v3 } from "./vec3util";
 
 /**
@@ -1284,6 +1284,7 @@ export class BuildService {
 
       // ---- final verify & repair (the build may have been damaged meanwhile) ----
       this.setPhase("verifying", "verifying structure…");
+      lookAgain(this.scaffolds);
       for (let pass = 0; pass < 2 && !team; pass++) {
         const reopened = this.verifyAll(ctx);
         if (!reopened) break;
@@ -1635,7 +1636,7 @@ export class BuildService {
     if (!team) return this.verifyAll(ctx) ? ctx : null;
     const gone = jobs.filter((j) => {
       const b = team.cells[j.ord]!.state === "done" ? this.instance.bot?.blockAt(v3(j.wx, j.wy, j.wz)) : null;
-      return b && !stands(b, j.name);
+      return b && (!stands(b, j.name) || this.standsTurned(j));
     });
     for (const j of gone) team.mark(this.instance.config.id, j.ord, false, false);
     return gone.length ? this.partOf(ctx, team, gone, true) : null;
@@ -1813,6 +1814,9 @@ export class BuildService {
 
     const markDone = (job: BuildJob, res: "placed" | "skipped" | "failed") => {
       if (job.done) return;
+      // looked at again because it is turned, and no better way was found: it still stands
+      const there = res === "failed" && job.reopened ? instance.bot?.blockAt(v3(job.wx, job.wy, job.wz)) : null;
+      if (there && stands(there, job.name)) res = "skipped";
       if (watchdog.stalls > 0) watchdog.doneSinceStall++;
       board.complete(job, res);
       if (res !== "failed") {
@@ -1966,6 +1970,15 @@ export class BuildService {
       });
     };
 
+    /** The block that takes the bot its last way out, like the one over its head while it stands in a hole, goes in from elsewhere. */
+    const boxesIn = (job: BuildJob): boolean => {
+      const bot = instance.bot;
+      const feet = bot?.entity?.position.offset(0, 0.2, 0).floored();
+      if (!feet || Math.abs(job.wx - feet.x) > 3 || Math.abs(job.wz - feet.z) > 3 || job.wy < feet.y || job.wy > feet.y + 2) return false;
+      if (bot!.registry.blocksByName[job.name]?.boundingBox !== "block" || /_(door|fence_gate|trapdoor)$/.test(job.name)) return false;
+      return isBoxedIn(towerWorld(instance, this.scaffolds), feet, { x: job.wx, y: job.wy, z: job.wz });
+    };
+
     /** Place all open jobs already within reach (spatial query, item-grouped). */
     const placeCluster = async (optsPlace?: { stopFirst?: boolean; maxCluster?: number }): Promise<number> => {
       const bot = instance.bot;
@@ -1982,7 +1995,7 @@ export class BuildService {
       // clicked on. Items change as little as that allows.
       const ring = (job: BuildJob) => Math.round(Math.hypot(job.wx + 0.5 - p.x, job.wz + 0.5 - p.z) / 1.5);
       cands.sort((a, b) => a.wy - b.wy || ring(b) - ring(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      const canPlace = (job: BuildJob) => !shutsIn(job, now) && !hidesCorner(job, now) && canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst);
+      const canPlace = (job: BuildJob) => !shutsIn(job, now) && !hidesCorner(job, now) && canPlaceFromHere(instance, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, !stopFirst) && !boxesIn(job);
       let processed = 0;
       // every block that goes in gives the next ones something to click on
       for (let more = true; more; ) {
@@ -2393,7 +2406,17 @@ export class BuildService {
     if (counter) this.runtime[counter] = Math.max(0, this.runtime[counter] - 1);
   }
 
-  /** Full-structure verification: re-queue every damaged/missing completed cell. */
+  private readonly askedAgain = new WeakSet<BuildJob>();
+
+  /** It looks another way than planned, and placed anew it can come out right. True once for each. */
+  private standsTurned(job: BuildJob): boolean {
+    const bot = this.instance.bot;
+    if (!bot || this.askedAgain.has(job) || !standsThere(bot, { x: job.wx, y: job.wy, z: job.wz }, job.name, job.block.properties, this.scaffolds)?.back) return false;
+    this.askedAgain.add(job);
+    return true;
+  }
+
+  /** Full-structure verification: re-queue every damaged, missing or turned completed cell. */
   private verifyAll(ctx: LoopCtx): number {
     const bot = this.instance.bot;
     if (!bot) return 0;
@@ -2402,7 +2425,7 @@ export class BuildService {
       if (!job.done || job.status === "failed") continue;
       const b = bot.blockAt(v3(job.wx, job.wy, job.wz));
       if (!b) continue; // chunk not loaded — was confirmed at placement time
-      if (!stands(b, job.name)) {
+      if (!stands(b, job.name) || this.standsTurned(job)) {
         this.takeBack(ctx.board, ctx.needLedger, job);
         reopened++;
       }

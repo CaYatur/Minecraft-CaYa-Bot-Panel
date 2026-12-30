@@ -31,7 +31,7 @@ import { creativeEnsureItem, isCreativeMode } from "./creative";
 import { ALL_SIDES, finishBlock, looksInto, materialsLeft, materialsOf, nextStep, pourPoint, read, takesMore, type FinishTools } from "./finish";
 import { allowedBag, equipBestToolForBlock, pickScaffoldItem } from "./tools";
 import type { ScaffoldRecord, ScaffoldTracker } from "./scaffold";
-import { cellKey, findStand, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
+import { cellKey, findStand, isBoxedIn, isShutIn, SHAKY, shutInBy, standsAround, stepsOnto, topOf, towerToward, towerWorld, fallBelow, type Cell, type Sees, type TowerWorld } from "./tower";
 import { climbOut, isLadderTop } from "./rungs";
 import { v3 } from "./vec3util";
 
@@ -288,6 +288,15 @@ export async function pathNear(
       cutPathAtDrop(r.path, Math.min(bot.entity.position.y, y) - 1.5);
     }
     if (r?.status === "noPath" || r?.status === "timeout") {
+      // in a hole with a block of its own over its head: no wider search finds a way out of there
+      if (structure && !digOut && bot.entity && isBoxedIn(towerWorld(instance, structure), bot.entity.position.offset(0, 0.2, 0).floored())) {
+        digOut = true;
+        if (r.path) r.path.length = 0;
+        setImmediate(() => {
+          if (!token.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(goal);
+        });
+        return;
+      }
       if (budget < SEARCH_BUDGETS.length - 1) {
         if (r.path) r.path.length = 0;
         budget++;
@@ -1178,6 +1187,11 @@ async function propUp(instance: BotInstance, target: Vec3, prefer: readonly Offs
 
 /** Cells whose block was taken out once because it stood the wrong way round. */
 const turnedOnce = new WeakMap<ScaffoldTracker, Set<string>>();
+
+/** What still looks another way at the end of the build gets one more try. */
+export function lookAgain(scaffolds: ScaffoldTracker): void {
+  turnedOnce.delete(scaffolds);
+}
 
 /** Digging it gives the block back: deepslate falls apart into cobbled deepslate, a campfire into charcoal. */
 function dropsItself(bot: Bot, block: Block): boolean {

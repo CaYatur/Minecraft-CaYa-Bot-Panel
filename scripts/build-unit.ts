@@ -7,7 +7,7 @@ import * as files from "./build-files";
 import { lastRungs } from "../server/src/modules/build/rungs";
 import { firmGround, nextToClear, ScaffoldTracker } from "../server/src/modules/build/scaffold";
 import { ChestStockIndex } from "../server/src/modules/build/stock";
-import { fallBelow, findStand, isShutIn, placesToTry, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
+import { fallBelow, findStand, isBoxedIn, isShutIn, placesToTry, nearestOnFoot, SHAKY, shutInBy, stepsOnto, towerSpots, towerWorld } from "../server/src/modules/build/tower";
 import { pickUpAround } from "../server/src/modules/build/drops";
 import * as path from "path";
 import { runInThisContext } from "vm";
@@ -125,6 +125,13 @@ function towers() {
   const room: Array<[number, number, number]> = [];
   for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let y = 0; y < 3; y++) if (Math.abs(x) === 3 || Math.abs(z) === 3) room.push([x, y, z]);
   assert("a closed room shuts the bot in", isShutIn(world(room), me));
+  assert("and leaves it room to jump", !isBoxedIn(world(room), me));
+  // one deep, and something over the head: no jump gets it out
+  const shaft: Array<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+  assert("a hole one deep is left with a jump", !isBoxedIn(world(shaft), me));
+  assert("with a block over the head it is not", isBoxedIn(world([...shaft, [0, 2, 0]]), me) && isBoxedIn(world(shaft), me, { x: 0, y: 2, z: 0 }));
+  assert("the last wall shuts it in as well", isBoxedIn(world([...shaft.slice(1), [0, 2, 0]]), me, { x: 1, y: 0, z: 0 }) && !isBoxedIn(world([...shaft.slice(1), [0, 2, 0]]), me));
+  assert("a ladder leads out", !isBoxedIn(world(shaft, [], [[0, 2, 0]]), me));
   const withDoor = room.filter(([x, , z]) => !(x === 3 && z === 0));
   assert("a room with a doorway does not", !isShutIn(world(withDoor), me));
   const ownTower: Array<[number, number, number]> = [[2, 0, 0], [2, 1, 0], [2, 2, 0]];
@@ -504,6 +511,16 @@ async function wholeBuilds() {
     one(3, 1, 3, "carrots")
   ];
   const upright = (name: string, cells: Array<[number, number, number]>) => wall(cells, name).map((b) => ({ ...b, properties: { axis: "y" } }));
+  const row = upright("oak_log", Array.from({ length: 12 }, (_, i) => [i, 0, 0] as [number, number, number]));
+  /** Somebody turns the first log again and again, once the second one stands. */
+  const turnedLater = (w: ReturnType<typeof fakeWorld>, times: number) => {
+    const t = setInterval(() => {
+      if (w.get(0, 64, 0).name !== "oak_log" || w.get(0, 64, 0).getProperties().axis !== "y" || w.get(1, 64, 0).name !== "oak_log") return;
+      w.set(0, 64, 0, "oak_log", { axis: "x" });
+      if (!--times) clearInterval(t);
+    }, 5);
+    t.unref();
+  };
   const beam = upright("deepslate", [[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]]);
   const stairs = ["north", "east", "south", "west"].map((facing, i) => ({ dx: i * 2, dy: 0, dz: 0, name: "oak_stairs", properties: { facing, half: "bottom" } }));
 
@@ -512,6 +529,8 @@ async function wholeBuilds() {
     run(beam, { items: { deepslate: 4, iron_pickaxe: 1 } }).then((t) => assert("a block that cannot stand up stays and is not dug up", t.r.phase === "done" && t.w.stats.dug === 0 && t.wrong.length === 2, `${t.w.stats.dug} dug, ${t.text}`)),
     run(beam, { items: { deepslate: 4, iron_pickaxe: 1, dirt: 4 } }).then((t) => assert("with a temporary block below it stands", t.r.phase === "done" && !t.wrong.length, t.text)),
     run(upright("oak_log", [[0, 0, 0]]), { items: { oak_log: 1 } }, {}, (w) => w.set(0, 64, 0, "oak_log", { axis: "x" })).then((t) => assert("a log that was lying there before is put right", t.w.stats.dug === 1 && !t.wrong.length, t.text)),
+    run(row, { items: { oak_log: 14 } }, {}, (w) => turnedLater(w, 1)).then((t) => assert("a block that was turned during the build is put right at the end", t.r.phase === "done" && t.w.stats.dug === 1 && !t.wrong.length, `${t.w.stats.dug} dug, ${t.text}`)),
+    run(row, { items: { oak_log: 14 } }, {}, (w) => turnedLater(w, 99)).then((t) => assert("one that is turned each time ends the build all the same", t.r.phase === "done" && t.w.stats.dug <= 3 && t.wrong.length === 1 && t.r.failed === 0 && /1 turned/.test(t.r.label ?? ""), `${t.w.stats.dug} dug, ${t.text}`)),
     run(upright("deepslate", [[0, 0, 0]]), { items: { deepslate: 1, iron_pickaxe: 1 } }, {}, (w) => w.set(0, 64, 0, "deepslate", { axis: "x" })).then((t) =>
       assert("one that would come back as something else is left alone", t.r.phase === "done" && t.w.stats.dug === 0, t.text)
     ),
