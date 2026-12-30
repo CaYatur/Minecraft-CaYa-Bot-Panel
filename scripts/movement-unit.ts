@@ -14,7 +14,7 @@ import { entityLookPoint } from "../server/src/modules/movement/look";
 import { limitReturnPos, sparePainfulDrops, stopMovement } from "../server/src/modules/movement";
 import { inLegs, LegGoal, towardsUnseen } from "../server/src/modules/movement/far";
 import { installLocator, lookedFor, whereabouts } from "../server/src/modules/movement/locator";
-import { aimInVines, installStepGuard, keepGoal, leaveOutFailed, pruneThroughFloor, putBackRoom, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
+import { aimAtMiddles, aimInVines, installStepGuard, keepGoal, leaveOutFailed, pruneThroughFloor, putBackRoom, putBackSteps, vinesOnWall } from "../server/src/modules/movement/steps";
 import { installHatchAssist, passedCells } from "../server/src/modules/movement/hatches";
 import { aimOntoLadders, installLadderAssist, mustCling, offTheEdge, plateToMount, slidesDown } from "../server/src/modules/movement/ladders";
 import { SurvivalService } from "../server/src/modules/survival";
@@ -626,6 +626,10 @@ async function main() {
     aimInVines(down, wall);
     assert("and the way down at the cell itself", down[0]!.y === 67);
 
+    const afterDig = [{ ...step(3, 64, -2), x: 3, z: -2 }, { ...step(4, 64, -2), x: 4.5, z: -1.7 }];
+    aimAtMiddles(afterDig);
+    assert("behind a dug block the walker aims at the middle of the cell, and where it already has an aim nothing changes", afterDig[0]!.x === 3.5 && afterDig[0]!.z === -1.5 && afterDig[1]!.x === 4.5 && afterDig[1]!.z === -1.7);
+
     const pads = [{ x: 0.5, y: 60, z: 0.5 }, { x: 1.5, y: 62, z: 0.5 }];
     liftToSurface(pads, (_x, y) => (y <= 62 ? { name: "water", boundingBox: "empty" } : y === 63 ? { name: "lily_pad", boundingBox: "block" } : { name: "air", boundingBox: "empty" }));
     assert("under a lily pad the way leads over it", pads[0]!.y === 63 && pads[1]!.y === 63);
@@ -650,6 +654,8 @@ async function main() {
       }
     });
     const said: string[] = [];
+    const pressedKeys: Record<string, boolean> = { back: true, sneak: true };
+    Object.assign(bot, { getControlState: (k: string) => pressedKeys[k], setControlState: (k: string, v: boolean) => (pressedKeys[k] = v) });
     installStepGuard({ bot, getLogger: () => ({ debug: (_: string, m: string) => said.push(m) }) } as never);
     const plan = (path: ReturnType<typeof step>[], more: object = {}) => bot.emit("path_update", { status: "success", path: path.slice(), whole: path, start: "0,64,0", ...more });
     const ticks = (n: number) => {
@@ -660,6 +666,8 @@ async function main() {
       leaveOutFailed(bot as never, { hash: "0,64,0" }, steps);
       return steps.length;
     };
+    bot.emit("path_reset", "block_updated");
+    assert("a new plan in the middle of a bridge lets go of the back key and goes on sneaking", pressedKeys.back === false && pressedKeys.sneak === true);
     const way = [step(1, 64, 0), step(2, 64, 0)];
     plan(way);
     ticks(9);

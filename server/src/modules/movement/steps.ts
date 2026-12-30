@@ -102,6 +102,22 @@ export function aimInVines(path: Step[], at: Look): void {
   });
 }
 
+/**
+ * From the first step with something to dig or to build on, the walker leaves the steps at the corner of their
+ * cells. After the block was out of the way the bot walked to that corner, and at an edge it came down beside
+ * the ledge it was meant to drop to.
+ */
+export function aimAtMiddles(path: Step[]): void {
+  for (const s of path) {
+    if (!Number.isInteger(s.x) || !Number.isInteger(s.z)) continue;
+    s.x += 0.5;
+    s.z += 0.5;
+  }
+}
+
+/** Resets that leave the keys as they are. */
+const KEYS_STAY: ReadonlySet<string> = new Set(["block_updated", "chunk_loaded", "goal_moved"]);
+
 /** Vines with a block behind them, as far as climbing goes: the ones that hang in the air sway the bot about. */
 export function vinesOnWall(at: Look, x: number, y: number, z: number): boolean {
   return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => at(x + dx!, y, z + dz!)?.boundingBox === "block");
@@ -205,12 +221,16 @@ export function installStepGuard(instance: BotInstance): void {
       putBackRoom(path, whole, bot.entity.position);
     }
     aimInVines(path, at);
+    aimAtMiddles(path);
     // no way without the steps that did not work: better try them again
     if (r.status === "noPath" || r.status === "timeout") leftOut.clear();
   }) as never);
   // A block that is refused for reasons the walker does not know: it tried again twenty times a second.
   let refused = { edge: "", times: 0 };
   bot.on("path_reset" as never, ((why: string) => {
+    // It creeps out backwards to build a bridge. With a new plan that builds nothing there, the key stayed down
+    // and the bot walked off the end.
+    if (KEYS_STAY.has(why) && bot.getControlState("back") && !isParkourLocked(bot)) bot.setControlState("back", false);
     const step = path[0];
     if (why !== "place_error" || !step) return;
     const i = whole.indexOf(step);

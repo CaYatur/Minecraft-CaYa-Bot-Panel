@@ -28,9 +28,27 @@ export function avoidLavaCorners(m: { getBlock(node: Node, dx: number, dy: numbe
     if (Math.abs(dx) !== 1 || Math.abs(dz) !== 1) continue;
     const sides = [[dx, 0], [0, dz]] as const;
     if (!sides.some(([x, z]) => lavaIn(m, node, x, z))) continue;
-    if (sides.some(([x, z]) => m.getBlock(node, x, 0, z).physical || m.getBlock(node, x, 1, z).physical)) neighbors.splice(i, 1);
+    if (sides.some(([x, z]) => m.getBlock(node, x, 0, z).physical || wallAt(m, node, x, z))) neighbors.splice(i, 1);
     else n.cost += DETOUR;
   }
+}
+
+/**
+ * How high the feet are over this cell. On a carpet or a shut hatch the finder plans from the cell above it, and
+ * a wall as high as a block, which the bot stood beside, was no wall for it.
+ */
+function feetAt(m: { getBlock(node: Node, dx: number, dy: number, dz: number): Cell }, node: Node): number {
+  const floor = m.getBlock(node, 0, -1, 0);
+  return floor.physical && floor.height !== undefined && floor.height < node.y ? floor.height : node.y;
+}
+
+function wallAt(m: { getBlock(node: Node, dx: number, dy: number, dz: number): Cell }, node: Node, dx: number, dz: number): boolean {
+  const step = feetAt(m, node) + 0.6;
+  if (m.getBlock(node, dx, 1, dz).physical) return true;
+  return [0, -1].some((dy) => {
+    const cell = m.getBlock(node, dx, dy, dz);
+    return Boolean(cell.physical) && (cell.height ?? node.y + dy + 1) > step;
+  });
 }
 
 /**
@@ -38,10 +56,7 @@ export function avoidLavaCorners(m: { getBlock(node: Node, dx: number, dy: numbe
  * is round the corner. (Up a block it jumps round it.)
  */
 export function avoidDeepCorners(m: { getBlock(node: Node, dx: number, dy: number, dz: number): Cell }, node: Node, neighbors: unknown[]): void {
-  const wall = (x: number, z: number) => {
-    const low = m.getBlock(node, x, 0, z);
-    return Boolean((low.physical && (low.height ?? Infinity) > node.y + 0.6) || m.getBlock(node, x, 1, z).physical);
-  };
+  const wall = (x: number, z: number) => wallAt(m, node, x, z);
   const deep = (x: number, z: number) => {
     for (let dy = 0; dy >= -4; dy--) {
       const b = m.getBlock(node, x, dy, z);
@@ -53,6 +68,8 @@ export function avoidDeepCorners(m: { getBlock(node: Node, dx: number, dy: numbe
     const n = neighbors[i] as Step & { parkour?: boolean };
     const [dx, dz] = [Math.round(n.x - node.x), Math.round(n.z - node.z)];
     if (n.parkour || Math.abs(dx) !== 1 || Math.abs(dz) !== 1 || n.y > node.y) continue;
+    const landing = m.getBlock(node, dx, Math.round(n.y - node.y) - 1, dz);
+    if (landing.physical && (landing.height ?? n.y) > feetAt(m, node) + 0.6) continue; // it jumps up from the hatch it stands on
     if ((wall(dx, 0) && deep(0, dz)) || (wall(0, dz) && deep(dx, 0))) neighbors.splice(i, 1);
   }
 }

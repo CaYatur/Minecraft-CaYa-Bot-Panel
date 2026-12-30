@@ -33,6 +33,8 @@ export class ScaffoldTracker {
   needs: (item: string) => number = () => 0;
   /** How often there was nothing to climb or bridge with. */
   lacked = 0;
+  /** Not even from a closed room may the bot break its way out through the building. */
+  keepWhole = false;
 
   /** slabs of the ground that made room for a tower */
   readonly putBack: Array<{ x: number; y: number; z: number; name: string; props: Record<string, string | number | boolean> }> = [];

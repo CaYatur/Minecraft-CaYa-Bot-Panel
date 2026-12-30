@@ -872,6 +872,7 @@ export class BuildService {
     this.scaffolds = new ScaffoldTracker();
     this.stopBuild("starting new build");
     this.scaffolds = temps;
+    temps.keepWhole = false;
     this.runtime = emptyBuildRuntime();
     if (from) Object.assign(this.runtime, { repaired, fixedWrong });
     this.session = from ?? null; // a fresh one is created when the task starts running
@@ -1338,15 +1339,19 @@ export class BuildService {
       // in a team the last one looks once more and shuts the doors
       const last = !token.cancelled && (!team || team.cleaned(this.instance.config.id));
       // out of a room it had closed the bot may have had to break a wall
-      for (let pass = 0; last && pass < 2 && !token.cancelled; pass++) {
+      for (let pass = 0; last && pass < 3 && !token.cancelled; pass++) {
         const holes = this.missing(ctx, team, jobs);
         if (!holes) break;
         const n = holes.board.openCount;
         this.log().warn("Verify found damage", `${n} block(s) gone after the cleanup`);
         this.setPhase("building", `repairing: ${n} blocks`);
         await this.placementLoop(holes);
+        // a temporary block that stays is better than one more hole in the wall
+        this.scaffolds.keepWhole = pass === 2;
         await cleanup();
       }
+      // nobody mends a wall any more from here on
+      this.scaffolds.keepWhole = true;
       this.runtime.scaffoldsCleared = cleanupRes.cleared;
       this.runtime.scaffoldsLeft = cleanupRes.left;
       const shutDoors = async () => {

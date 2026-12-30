@@ -512,6 +512,13 @@ for (const version of ["1.8.8", "1.12.2", "1.21.11"]) {
   };
   assert("no slanting step between a wall and the deep", deepCorner({ "1,0": "air", "0,1": "wall" }) === 1 && deepCorner({ "1,0": "wall", "0,1": "air" }) === 1);
   assert("but past two open sides, above a low floor, or up a block", deepCorner({ "1,0": "air", "0,1": "air" }) === 2 && deepCorner({ "1,0": "step", "0,1": "wall" }) === 2 && deepCorner({ "1,0": "air", "0,1": "wall" }, 65) === 2);
+  const fromHatch = (wallTop: number) => {
+    const steps = [{ x: 1, y: 63, z: 1, cost: 1.4 }];
+    const top = (x: number, z: number) => (x === 0 && z === 0 ? 63.19 : x === 1 && z === 1 ? 63 : x === 0 ? wallTop : -9);
+    avoidDeepCorners({ getBlock: (n, dx, dy, dz) => ({ name: "x", physical: n.y + dy < top(n.x + dx, n.z + dz), height: Math.min(n.y + dy + 1, top(n.x + dx, n.z + dz)) }) }, { x: 0, y: 64, z: 0 }, steps);
+    return steps.length;
+  };
+  assert("from a shut hatch over the deep a block beside it is a wall, too", fromHatch(64) === 0 && fromHatch(63) === 1);
   assert("a buried ore has no open side", !hasOpenSide(world({}), p) && hasOpenSide(world({ "0,-1,0": "air" }), p));
   assert("ore names, old ones too", oreVariants("minecraft:deepslate_iron_ore").join() === "iron_ore,deepslate_iron_ore" && oreVariants("quartz").includes("quartz_ore") && oreVariants("redstone").includes("lit_redstone_ore") && oreInventoryNames("raw_iron").has("raw_iron"));
   assert("fuel lasts as long as in the game", burns("coal") === 8 && burns("charcoal") === 8 && burns("oak_planks") === 1.5 && burns("stick") === 0.5 && burns("beef") === 0);

@@ -294,7 +294,7 @@ export async function pathNear(
     }
     if (r?.status === "noPath" || r?.status === "timeout") {
       // in a hole with a block of its own over its head: no wider search finds a way out of there
-      if (structure && !digOut && bot.entity && isBoxedIn(towerWorld(instance, structure), bot.entity.position.offset(0, 0.2, 0).floored())) {
+      if (structure && !structure.keepWhole && !digOut && bot.entity && isBoxedIn(towerWorld(instance, structure), bot.entity.position.offset(0, 0.2, 0).floored())) {
         digOut = true;
         if (r.path) r.path.length = 0;
         setImmediate(() => {
@@ -313,7 +313,7 @@ export async function pathNear(
         return;
       }
       // walled in by its own building: only then may it break through (repaired afterwards)
-      if (structure && !digOut && bot.entity && isShutIn(towerWorld(instance, structure), bot.entity.position.floored())) {
+      if (structure && !structure.keepWhole && !digOut && bot.entity && isShutIn(towerWorld(instance, structure), bot.entity.position.floored())) {
         digOut = true;
         if (r.path) r.path.length = 0;
         setImmediate(() => {
