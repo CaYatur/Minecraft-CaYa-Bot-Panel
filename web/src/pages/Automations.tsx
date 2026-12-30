@@ -1084,35 +1084,6 @@ export function Automations() {
             </label>
           </div>
 
-          {editorMode === "advanced" && (
-            <div className="grid gap-2 rounded-lg border border-indigo-900/40 bg-indigo-950/10 p-3 md:grid-cols-3">
-              <label className="flex flex-col gap-1 text-xs text-zinc-400">
-                {t("automations.advanced.concurrency")}
-                <select value={concurrency} onChange={(e) => setConcurrency(e.target.value as "skip" | "parallel")} className={fieldCls}>
-                  <option value="skip">{t("automations.advanced.concurrencySkip")}</option>
-                  <option value="parallel">{t("automations.advanced.concurrencyParallel")}</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-400">
-                {t("automations.advanced.maxRuntimeMs")}
-                <input type="number" value={maxRuntimeMs} onChange={(e) => setMaxRuntimeMs(Number(e.target.value))} className={fieldCls} />
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-400">
-                {t("automations.advanced.maxSteps")}
-                <input type="number" value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} className={fieldCls} />
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-zinc-400 md:col-span-3">
-                {t("automations.advanced.initialVariables")}
-                <textarea
-                  value={variablesJson}
-                  onChange={(e) => setVariablesJson(e.target.value)}
-                  className={`${fieldCls} mono min-h-20`}
-                  placeholder={'{"targetCount": 16, "ore": "iron"}'}
-                />
-              </label>
-            </div>
-          )}
-
           {/* the rule in words, as it stands */}
           <p className="rounded-lg border border-indigo-900/60 bg-indigo-950/20 px-3 py-2.5 text-sm leading-relaxed text-zinc-200" aria-live="polite">
             {summary ? (
@@ -1727,6 +1698,34 @@ export function Automations() {
               />
             </label>
               </div>
+              {editorMode === "advanced" && (
+                <div className="mt-3 grid gap-2 md:grid-cols-3">
+                  <label className="flex flex-col gap-1 text-xs text-zinc-400">
+                    {t("automations.advanced.concurrency")}
+                    <select value={concurrency} onChange={(e) => setConcurrency(e.target.value as "skip" | "parallel")} className={fieldCls}>
+                      <option value="skip">{t("automations.advanced.concurrencySkip")}</option>
+                      <option value="parallel">{t("automations.advanced.concurrencyParallel")}</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-zinc-400">
+                    {t("automations.advanced.maxRuntime")}
+                    <input type="number" min={1} value={maxRuntimeMs / 1000} onChange={(e) => setMaxRuntimeMs(Number(e.target.value) * 1000)} className={fieldCls} />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-zinc-400">
+                    {t("automations.advanced.maxSteps")}
+                    <input type="number" value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} className={fieldCls} />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-zinc-400 md:col-span-3">
+                    {t("automations.advanced.initialVariables")}
+                    <textarea
+                      value={variablesJson}
+                      onChange={(e) => setVariablesJson(e.target.value)}
+                      className={`${fieldCls} mono min-h-20`}
+                      placeholder={'{"targetCount": 16, "ore": "iron"}'}
+                    />
+                  </label>
+                </div>
+              )}
             </Advanced>
           </div>
 

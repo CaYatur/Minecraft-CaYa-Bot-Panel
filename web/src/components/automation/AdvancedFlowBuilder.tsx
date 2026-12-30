@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, Copy, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Copy, X } from "lucide-react";
 import { ItemPicker } from "../ItemPicker";
 import { GuiActionFields } from "./GuiActionFields";
 import { ActionTypeSelect, MoreActionFields } from "./MoreActionFields";
@@ -298,7 +298,7 @@ interface NodeEditorProps extends Omit<FlowListProps, "nodes" | "onChange" | "ti
 }
 
 function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
-  const shell = "rounded-lg border border-zinc-700/80 bg-zinc-900/80 p-3 pr-32";
+  const shell = "rounded-lg border border-zinc-700/80 bg-zinc-900/80 p-3";
   if (node.type === "action") {
     return (
       <div className={shell}>
@@ -308,55 +308,59 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           onChange={(action) => onChange({ ...node, action })}
           {...props}
         />
-        <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-          <Field label={props.t("automations.advanced.saveAs")}>
-            <input
-              value={node.saveAs ?? ""}
-              onChange={(event) => onChange({ ...node, saveAs: event.target.value })}
-              placeholder="mineResult"
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.timeoutMs")}>
-            <input
-              type="number"
-              value={node.timeoutMs ?? 120000}
-              onChange={(event) => onChange({ ...node, timeoutMs: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.retries")}>
-            <input
-              type="number"
-              min={0}
-              max={10}
-              value={node.retries ?? 0}
-              onChange={(event) => onChange({ ...node, retries: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-          <Field label={props.t("automations.advanced.retryDelayMs")}>
-            <input
-              type="number"
-              value={node.retryDelayMs ?? 500}
-              onChange={(event) => onChange({ ...node, retryDelayMs: Number(event.target.value) })}
-              className={fieldCls}
-            />
-          </Field>
-        </div>
-        <div className="mt-2 flex flex-wrap gap-4 text-xs text-zinc-400">
+        <div className="mt-2 text-xs text-zinc-300">
           <Check
             checked={Boolean(node.waitForTask)}
             onChange={(checked) => onChange({ ...node, waitForTask: checked })}
             label={props.t("automations.advanced.waitForTask")}
           />
-          <Check
-            checked={Boolean(node.continueOnError)}
-            onChange={(checked) => onChange({ ...node, continueOnError: checked })}
-            label={props.t("automations.advanced.continueOnError")}
-          />
         </div>
-        {(node.onError?.length ?? 0) > 0 ? (
+        <details className="group mt-2">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200">
+            <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
+            {props.t("automations.advanced.more")}
+            <NodeExtras node={node} t={props.t} />
+          </summary>
+          <div className="mt-2 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+            <Field label={props.t("automations.advanced.saveAs")}>
+              <input
+                value={node.saveAs ?? ""}
+                onChange={(event) => onChange({ ...node, saveAs: event.target.value })}
+                placeholder="mineResult"
+                className={fieldCls}
+              />
+            </Field>
+            <Field label={props.t("automations.advanced.timeout")}>
+              <Seconds ms={node.timeoutMs ?? 120_000} onChange={(timeoutMs) => onChange({ ...node, timeoutMs })} />
+            </Field>
+            <Field label={props.t("automations.advanced.retries")}>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={node.retries ?? 0}
+                onChange={(event) => onChange({ ...node, retries: Number(event.target.value) })}
+                className={fieldCls}
+              />
+            </Field>
+            <Field label={props.t("automations.advanced.retryDelay")}>
+              <Seconds ms={node.retryDelayMs ?? 500} onChange={(retryDelayMs) => onChange({ ...node, retryDelayMs })} />
+            </Field>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-zinc-400">
+            <Check
+              checked={Boolean(node.continueOnError)}
+              onChange={(checked) => onChange({ ...node, continueOnError: checked })}
+              label={props.t("automations.advanced.continueOnError")}
+            />
+            {!node.onError?.length && (
+              <button type="button" onClick={() => onChange({ ...node, onError: [makeFlowNode("action")] })} className="text-red-400 hover:underline">
+                + {props.t("automations.advanced.addNodeOnError")}
+              </button>
+            )}
+          </div>
+        </details>
+        {(node.onError?.length ?? 0) > 0 && (
           <div className="mt-3">
             <FlowList
               {...props}
@@ -367,14 +371,6 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
               title={props.t("automations.advanced.nodeOnError")}
             />
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onChange({ ...node, onError: [makeFlowNode("action")] })}
-            className="mt-2 text-xs text-red-400 hover:underline"
-          >
-            + {props.t("automations.advanced.addNodeOnError")}
-          </button>
         )}
       </div>
     );
@@ -464,8 +460,8 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
           <>
             <ConditionGroupEditor group={node.until!} onChange={(until) => onChange({ ...node, until })} {...props} />
             <div className="mt-2 grid gap-2 md:grid-cols-2">
-              <Field label={props.t("automations.advanced.timeoutMs")}>
-                <input type="number" value={node.timeoutMs ?? 30000} onChange={(event) => onChange({ ...node, timeoutMs: Number(event.target.value) })} className={fieldCls} />
+              <Field label={props.t("automations.advanced.timeout")}>
+                <Seconds ms={node.timeoutMs ?? 30_000} onChange={(timeoutMs) => onChange({ ...node, timeoutMs })} />
               </Field>
               <Field label={props.t("automations.advanced.pollMs")}>
                 <input type="number" value={node.pollMs ?? 250} onChange={(event) => onChange({ ...node, pollMs: Number(event.target.value) })} className={fieldCls} />
@@ -537,9 +533,20 @@ function NodeEditor({ node, onChange, depth, ...props }: NodeEditorProps) {
   );
 }
 
+/** Kept in milliseconds, written in seconds. */
+function Seconds({ ms, onChange }: { ms: number; onChange: (ms: number) => void }) {
+  return <input type="number" min={0} step="any" value={ms / 1000} onChange={(event) => onChange(Math.round(Number(event.target.value) * 1000))} className={fieldCls} />;
+}
+
+/** What is set in the closed part of an action. */
+function NodeExtras({ node, t }: { node: Extract<FlowNode, { type: "action" }>; t: Translate }) {
+  const set = [node.saveAs && `${t("automations.advanced.saveAs")}: ${node.saveAs}`, node.retries && `${t("automations.advanced.retries")}: ${node.retries}`, node.continueOnError && t("automations.advanced.continueOnError")].filter(Boolean);
+  return set.length ? <span className="text-indigo-300">{set.join(" · ")}</span> : null;
+}
+
 function NodeHeading({ title, node, onChange, t }: { title: string; node: FlowNode; onChange: (node: FlowNode) => void; t: Translate }) {
   return (
-    <div className="mb-2 flex min-w-0 items-center gap-2 pr-8">
+    <div className="mb-2 flex min-w-0 items-center gap-2 pr-28">
       <span className="rounded bg-zinc-950 px-2 py-0.5 text-xs font-semibold text-zinc-300">{title}</span>
       <input
         value={node.label ?? ""}

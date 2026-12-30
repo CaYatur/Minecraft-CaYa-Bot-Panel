@@ -453,7 +453,8 @@ export class BuildService {
       for (const a of aliases) have += haveMap[a] ?? 0;
       const stored = creative ? 0 : this.stock.stockOf(aliases);
       const missing = creative ? 0 : Math.max(0, need - have - stored);
-      out.push({ name, need, have, stored, missing });
+      const item = itemNameForBlock(name)[0];
+      out.push({ name, ...(item && item !== name ? { item } : {}), need, have, stored, missing });
     }
     return out.sort((a, b) => b.missing - a.missing || b.need - a.need || a.name.localeCompare(b.name));
   }
@@ -1212,7 +1213,7 @@ export class BuildService {
         if (missing.length && !opts.allowPartial) {
           const msg = `Missing materials: ${missing
             .slice(0, 5)
-            .map((m) => `${m.name}×${m.missing}`)
+            .map((m) => `${m.item ?? m.name}×${m.missing}`)
             .join(", ")}${missing.length > 5 ? "…" : ""}`;
           this.setPhase("failed", msg, msg);
           this.log().warn("Build did not start — missing materials", msg);

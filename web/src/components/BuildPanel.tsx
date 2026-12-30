@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import type { BuildRuntime } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
 import { BuildAnim } from "./BuildAnim";
+import { ItemIcon } from "./ItemIcon";
 import { RememberedChests } from "./RememberedChests";
 import { btn, Card, Fold } from "./ui";
 
@@ -84,7 +85,7 @@ export function BuildPanel({ botId }: { botId: string }) {
   const [helpers, setHelpers] = useState<string[]>([]);
   const bots = useAppStore((s) => s.bots);
   const [preview, setPreview] = useState<{
-    materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
+    materials: Array<{ name: string; item?: string; need: number; have: number; stored?: number; missing: number }>;
     blockCount: number;
     size: { w: number; h: number; l: number };
     unknown?: Array<{ name: string; count: number }>;
@@ -146,7 +147,7 @@ export function BuildPanel({ botId }: { botId: string }) {
         mirrorZ: mirrorZ ? "1" : "0"
       });
       const r = await api.get<{
-        materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
+        materials: Array<{ name: string; item?: string; need: number; have: number; stored?: number; missing: number }>;
         blockCount: number;
         size: { w: number; h: number; l: number };
         unknown?: Array<{ name: string; count: number }>;
@@ -258,7 +259,7 @@ export function BuildPanel({ botId }: { botId: string }) {
           <div className="space-y-3">
             <BuildAnim build={build} />
             {/* Anlık iş + malzeme listesi — butonların altında, scroll ile taşmaz */}
-            {(busy || build.activity) && (
+            {build.activity && !build.activity.startsWith("Placed: ") && (
               <div className="rounded-lg border border-amber-900/40 bg-amber-950/25 px-3 py-2">
                 <div className="text-xs font-semibold tracking-wide text-amber-500/90 uppercase">{t("build.now")}</div>
                 <p className="mt-0.5 break-words text-sm text-amber-100">
@@ -585,9 +586,11 @@ export function BuildPanel({ botId }: { botId: string }) {
                                   : ""
                           }`}
                         >
-                          <td className="mono truncate px-2 py-0.5 text-zinc-300" title={m.name}>
-                            {active ? "▸ " : ""}
-                            {m.name}
+                          <td className="mono truncate px-2 py-0.5 text-zinc-300" title={m.item ?? m.name}>
+                            <span className="flex items-center gap-1.5">
+                              {active ? "▸" : <ItemIcon name={m.item ?? m.name} size={16} />}
+                              <span className="truncate">{m.item ?? m.name}</span>
+                            </span>
                           </td>
                           <td className="mono px-2 py-0.5 text-right text-zinc-400 tabular-nums">{m.need}</td>
                           <td className="mono px-2 py-0.5 text-right text-zinc-200 tabular-nums">{m.have}</td>

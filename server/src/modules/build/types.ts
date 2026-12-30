@@ -42,6 +42,8 @@ export interface ParsedSchematic {
 
 export interface MaterialNeed {
   name: string;
+  /** the item it is placed with, when that has another name (wall_torch → torch) */
+  item?: string;
   need: number;
   have: number;
   /** counted in indexed nearby containers (chest/barrel/shulker) */

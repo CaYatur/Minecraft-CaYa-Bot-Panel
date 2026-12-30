@@ -72,6 +72,8 @@ Object.assign(globalThis, { document: { documentElement: { lang: "en" } } });
 const sayT = (k: string, vars?: Record<string, string | number>) => translate("en", k, vars);
 const said = sayRule({ trigger: { type: "chat", pattern: "come", match: "command", commandPrefix: "!", from: ["Alex"] }, conditions: [], actions: [{ type: "goto", x: 0, y: 64, z: -3 }, { type: "send_chat", text: "here" }] }, sayT, (_k, type) => type);
 assert("rule in words: who, what and where", /Alex/.test(said.when) && said.when.includes("!come") && said.then === "goto 0 64 -3 → send_chat “here”" && !said.only && !said.otherwise);
+const flowSaid = sayRule({ trigger: { type: "interval", everyMs: 60_000 }, flow: [{ type: "action", action: { type: "send_chat", text: "hi" } }, { type: "wait", seconds: 5 }, { type: "if" }, { type: "set" }, { type: "stop_flow" }] }, sayT, (_k, type) => type).then;
+assert("a flow in words: its first steps", flowSaid.startsWith("send_chat “hi” → ") && flowSaid.endsWith("→ …") && !flowSaid.includes("automations."));
 assert("time in words", sayDuration(90_000, sayT) === "1 min 30 s" && sayDuration(0, sayT).startsWith("0") && !/automations\./.test(sayDuration(3_661_000, sayT)));
 assert("an unknown task keeps its own label", taskName({ type: "custom", label: "abc" }, enT) === "abc");
 

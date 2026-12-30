@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n/useI18n";
+import { ItemIcon } from "./ItemIcon";
 import type { BuildPlacedBlock, BuildRuntime } from "../lib/types";
 
 /** İnşaat ilerleme — hafif, takılmayan UI (ağır animasyon kaldırıldı) */
@@ -20,10 +21,10 @@ export function BuildAnim({ build }: { build: BuildRuntime }) {
       <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-3">
         {/* son bloklar — sabit grid, her seferinde yeniden mount yok */}
         <div className="mb-2 flex min-h-[52px] flex-wrap items-center gap-1.5">
-          {recent.slice(-10).map((b) => (
+          {recent.slice(-16).map((b) => (
             <span
               key={`${b.t}-${b.x}-${b.y}-${b.z}-${b.status}`}
-              className={`rounded px-1.5 py-0.5 text-xs mono ${
+              className={`flex min-h-8 min-w-8 items-center justify-center rounded px-1 py-0.5 text-xs mono ${
                 b.status === "placed"
                   ? "bg-emerald-950/70 text-emerald-300"
                   : b.status === "repaired" || b.status === "fixed"
@@ -34,7 +35,7 @@ export function BuildAnim({ build }: { build: BuildRuntime }) {
               }`}
               title={`${b.name} @ ${b.x},${b.y},${b.z}`}
             >
-              {shortName(b.name)}
+              <ItemIcon name={b.name.replace(/^minecraft:/, "")} size={24} fallback={shortName(b.name)} />
             </span>
           ))}
           {!recent.length && <span className="text-xs text-zinc-400">{t("build.noBlocksYet")}</span>}

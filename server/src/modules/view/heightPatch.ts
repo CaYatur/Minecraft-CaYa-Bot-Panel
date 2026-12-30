@@ -22,6 +22,30 @@ const CAMERA_GATE = /if\((\w)\.y>0&&(\w)&&\((\w)\.target\.set\(/g;
 // models.js: y<0 komşusu "dünyanın dışı" sayılıp yüzey hiç çizilmiyor (tam bloklar görünmez oluyordu)
 const BOTTOM_CULL = /(\w+)\.position\.y ?< ?0\) ?continue/g;
 
+// models.js: every name with "air" in it counts as air, so no stairs were ever drawn
+const AIR_CHECK = /(\w+)\.name\.includes\((["'])air\2\)/g;
+
+// entities.js: what the viewer has no model for was a bright pink box: every dropped item, the newer boats and creatures
+const ENTITY_NAME = /new (\w+)\("1\.16\.4",(\w+)\.name,(\w+)\)/g;
+const ENTITY_BOX = /const (\w+)=new (\w+)\.BoxGeometry\((\w+)\.width,\3\.height,\3\.width\);/g;
+const PINK = /color:16711935\}/g;
+
+/** Creatures and things without a model of their own, and the one that looks most like them. */
+export const LOOKS_LIKE: Record<string, string> = {
+  trader_llama: "llama", glow_squid: "squid", bogged: "skeleton", parched: "husk", giant: "zombie", illusioner: "evoker",
+  mannequin: "player", copper_golem: "snow_golem", goat: "sheep", camel: "horse", camel_husk: "horse", happy_ghast: "ghast",
+  axolotl: "salmon", tadpole: "cod", nautilus: "squid", zombie_nautilus: "squid", allay: "vex", warden: "iron_golem",
+  spectral_arrow: "arrow", splash_potion: "potion", lingering_potion: "potion", wind_charge: "snowball", breeze_wind_charge: "snowball",
+  furnace_minecart: "minecart", spawner_minecart: "minecart"
+};
+
+/** The model to draw for an entity, "" for one nobody sees in the game either. Runs in the page as well: it uses nothing from outside. */
+export function shownAs(name: string, looksLike: Record<string, string>): string {
+  if (/_(boat|raft)$/.test(name)) return "boat";
+  if (/^(marker|interaction|area_effect_cloud|lightning_bolt|\w+_display|ominous_item_spawner)$/.test(name)) return "";
+  return looksLike[name] ?? name;
+}
+
 function viewerRoot(): string {
   return path.dirname(nodeRequire.resolve("prismarine-viewer/package.json"));
 }
@@ -31,7 +55,7 @@ function cacheDir(): string {
   try {
     stamp = (nodeRequire("prismarine-viewer/package.json") as { version?: string }).version ?? "0";
   } catch { /* sürüm okunamadı */ }
-  const dir = path.join(os.tmpdir(), `caya-pviewer-${stamp}-h${VIEWER_MIN_Y}-${VIEWER_MAX_Y}`);
+  const dir = path.join(os.tmpdir(), `caya-pviewer-${stamp}-h${VIEWER_MIN_Y}-${VIEWER_MAX_Y}-stairs-things`);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -43,11 +67,13 @@ export function patchWorkerSource(source: string, expected = 2): string | null {
   return source.replace(SECTION_CHECK, (_m, col: string, y: string) => `${col}.sections[Math.floor((${y}-(${col}.minY||0))/16)]`);
 }
 
-/** Yüzey kırpmadaki y<0 sınırını VIEWER_MIN_Y'ye indirir. */
+/** Yüzey kırpmadaki y<0 sınırını VIEWER_MIN_Y'ye indirir; yalnızca gerçek hava hava sayılır (merdiven blokları değil). */
 export function patchModelsSource(source: string, expected = 2): string | null {
   const hits = source.match(BOTTOM_CULL)?.length ?? 0;
   if (hits !== expected) return null;
-  return source.replace(BOTTOM_CULL, (_m, n: string) => `${n}.position.y<${VIEWER_MIN_Y})continue`);
+  return source
+    .replace(BOTTOM_CULL, (_m, n: string) => `${n}.position.y<${VIEWER_MIN_Y})continue`)
+    .replace(AIR_CHECK, (_m, b: string) => `/^(cave_|void_)?air$/.test(${b}.name)`);
 }
 
 /** addColumn/removeColumn döngülerini VIEWER_MIN_Y..VIEWER_MAX_Y aralığına genişletir, kamera kapısını açar. */
@@ -55,10 +81,22 @@ export function patchPageSource(source: string, expected = 2): string | null {
   const hits = source.match(LOOP)?.length ?? 0;
   const gates = source.match(CAMERA_GATE)?.length ?? 0;
   if (hits !== expected || gates !== 1) return null;
-  return source
+  return drawThings(source)
     .replace(LOOP, (_m, v: string) => `for(let ${v}=${VIEWER_MIN_Y};${v}<${VIEWER_MAX_Y};${v}+=16)`)
     // "henüz konum yok" (0,0,0) dışında her yükseklikte kamerayı bota yerleştir
     .replace(CAMERA_GATE, (_m, p: string, first: string, ctl: string) => `if((${p}.x!==0||${p}.y!==0||${p}.z!==0)&&${first}&&(${ctl}.target.set(`);
+}
+
+/** Draws things without a model as what they resemble, or as a small plain box; unchanged when the page is not the known one. */
+function drawThings(source: string): string {
+  if ([ENTITY_NAME, ENTITY_BOX, PINK].some((part) => source.match(part)?.length !== 1)) return source;
+  return source
+    .replace(ENTITY_NAME, (_m, model: string, e: string, scene: string) => `new ${model}("1.16.4",shown,${scene})`)
+    .replace(/if\((\w)\.name\)try\{const (\w)=new (\w)\("1\.16\.4",shown/, (_m, e: string, made: string, model: string) =>
+      `const shown=(${shownAs.toString()})(${e}.name||"",${JSON.stringify(LOOKS_LIKE)});if(shown==="")return null;`
+      + `if(!/^(item|falling_block|tnt|end_crystal|item_frame|glow_item_frame|painting|frog|armadillo|sniffer|breeze|creaking)$/.test(shown))try{const ${made}=new ${model}("1.16.4",shown`)
+    .replace(ENTITY_BOX, (_m, box: string, three: string, e: string) => `const ${box}=new ${three}.BoxGeometry(${e}.width||.25,${e}.height||.25,${e}.width||.25);`)
+    .replace(PINK, "color:11702111}");
 }
 
 const pageCache = new Map<string, string | null>();

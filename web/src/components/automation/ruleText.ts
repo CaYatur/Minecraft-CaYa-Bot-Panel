@@ -62,6 +62,16 @@ function sayDetail(a: Raw, t: T): string {
 
 const sayActions = (list: Raw[], t: T, label: Label) => list.map((a) => `${label("actions", text(a.type))} ${sayDetail(a, t)}`.trim()).join(" → ");
 
+/** The first steps of a flow: enough to know it again in the list. */
+function sayFlow(nodes: Raw[], t: T, label: Label): string {
+  const steps = nodes.map((n) => {
+    if (n.type === "action") return sayActions([(n.action ?? {}) as Raw], t, label);
+    if (n.type === "wait") return `${t("automations.advanced.waitNode")}${n.seconds ? ` ${sayDuration(Number(n.seconds) * 1000, t)}` : ""}`;
+    return t(`automations.advanced.${{ if: "ifNode", repeat: "repeatNode", set: "setNode" }[text(n.type)] ?? "stopNode"}`);
+  });
+  return [...steps.slice(0, 4), ...(steps.length > 4 ? ["…"] : [])].join(" → ") || t("automations.say.flow");
+}
+
 function sayCondition(c: Raw, label: Label): string {
   const about = [nice(c.item), text(c.player), text(c.value) || nice(c.taskType), text(c.threshold)].filter(Boolean).join(" ");
   return `${label("conditions", text(c.type))} ${about}`.trim();
@@ -73,7 +83,7 @@ export function sayRule(rule: RuleLike, t: T, label: Label): { when: string; onl
   return {
     when: when.charAt(0).toLocaleUpperCase(document.documentElement.lang || undefined) + when.slice(1),
     only: (rule.flow?.length ? [] : (rule.conditions ?? [])).map((c) => sayCondition(c, label)).join(", "),
-    then: rule.flow?.length ? t("automations.say.flow") : sayActions(rule.actions ?? [], t, label),
+    then: rule.flow?.length ? sayFlow(rule.flow as Raw[], t, label) : sayActions(rule.actions ?? [], t, label),
     otherwise: rule.flow?.length ? "" : sayActions(rule.elseActions ?? [], t, label)
   };
 }

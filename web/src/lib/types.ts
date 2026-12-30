@@ -338,7 +338,7 @@ export interface BuildRuntime {
   scaffoldsCleared: number;
   /** temizlenemeyen scaffold (dürüst rapor) */
   scaffoldsLeft?: number;
-  materials: Array<{ name: string; need: number; have: number; stored?: number; missing: number }>;
+  materials: Array<{ name: string; item?: string; need: number; have: number; stored?: number; missing: number }>;
   label: string;
   error?: string;
   startedAt: number | null;
