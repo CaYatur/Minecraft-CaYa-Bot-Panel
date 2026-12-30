@@ -521,3 +521,40 @@ export interface OllamaModelInfo {
   family?: string;
   parameterSize?: string;
 }
+
+/** server/src/core/eventHub.ts */
+export type GameEventType =
+  | "chat" | "whisper" | "server_message" | "player_joined" | "player_left" | "bot_online" | "bot_offline" | "bot_died" | "attacked"
+  | "low_health" | "task_done" | "task_failed" | "inventory_full" | "menu_opened" | "rule_fired" | "rule_failed" | "note";
+export interface GameEvent {
+  id: number;
+  ts: number;
+  type: GameEventType;
+  botId: string;
+  bot: string;
+  player?: string;
+  text?: string;
+  data?: Record<string, unknown>;
+  ownBot?: boolean;
+  alsoSeenBy?: string[];
+}
+
+/** server/src/modules/automation/runs.ts */
+export interface RuleRun {
+  id: string;
+  ruleId: string;
+  rule: string;
+  botId: string;
+  bot: string;
+  ts: number;
+  ms?: number;
+  result: "running" | "done" | "failed" | "stopped" | "skipped";
+  why?: "cooldown" | "minute-limit" | "conditions" | "still-running";
+  unmet?: string[];
+  branch?: "then" | "else";
+  trigger?: string;
+  steps: Array<{ kind: string; text?: string; ok: boolean; error?: string }>;
+  error?: string;
+  test?: boolean;
+  times?: number;
+}

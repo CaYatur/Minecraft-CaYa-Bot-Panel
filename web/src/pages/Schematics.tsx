@@ -41,6 +41,7 @@ export function Schematics() {
     try {
       const r = await api.get<{ items: SchematicMeta[] }>("/api/schematics");
       setItems(r.items ?? []);
+      setSelected((old) => old ?? r.items?.[0]?.id ?? null);
     } catch (e) {
       toast("error", e instanceof Error ? e.message : String(e));
     }

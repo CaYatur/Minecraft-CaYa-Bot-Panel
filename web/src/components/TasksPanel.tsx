@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { RotateCcw } from "lucide-react";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { fmtPos } from "../lib/format";
 import type { TaskSummary, Waypoint } from "../lib/types";
 import { taskName } from "../lib/taskName";
 import { useAppStore } from "../stores/useAppStore";
+import { Card } from "./ui";
 
 // zustand kuralı: seçici içinde yeni dizi/obje ÜRETME (sonsuz render döngüsü yapar).
 // Boş varsayılanlar modül sabiti olarak dışarıda tutulur.
@@ -122,141 +122,11 @@ export function TasksPanel({ botId }: { botId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto">
-      {/* komut satırı */}
-      <div>
-        <div className="flex gap-2">
-          <input
-            value={cmd}
-            onChange={(e) => setCmd(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && runCommand()}
-            placeholder={t("tasks.cmdPlaceholder")}
-            className="mono flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-indigo-500"
-          />
-          <button
-            onClick={runCommand}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
-          >
-            {t("tasks.run")}
-          </button>
-          <button
-            onClick={() => act({ type: "stop" }, t("tasks.stopped"))}
-            className="rounded-lg bg-red-900/60 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-800/60"
-          >
-            {t("tasks.stop")}
-          </button>
-          <button
-            onClick={() => {
-              if (!confirm(t("tasks.resetConfirm"))) return;
-              void act({ type: "reset-work" }, t("tasks.resetDone"));
-            }}
-            title={t("botDetail.resetWorkTitle")}
-            className="flex items-center gap-1.5 rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-sm font-medium text-amber-200 hover:bg-amber-900/50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> {t("tasks.reset")}
-          </button>
-        </div>
-        <p className="mono mt-1 text-xs text-zinc-400">{t("tasks.commandList")}</p>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        {/* hızlı hareket */}
-        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.quickMove")}</div>
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                ["X", gx, setGx],
-                ["Y", gy, setGy],
-                ["Z", gz, setGz]
-              ] as const
-            ).map(([lbl, val, set]) => (
-              <input
-                key={lbl}
-                value={val}
-                onChange={(e) => set(e.target.value)}
-                placeholder={lbl}
-                className="mono w-20 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
-              />
-            ))}
-            <button
-              onClick={() => act({ type: "goto", x: Number(gx), y: Number(gy), z: Number(gz) }, t("tasks.gotoTarget"))}
-              disabled={!gx || !gy || !gz}
-              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-emerald-300 hover:bg-zinc-700 disabled:opacity-40"
-            >
-              {t("tasks.goButton")}
-            </button>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <input
-              value={player}
-              onChange={(e) => setPlayer(e.target.value)}
-              placeholder={t("common.playerNamePlaceholder")}
-              className="w-40 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
-            />
-            <button
-              onClick={() => act({ type: "goto-player", player }, t("tasks.gotoPlayerToast", { name: player }))}
-              disabled={!player}
-              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-700 disabled:opacity-40"
-            >
-              {t("tasks.goToPlayer")}
-            </button>
-            <button
-              onClick={() => act({ type: "follow", player, distance: 3 }, t("tasks.followingToast", { name: player }))}
-              disabled={!player}
-              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-700 disabled:opacity-40"
-            >
-              {t("tasks.followButton")}
-            </button>
-          </div>
-        </div>
-
-        {/* waypointler */}
-        <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.waypointsLabel")}</div>
-          <div className="mb-2 flex gap-2">
-            <input
-              value={wpName}
-              onChange={(e) => setWpName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && wpName && saveWaypointHere(wpName)}
-              placeholder={t("tasks.newWaypointPlaceholder")}
-              className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
-            />
-            <button
-              onClick={() => saveWaypointHere(wpName)}
-              disabled={!wpName || bot.status !== "online"}
-              title={bot.status !== "online" ? t("tasks.offlineTitle") : t("tasks.saveHereTitle")}
-              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-indigo-300 hover:bg-zinc-700 disabled:opacity-40"
-            >
-              {t("tasks.saveHereButton")}
-            </button>
-          </div>
-          <div className="max-h-40 space-y-1 overflow-y-auto">
-            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-400">{t("tasks.noWaypoints")}</div>}
-            {waypoints.map((wp) => (
-              <div key={wp.id} className="flex items-center gap-2 rounded-lg bg-zinc-900/60 px-2 py-1.5 text-sm">
-                <span className="font-medium text-zinc-200">{wp.name}</span>
-                <span className="mono text-xs text-zinc-400">
-                  {fmtPos(wp)} · {wp.dimension}
-                </span>
-                <div className="ml-auto flex gap-1.5">
-                  <button onClick={() => gotoWp(wp)} className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-emerald-300 hover:bg-zinc-700">
-                    {t("tasks.goButton")}
-                  </button>
-                  <button onClick={() => delWp(wp)} className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700">
-                    {t("tasks.deleteButton")}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
+    <div className="flex flex-col gap-4">
       {/* görev kuyruğu */}
-      <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
+      <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
         <div className="mb-2 flex items-center">
-          <span className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("tasks.taskQueueLabel")}</span>
+          <span className="text-sm font-semibold text-zinc-100">{t("tasks.taskQueueLabel")}</span>
           <div className="ml-auto flex gap-1.5">
             <button
               onClick={() => api.post(`/api/bots/${botId}/tasks/pause`).catch(() => {})}
@@ -338,6 +208,120 @@ export function TasksPanel({ botId }: { botId: string }) {
           </div>
         )}
       </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* hızlı hareket */}
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+          <div className="mb-2 text-sm font-semibold text-zinc-100">{t("tasks.quickMove")}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                ["X", gx, setGx],
+                ["Y", gy, setGy],
+                ["Z", gz, setGz]
+              ] as const
+            ).map(([lbl, val, set]) => (
+              <input
+                key={lbl}
+                value={val}
+                onChange={(e) => set(e.target.value)}
+                placeholder={lbl}
+                className="mono w-20 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+              />
+            ))}
+            <button
+              onClick={() => act({ type: "goto", x: Number(gx), y: Number(gy), z: Number(gz) }, t("tasks.gotoTarget"))}
+              disabled={!gx || !gy || !gz}
+              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-emerald-300 hover:bg-zinc-700 disabled:opacity-40"
+            >
+              {t("tasks.goButton")}
+            </button>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              value={player}
+              onChange={(e) => setPlayer(e.target.value)}
+              placeholder={t("common.playerNamePlaceholder")}
+              className="w-40 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+            />
+            <button
+              onClick={() => act({ type: "goto-player", player }, t("tasks.gotoPlayerToast", { name: player }))}
+              disabled={!player}
+              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-700 disabled:opacity-40"
+            >
+              {t("tasks.goToPlayer")}
+            </button>
+            <button
+              onClick={() => act({ type: "follow", player, distance: 3 }, t("tasks.followingToast", { name: player }))}
+              disabled={!player}
+              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-700 disabled:opacity-40"
+            >
+              {t("tasks.followButton")}
+            </button>
+          </div>
+        </div>
+
+        {/* waypointler */}
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+          <div className="mb-2 text-sm font-semibold text-zinc-100">{t("tasks.waypointsLabel")}</div>
+          <div className="mb-2 flex gap-2">
+            <input
+              value={wpName}
+              onChange={(e) => setWpName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && wpName && saveWaypointHere(wpName)}
+              placeholder={t("tasks.newWaypointPlaceholder")}
+              className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+            />
+            <button
+              onClick={() => saveWaypointHere(wpName)}
+              disabled={!wpName || bot.status !== "online"}
+              title={bot.status !== "online" ? t("tasks.offlineTitle") : t("tasks.saveHereTitle")}
+              className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-indigo-300 hover:bg-zinc-700 disabled:opacity-40"
+            >
+              {t("tasks.saveHereButton")}
+            </button>
+          </div>
+          <div className="max-h-40 space-y-1 overflow-y-auto">
+            {waypoints.length === 0 && <div className="py-3 text-center text-xs text-zinc-400">{t("tasks.noWaypoints")}</div>}
+            {waypoints.map((wp) => (
+              <div key={wp.id} className="flex items-center gap-2 rounded-lg bg-zinc-900/60 px-2 py-1.5 text-sm">
+                <span className="font-medium text-zinc-200">{wp.name}</span>
+                <span className="mono text-xs text-zinc-400">
+                  {fmtPos(wp)} · {wp.dimension}
+                </span>
+                <div className="ml-auto flex gap-1.5">
+                  <button onClick={() => gotoWp(wp)} className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-emerald-300 hover:bg-zinc-700">
+                    {t("tasks.goButton")}
+                  </button>
+                  <button onClick={() => delWp(wp)} className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-red-300 hover:bg-zinc-700">
+                    {t("tasks.deleteButton")}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* komut satırı */}
+      <Card title={t("tasks.commandLine")}>
+        <div className="flex gap-2">
+          <input
+            value={cmd}
+            onChange={(e) => setCmd(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && runCommand()}
+            placeholder={t("tasks.cmdPlaceholder")}
+            className="mono min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+          />
+          <button
+            onClick={runCommand}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+          >
+            {t("tasks.run")}
+          </button>
+        </div>
+        <p className="mono mt-1 text-xs text-zinc-400">{t("tasks.commandList")}</p>
+      </Card>
     </div>
   );
 }

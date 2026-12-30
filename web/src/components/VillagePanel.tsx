@@ -72,7 +72,7 @@ export function VillagePanel({ botId }: { botId: string }) {
   ].sort();
   const chosen = enchantable.includes(item) ? item : (enchantable[0] ?? "");
 
-  const card = "rounded-lg border border-zinc-800 bg-zinc-950/40 p-3";
+  const card = "min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4";
   const title = "mb-2 text-sm font-semibold text-zinc-200";
   const label = "flex items-center gap-2 text-sm text-zinc-300";
   const field = "rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500";

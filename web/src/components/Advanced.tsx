@@ -11,7 +11,7 @@ function readOpen(key: string): boolean {
 }
 
 /** Settings most people never touch. Closed at first; the choice is remembered per section. */
-export function Advanced({ id, title, children }: { id: string; title?: string; children: ReactNode }) {
+export function Advanced({ id, title, plain, children }: { id: string; title?: string; /** alone in its card */ plain?: boolean; children: ReactNode }) {
   const { t } = useI18n();
   const key = `caya-advanced:${id}`;
   const [open, setOpen] = useState(() => readOpen(key));
@@ -25,7 +25,7 @@ export function Advanced({ id, title, children }: { id: string; title?: string; 
     }
   };
   return (
-    <div className="mt-3 border-t border-zinc-800 pt-2">
+    <div className={plain ? "" : "mt-3 border-t border-zinc-800 pt-2"}>
       <button
         type="button"
         aria-expanded={open}

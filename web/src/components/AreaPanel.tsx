@@ -68,8 +68,8 @@ export function AreaPanel({ botId }: { botId: string }) {
   );
 
   return (
-    <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
-      <div className="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">{t("area.title")}</div>
+    <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+      <div className="mb-2 text-sm font-semibold text-zinc-100">{t("area.title")}</div>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="flex flex-col gap-2">
           {corner(t("area.from"), a, setA)}

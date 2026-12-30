@@ -104,14 +104,10 @@ export function ItemPicker({
         placeholder={ph}
         className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
       />
-      {cat && (
-        <div className="mt-0.5 text-xs text-zinc-400">
-          {cat.resolvedVersion} · {list.length} {kind}
-        </div>
-      )}
       {err && <div className="text-xs text-red-400">{err}</div>}
       {open && filtered.length > 0 && (
         <div className="absolute z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 shadow-xl">
+          <div className="border-b border-zinc-800 px-2 py-1 text-xs text-zinc-400">{t("itemPicker.choices", { n: list.length, version: cat?.resolvedVersion ?? "" })}</div>
           {filtered.map((i) => (
             <button
               key={i.name}

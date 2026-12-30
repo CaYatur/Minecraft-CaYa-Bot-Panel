@@ -3,6 +3,7 @@ import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { hideNotice, setNoticeActive, useNoticeHidden } from "../lib/notices";
 import { useAppStore } from "../stores/useAppStore";
+import { MoreNotices } from "./MoreNotices";
 
 interface VersionSyncStatus {
   online: boolean;
@@ -136,7 +137,8 @@ export function ProtocolNotice() {
   return (
     <div className={`border-b px-4 py-1.5 text-xs ${tone}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <p className="min-w-0 flex-1 basis-40 font-medium leading-snug">{text}</p>
+        <p className="min-w-0 flex-1 basis-full font-medium leading-snug sm:basis-40">{text}</p>
+        <MoreNotices of={key} />
         {status.offerInstall && !status.restartRequired && (
           <button
             type="button"

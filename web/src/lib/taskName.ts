@@ -4,6 +4,9 @@
  * that says what it is about.
  */
 const LEAD: Record<string, string> = {
+  "goto": "git: ",
+  "parkour-goto": "parkur: ",
+  "goto-player": "goto player: ",
   "deposit": "deposit: ",
   "withdraw": "depodan al: ",
   "drop-items": "drop item: ",
@@ -45,7 +48,8 @@ const LEAD: Record<string, string> = {
 
 export function taskName(task: { type: string; label: string }, t: (key: string) => string): string {
   const lead = LEAD[task.type];
-  if (lead === undefined) return task.label;
+  // a name of its own, like that of the saved place it goes to
+  if (lead === undefined || (task.type === "goto" && !task.label.startsWith(lead))) return task.label;
   const name = t(`taskNames.${task.type}`);
   const detail = lead && task.label.startsWith(lead) ? task.label.slice(lead.length).trim() : "";
   // "name:" expects something after it

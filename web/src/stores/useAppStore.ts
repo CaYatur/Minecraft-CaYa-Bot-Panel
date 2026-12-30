@@ -6,10 +6,11 @@ import {
   type AppLocale,
   type LocalePreference
 } from "../i18n";
-import type { AuthAccount, BotSnapshot, ChatEntry, ChestMemory, DeviceCodePrompt, LogEntry, McpStatusPayload, ServerProfile, StateSnapshot, Waypoint } from "../lib/types";
+import type { AuthAccount, BotSnapshot, ChatEntry, ChestMemory, DeviceCodePrompt, GameEvent, LogEntry, McpStatusPayload, ServerProfile, StateSnapshot, Waypoint } from "../lib/types";
 
 const CHAT_CAP = 500;
 const LOG_CAP = 1000;
+const EVENT_CAP = 300;
 
 const initialLocalePref = loadLocalePreference();
 const initialLocale = resolveLocale(initialLocalePref);
@@ -32,6 +33,8 @@ interface AppState {
   chat: Record<string, ChatEntry[]>;
   chatQueue: Record<string, number>;
   logs: LogEntry[];
+  /** what happened in the game, oldest first */
+  events: GameEvent[];
   toasts: Toast[];
   /** Faz 18 — MCP / agent durumu (socket mcp:status ile canlı) */
   mcpStatus: McpStatusPayload | null;
@@ -57,6 +60,8 @@ interface AppState {
   addLog(e: LogEntry): void;
   /** what the server kept, on opening the page or after the connection was gone */
   setLogHistory(entries: LogEntry[]): void;
+  addEvent(e: GameEvent): void;
+  setEventHistory(entries: GameEvent[]): void;
   toast(level: Toast["level"], message: string): void;
   dismissToast(id: number): void;
   setLocalePreference(pref: LocalePreference): void;
@@ -76,6 +81,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   chat: {},
   chatQueue: {},
   logs: [],
+  events: [],
   toasts: [],
   mcpStatus: null,
   accounts: [],
@@ -166,6 +172,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       // entries that came in while the answer was on its way are not in it
       const last = entries[entries.length - 1]?.ts ?? 0;
       return { logs: [...entries, ...st.logs.filter((l) => l.ts > last)].slice(-LOG_CAP) };
+    }),
+
+  addEvent: (e) => set((st) => ({ events: [...st.events, e].slice(-EVENT_CAP) })),
+
+  setEventHistory: (entries) =>
+    set((st) => {
+      // the numbers begin again with every start of the panel, so only what came in meanwhile is kept
+      const last = entries[entries.length - 1]?.ts ?? 0;
+      return { events: [...entries, ...st.events.filter((e) => e.ts > last)].slice(-EVENT_CAP) };
     }),
 
   toast: (level, message) => {

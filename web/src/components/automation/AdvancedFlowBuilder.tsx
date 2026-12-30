@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Copy, X } from "lucide-react";
 import { ItemPicker } from "../ItemPicker";
 import { GuiActionFields } from "./GuiActionFields";
+import { ActionTypeSelect, MoreActionFields } from "./MoreActionFields";
 
 export type FlowAction = Record<string, unknown> & { type: string };
 export type BotCondition = Record<string, unknown> & { type: string };
@@ -676,10 +677,12 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
     <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
         <Field label={props.t("automations.actionLabel")}>
-          <select
+          <ActionTypeSelect
             value={type}
-            onChange={(event) => {
-              const nextType = event.target.value;
+            actions={props.actionMeta}
+            name={(meta) => props.metaLabel("actions", meta.type, meta.label)}
+            category={props.catLabel}
+            onChange={(nextType) => {
               onChange({
                 type: nextType,
                 ...(["collect", "collect_item", "mine"].includes(nextType) ? { countMode: "add" } : {}),
@@ -696,17 +699,13 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
               });
             }}
             className={fieldCls}
-          >
-            {props.actionMeta.map((meta) => (
-              <option key={meta.type} value={meta.type}>{meta.category ? `${props.catLabel(meta.category)}: ` : ""}{props.metaLabel("actions", meta.type, meta.label)}</option>
-            ))}
-          </select>
+          />
         </Field>
-        {["goto", "follow", "attack", "protect", "social-follow", "social-attack", "unfollow"].includes(type) && (
+        {["follow", "attack", "protect", "social-follow", "social-attack", "unfollow"].includes(type) && (
           <input value={String(action.player ?? "{player}")} onChange={(event) => patch({ player: event.target.value })} placeholder="{player} / {arg0}" className={`${fieldCls} w-40`} />
         )}
         {type === "send_chat" && <input value={String(action.text ?? "")} onChange={(event) => patch({ text: event.target.value })} placeholder={props.t("automations.advanced.phMessage")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
-        {type === "panel_notify" && <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phNotification")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
+        {["panel_notify", "discord_notify", "tell_assistant"].includes(type) && <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phNotification")} className={`${fieldCls} min-w-[14rem] flex-1`} />}
         {["report_status", "bot_status", "durum-raporu"].includes(type) && (
           <>
             <input value={String(action.message ?? "")} onChange={(event) => patch({ message: event.target.value })} placeholder={props.t("automations.advanced.phStatus")} className={`${fieldCls} min-w-[14rem] flex-1`} />
@@ -737,6 +736,7 @@ function ActionEditor({ action, onChange, ...props }: Omit<Props, "value" | "onC
         )}
         {["clear-mobs", "clear_mobs", "hunt", "collect_drops"].includes(type) && <input type="number" value={Number(action.radius ?? 16)} onChange={(event) => patch({ radius: Number(event.target.value) })} className={`${fieldCls} w-24`} />}
         {type === "wait" && <input type="number" value={Number(action.seconds ?? 1)} onChange={(event) => patch({ seconds: Number(event.target.value) })} className={`${fieldCls} w-24`} />}
+        <MoreActionFields action={action} patch={patch} t={props.t} fieldCls={fieldCls} />
         <GuiActionFields action={action} patch={patch} t={props.t} fieldCls={fieldCls} />
         {type === "drop_items" && (
           <>

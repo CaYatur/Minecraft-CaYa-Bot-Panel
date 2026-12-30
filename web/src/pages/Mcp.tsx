@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bot,
-  BrainCircuit,
   Check,
   Copy,
+  Ear,
   Hammer,
   MessageSquare,
   Plug,
@@ -17,12 +17,15 @@ import {
   X,
   Zap
 } from "lucide-react";
+import { EventFeed } from "../components/EventFeed";
+import { cardClass, cardTitle, PageHead, Sections } from "../components/ui";
 import { maskSecret } from "../lib/secrets";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
 import { EV } from "../lib/events";
 import { socket } from "../lib/socket";
 import type {
+  GameEventType,
   McpActivity,
   McpSettings,
   McpStatusPayload,
@@ -55,16 +58,10 @@ export function Mcp() {
   const s = status.settings;
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-6">
-      {/* header + master switch */}
-      <div className="flex flex-wrap items-center gap-3">
-        <BrainCircuit className="h-6 w-6 text-indigo-400" />
-        <h1 className="text-xl font-bold text-zinc-100">{t("mcp.title")}</h1>
-        <span className="text-xs text-zinc-400">{t("mcp.subtitle")}</span>
-        <div className="ml-auto">
-          <Switch checked={s.enabled} onChange={(v) => patch({ enabled: v })} label={t("mcp.masterEnable")} big />
-        </div>
-      </div>
+    <div className="flex flex-col gap-4 p-4 md:p-6">
+      <PageHead title={t("mcp.title")} hint={t("mcp.subtitle")}>
+        <Switch checked={s.enabled} onChange={(v) => patch({ enabled: v })} label={t("mcp.masterEnable")} big />
+      </PageHead>
 
       {!s.enabled && (
         <div className="rounded-xl border border-amber-900/50 bg-amber-950/20 p-4 text-sm text-amber-200/90">
@@ -78,21 +75,68 @@ export function Mcp() {
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <OllamaCard status={status} patch={patch} />
-        <EndpointCard status={status} patch={patch} />
-      </div>
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <ChatCard s={s} patch={patch} />
-        <TrustCard s={s} patch={patch} />
-      </div>
-
-      <UtilityCard s={s} patch={patch} />
-      <ToolsCard status={status} patch={patch} />
-      <BotsCard status={status} />
-      <ConsoleCard status={status} />
+      <Sections
+        id="mcp"
+        items={[
+          {
+            id: "connect",
+            label: t("mcp.connect"),
+            icon: Plug,
+            content: (
+              <div className="grid items-start gap-4 xl:grid-cols-2">
+                <EndpointCard status={status} patch={patch} />
+                <BotsCard status={status} shareOnly />
+                <HearsCard />
+              </div>
+            )
+          },
+          {
+            id: "ingame",
+            label: t("mcp.ingame"),
+            icon: Bot,
+            content: (
+              <>
+                <div className="grid items-start gap-4 xl:grid-cols-2">
+                  <OllamaCard status={status} patch={patch} />
+                  <ChatCard s={s} patch={patch} />
+                </div>
+                <BotsCard status={status} />
+                <ConsoleCard status={status} />
+              </>
+            )
+          },
+          {
+            id: "rights",
+            label: t("mcp.rights"),
+            icon: Shield,
+            content: (
+              <>
+                <TrustCard s={s} patch={patch} />
+                <ToolsCard status={status} patch={patch} />
+                <UtilityCard s={s} patch={patch} />
+              </>
+            )
+          }
+        ]}
+      />
     </div>
+  );
+}
+
+const HEARD: readonly GameEventType[] = ["chat", "whisper", "note", "player_joined", "player_left", "bot_online", "bot_offline", "bot_died", "attacked", "low_health", "task_done", "task_failed", "inventory_full", "menu_opened"];
+
+/** What a connected assistant is told while it waits, and the words that make it wait. */
+function HearsCard() {
+  const { t } = useI18n();
+  return (
+    <Card icon={<Ear className="h-4 w-4" />} title={t("mcp.hearsTitle")} className="xl:col-span-2">
+      <p className="mb-3 max-w-3xl text-sm leading-relaxed text-zinc-400">{t("mcp.hearsHint")}</p>
+      <div className="mb-1 text-xs text-zinc-400">{t("mcp.hearsTell")}</div>
+      <CopyLine value={t("mcp.hearsPrompt")} copyLabel={t("mcp.copy")} copiedLabel={t("mcp.copied")} />
+      <div className="mt-4 max-h-80 overflow-y-auto border-t border-zinc-800 pt-3">
+        <EventFeed types={HEARD} limit={50} />
+      </div>
+    </Card>
   );
 }
 
@@ -136,28 +180,12 @@ function Switch({
   );
 }
 
-function Card({
-  icon,
-  title,
-  children,
-  tone = "zinc"
-}: {
-  icon: React.ReactNode;
-  title: string;
-  children: React.ReactNode;
-  tone?: "zinc" | "indigo" | "emerald";
-}) {
-  const border =
-    tone === "indigo"
-      ? "border-indigo-900/40 bg-indigo-950/15"
-      : tone === "emerald"
-        ? "border-emerald-900/40 bg-emerald-950/10"
-        : "border-zinc-800 bg-zinc-900/50";
+function Card({ icon, title, children, className = "" }: { icon: React.ReactNode; title: string; children: React.ReactNode; className?: string }) {
   return (
-    <div className={`rounded-xl border p-4 ${border}`}>
-      <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
-        {icon} {title}
-      </div>
+    <div className={`${cardClass} ${className}`}>
+      <h2 className={`mb-3 flex items-center gap-2 ${cardTitle}`}>
+        <span className="shrink-0 text-zinc-400">{icon}</span> {title}
+      </h2>
       {children}
     </div>
   );
@@ -281,7 +309,7 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
     s.ollama.model && models !== null && models.length > 0 && !models.some((m) => m.name === s.ollama.model);
 
   return (
-    <Card icon={<Bot className="h-3.5 w-3.5" />} title={t("mcp.ollamaTitle")} tone="indigo">
+    <Card icon={<Bot className="h-4 w-4" />} title={t("mcp.ollamaTitle")}>
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <Switch checked={s.ollama.enabled} onChange={(v) => patch({ ollama: { enabled: v } })} label={t("mcp.ollamaEnable")} />
@@ -299,8 +327,8 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
           />
         </label>
 
-        <div className="flex items-end gap-2">
-          <label className="flex-1 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1 basis-48 text-xs text-zinc-400">
             {t("mcp.ollamaModel")}
             <select
               value={s.ollama.model}
@@ -348,7 +376,7 @@ function OllamaCard({ status, patch }: { status: McpStatusPayload; patch: (p: De
         )}
         <p className="text-xs text-zinc-400">{t("mcp.toolSupportNote")}</p>
 
-        <div className="grid grid-cols-2 gap-3 border-t border-zinc-800/70 pt-3">
+        <div className="grid gap-3 border-t border-zinc-800/70 pt-3 sm:grid-cols-2">
           <NumField label={t("mcp.ollamaTemp")} value={s.ollama.temperature} min={0} max={2} step={0.1} onCommit={(v) => patch({ ollama: { temperature: v } })} />
           <NumField label={t("mcp.ollamaCtx")} value={s.ollama.numCtx} min={1024} max={131072} step={1024} onCommit={(v) => patch({ ollama: { numCtx: v } })} />
         </div>
@@ -372,7 +400,7 @@ function EndpointCard({ status, patch }: { status: McpStatusPayload; patch: (p: 
   const toast = useAppStore((st) => st.toast);
   const s = status.settings;
   return (
-    <Card icon={<Plug className="h-3.5 w-3.5" />} title={t("mcp.endpointTitle")} tone="emerald">
+    <Card icon={<Plug className="h-4 w-4" />} title={t("mcp.endpointTitle")}>
       <div className="space-y-3">
         <Switch checked={s.mcpServer.enabled} onChange={(v) => patch({ mcpServer: { enabled: v } })} label={t("mcp.endpointEnable")} />
         <p className="text-xs leading-relaxed text-zinc-400">{t("mcp.endpointHint")}</p>
@@ -437,7 +465,7 @@ function ChatCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSett
   const [persona, setPersona] = useState(s.chat.personality);
   useEffect(() => setPersona(s.chat.personality), [s.chat.personality]);
   return (
-    <Card icon={<MessageSquare className="h-3.5 w-3.5" />} title={t("mcp.chatTitle")}>
+    <Card icon={<MessageSquare className="h-4 w-4" />} title={t("mcp.chatTitle")}>
       <div className="space-y-2.5">
         <Switch checked={s.chat.respondInGame} onChange={(v) => patch({ chat: { respondInGame: v } })} label={t("mcp.respondInGame")} />
         <p className="pl-1 text-xs leading-relaxed text-zinc-400">{t("mcp.respondInGameHint")}</p>
@@ -454,7 +482,7 @@ function ChatCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSett
           label={t("mcp.respondToWhisper")}
           disabled={!s.chat.respondInGame}
         />
-        <div className="grid grid-cols-2 gap-3 pt-1">
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
           <NumField label={t("mcp.cooldown")} value={s.chat.perPlayerCooldownSec} min={0} max={300} onCommit={(v) => patch({ chat: { perPlayerCooldownSec: v } })} />
           <NumField label={t("mcp.maxReply")} value={s.chat.maxReplyChars} min={40} max={256} onCommit={(v) => patch({ chat: { maxReplyChars: v } })} />
         </div>
@@ -502,7 +530,7 @@ function TrustCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSet
     setName("");
   };
   return (
-    <Card icon={<Shield className="h-3.5 w-3.5" />} title={t("mcp.trustTitle")}>
+    <Card icon={<Shield className="h-4 w-4" />} title={t("mcp.trustTitle")}>
       <div className="space-y-2.5">
         <Switch checked={s.trust.enabled} onChange={(v) => patch({ trust: { enabled: v } })} label={t("mcp.trustEnable")} />
         <p className="pl-1 text-xs leading-relaxed text-zinc-400">{t("mcp.trustHint")}</p>
@@ -529,7 +557,7 @@ function TrustCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpSet
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && add()}
             placeholder={t("common.playerNamePlaceholder")}
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-indigo-600"
+            className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-indigo-600"
           />
           <button type="button" onClick={add} className="rounded-lg bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700">
             {t("mcp.addPlayer")}
@@ -564,7 +592,7 @@ function UtilityCard({ s, patch }: { s: McpSettings; patch: (p: DeepPartial<McpS
   return (
     <div className={`rounded-xl border p-4 ${u.enabled ? "border-amber-800/60 bg-amber-950/15" : "border-zinc-800 bg-zinc-900/50"}`}>
       <div className="mb-1 flex flex-wrap items-center gap-3">
-        <div className={`flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase ${u.enabled ? "text-amber-300/90" : "text-zinc-400"}`}>
+        <div className={`flex items-center gap-2 text-sm font-semibold ${u.enabled ? "text-amber-300" : "text-zinc-100"}`}>
           <Zap className="h-3.5 w-3.5" /> {t("mcp.utilityTitle")}
         </div>
         <Switch checked={u.enabled} onChange={(v) => patch({ utility: { enabled: v } })} label={t("mcp.utilityEnable")} />
@@ -630,7 +658,7 @@ function ToolsCard({ status, patch }: { status: McpStatusPayload; patch: (p: Dee
     return m;
   }, [status.tools]);
   return (
-    <Card icon={<Wrench className="h-3.5 w-3.5" />} title={t("mcp.toolsTitle")}>
+    <Card icon={<Wrench className="h-4 w-4" />} title={t("mcp.toolsTitle")}>
       <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("mcp.toolsHint")}</p>
       <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5 opacity-70">
@@ -646,7 +674,7 @@ function ToolsCard({ status, patch }: { status: McpStatusPayload; patch: (p: Dee
           </div>
         ))}
       </div>
-      <div className="mt-3 grid grid-cols-2 gap-3 border-t border-zinc-800/70 pt-3 sm:grid-cols-3 lg:w-1/2">
+      <div className="mt-3 grid gap-3 border-t border-zinc-800/70 pt-3 sm:grid-cols-3 xl:w-2/3">
         <NumField label={t("mcp.apInterval")} value={s.autopilot.intervalSec} min={15} max={3600} onCommit={(v) => patch({ autopilot: { intervalSec: v } })} />
         <NumField label={t("mcp.apToolBudget")} value={s.autopilot.maxToolCallsPerRun} min={1} max={64} onCommit={(v) => patch({ autopilot: { maxToolCallsPerRun: v } })} />
         <NumField label={t("mcp.apIterations")} value={s.autopilot.maxIterationsPerRun} min={1} max={16} onCommit={(v) => patch({ autopilot: { maxIterationsPerRun: v } })} />
@@ -657,19 +685,19 @@ function ToolsCard({ status, patch }: { status: McpStatusPayload; patch: (p: Dee
 
 // ---- per-bot agents ------------------------------------------------------------------------------------
 
-function BotsCard({ status }: { status: McpStatusPayload }) {
+function BotsCard({ status, shareOnly }: { status: McpStatusPayload; shareOnly?: boolean }) {
   const { t } = useI18n();
   const toast = useAppStore((st) => st.toast);
   const patchBot = (botId: string, p: Record<string, unknown>) =>
     api.patch(`/api/mcp/bots/${botId}`, p).catch((err) => toast("error", t("mcp.saveError", { msg: err.message })));
 
   return (
-    <Card icon={<Bot className="h-3.5 w-3.5" />} title={t("mcp.botsTitle")}>
-      <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t("mcp.botsHint")}</p>
+    <Card icon={<Bot className="h-4 w-4" />} title={t(shareOnly ? "mcp.shareTitle" : "mcp.botsTitle")}>
+      <p className="mb-3 text-xs leading-relaxed text-zinc-400">{t(shareOnly ? "mcp.shareHint" : "mcp.botsHint")}</p>
       {status.bots.length === 0 && <p className="text-xs text-zinc-400">{t("mcp.noBots")}</p>}
       <div className="space-y-2">
         {status.bots.map((b) => (
-          <BotAgentRow key={b.botId} bot={b} onPatch={(p) => patchBot(b.botId, p)} />
+          <BotAgentRow key={b.botId} bot={b} shareOnly={shareOnly} onPatch={(p) => patchBot(b.botId, p)} />
         ))}
       </div>
     </Card>
@@ -678,9 +706,11 @@ function BotsCard({ status }: { status: McpStatusPayload }) {
 
 function BotAgentRow({
   bot,
+  shareOnly,
   onPatch
 }: {
   bot: McpStatusPayload["bots"][number];
+  shareOnly?: boolean;
   onPatch: (p: Record<string, unknown>) => void;
 }) {
   const { t, statusLabel } = useI18n();
@@ -697,15 +727,19 @@ function BotAgentRow({
           <span className="rounded-full bg-indigo-600/20 px-1.5 py-0.5 text-xs text-indigo-300">{t("mcp.busy")}…</span>
         )}
       </div>
-      <Switch checked={bot.agentEnabled} onChange={(v) => onPatch({ agentEnabled: v })} label={t("mcp.agentEnabled")} />
+      <div className={shareOnly ? "ml-auto" : ""}>
+        <Switch checked={bot.agentEnabled} onChange={(v) => onPatch({ agentEnabled: v })} label={t(shareOnly ? "mcp.shared" : "mcp.agentEnabled")} />
+      </div>
+      {!shareOnly && (
+        <>
       <Switch checked={bot.autopilot} onChange={(v) => onPatch({ autopilot: v })} label={t("mcp.autopilot")} disabled={!bot.agentEnabled} />
-      <div className="flex min-w-64 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 basis-60 items-center gap-2">
         <input
           value={goal}
           onChange={(e) => setGoal(e.target.value)}
           placeholder={t("mcp.goalPlaceholder")}
           disabled={!bot.agentEnabled}
-          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950/70 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-indigo-600 disabled:opacity-40"
+          className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950/70 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-indigo-600 disabled:opacity-40"
         />
         {goal !== bot.goal && (
           <button
@@ -717,6 +751,8 @@ function BotAgentRow({
           </button>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -785,9 +821,9 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
 
   return (
     <div className="grid gap-4 xl:grid-cols-3">
-      <div className="rounded-xl border border-indigo-900/40 bg-indigo-950/10 p-4 xl:col-span-2">
+      <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 xl:col-span-2">
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-indigo-300/90 uppercase">
+          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
             <MessageSquare className="h-3.5 w-3.5" /> {t("mcp.consoleTitle")}
           </div>
           <span className="text-xs text-zinc-400">{t("mcp.consoleHint")}</span>
@@ -851,7 +887,7 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
             onKeyDown={(e) => e.key === "Enter" && send()}
             placeholder={t("mcp.consolePlaceholder")}
             disabled={!effectiveBotId}
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-indigo-600 disabled:opacity-40"
+            className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-indigo-600 disabled:opacity-40"
           />
           <button
             type="button"
@@ -866,7 +902,7 @@ function ConsoleCard({ status }: { status: McpStatusPayload }) {
 
       {/* live tool activity */}
       <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-        <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
+        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-zinc-100">
           <Activity className="h-3.5 w-3.5" /> {t("mcp.activityTitle")}
         </div>
         <div className="h-80 space-y-1.5 overflow-y-auto">

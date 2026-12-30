@@ -9,6 +9,7 @@ import type {
   ServerCommandList,
   ChatEntry,
   CombatRuntime,
+  GameEvent,
   InventorySnapshot,
   LogEntry,
   McpStatusPayload,
@@ -27,6 +28,10 @@ socket.on("connect", () => {
   void api
     .get<LogEntry[]>("/api/logs?limit=1000")
     .then((entries) => store().setLogHistory(entries))
+    .catch(() => {});
+  void api
+    .get<{ events: GameEvent[] }>("/api/events?limit=300")
+    .then((r) => store().setEventHistory(r.events))
     .catch(() => {});
 });
 socket.on("disconnect", (reason) => {
@@ -79,6 +84,7 @@ socket.on(EV.BOT_CHAT_QUEUE, (p: { botId: string; length: number }) => store().s
 socket.on(EV.BOT_SERVER_COMMANDS, (p: { botId: string; commands: ServerCommandList | null }) =>
   store().patchBot(p.botId, { serverCommands: p.commands })
 );
+socket.on(EV.GAME_EVENT, (e: GameEvent) => store().addEvent(e));
 socket.on(EV.BOT_LOG, (e: LogEntry) => store().addLog(e));
 socket.on(EV.PANEL_NOTIFY, (p: { level?: "info" | "success" | "error"; message: string }) =>
   store().toast(p.level ?? "info", p.message)

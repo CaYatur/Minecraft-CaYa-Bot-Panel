@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { hideNotice, setNoticeActive, useNoticeHidden } from "../lib/notices";
 import { useAppStore } from "../stores/useAppStore";
+import { MoreNotices } from "./MoreNotices";
 
 /** Visible warning when tokens and passwords cannot be encrypted at rest. One line; details on demand. */
 export function SecretsNotice() {
@@ -22,6 +23,7 @@ export function SecretsNotice() {
       <div className="flex items-center gap-2">
         <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 font-medium">{t("secrets.title")}</span>
+        <MoreNotices of={key} />
         <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="shrink-0 rounded px-2 py-1 hover:bg-black/20">
           {open ? t("servers.versionLess") : t("servers.versionMore")}
         </button>

@@ -4,11 +4,18 @@ import { Advanced } from "../components/Advanced";
 import { AllChatPanel } from "../components/AllChatPanel";
 import { BotCard } from "../components/BotCard";
 import { BotLogo } from "../components/BotLogo";
+import { EventFeed } from "../components/EventFeed";
 import { LogPanel } from "../components/LogPanel";
+import { btn, field } from "../components/ui";
 import { useI18n } from "../i18n/useI18n";
 import { api } from "../lib/api";
-import type { BulkResult } from "../lib/types";
+import type { BotSnapshot, BulkResult } from "../lib/types";
 import { useAppStore } from "../stores/useAppStore";
+
+/** From this many bots on there is a field to find one. */
+const MANY_BOTS = 8;
+/** Bots that need somebody come first, the others keep their order. */
+const needsHelp = (b: BotSnapshot) => (b.status === "error" || b.status === "kicked" ? 0 : 1);
 
 export function Dashboard() {
   const bots = useAppStore((s) => s.bots);
@@ -17,9 +24,14 @@ export function Dashboard() {
   const toast = useAppStore((s) => s.toast);
   const { t } = useI18n();
   const [showAdd, setShowAdd] = useState(false);
-  const [bottomTab, setBottomTab] = useState<"logs" | "chat">("logs");
+  const [bottomTab, setBottomTab] = useState<"events" | "chat" | "logs">("events");
 
+  const [find, setFind] = useState("");
   const list = Object.values(bots);
+  const wanted = find.trim().toLowerCase();
+  const shown = list
+    .filter((b) => !wanted || `${b.config.username} ${servers.find((s) => s.id === b.config.serverId)?.name ?? ""}`.toLowerCase().includes(wanted))
+    .sort((a, b) => needsHelp(a) - needsHelp(b));
   const onlineCount = list.filter((b) => b.status === "online").length;
 
   // issue #34 — seçili botlara toplu işlem
@@ -67,27 +79,25 @@ export function Dashboard() {
           {t("dashboard.onlineCount", { online: onlineCount, total: list.length })}
         </span>
         <div className="ml-auto flex flex-wrap gap-2">
+          {list.length > MANY_BOTS && (
+            <input value={find} onChange={(e) => setFind(e.target.value)} placeholder={t("ui.findBot")} aria-label={t("ui.findBot")} className={`w-40 ${field}`} />
+          )}
           {list.length > 1 && !selected.length && (
-            <button type="button" onClick={() => setSelected(list.map((b) => b.config.id))} className="rounded-lg px-3 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200">
+            <button type="button" onClick={() => setSelected(shown.map((b) => b.config.id))} className={btn.quiet}>
               {t("dashboard.selectAll")}
             </button>
           )}
-          <button
-            onClick={() => bulk("start-all")}
-            className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-emerald-300 hover:bg-zinc-700"
-          >
-            {t("dashboard.startAll")}
-          </button>
-          <button
-            onClick={() => bulk("stop-all")}
-            className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-red-300 hover:bg-zinc-700"
-          >
-            {t("dashboard.stopAll")}
-          </button>
-          <button
-            onClick={() => setShowAdd(true)}
-            className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-          >
+          {list.length > 1 && (
+            <>
+              <button type="button" onClick={() => bulk("start-all")} className={`${btn.plain} text-emerald-300`}>
+                {t("dashboard.startAll")}
+              </button>
+              <button type="button" onClick={() => bulk("stop-all")} className={btn.danger}>
+                {t("dashboard.stopAll")}
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setShowAdd(true)} className={btn.primary}>
             {t("dashboard.addBot")}
           </button>
         </div>
@@ -198,11 +208,14 @@ export function Dashboard() {
       ) : list.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-zinc-800 text-zinc-400">
           <BotLogo className="h-12 w-12 opacity-70" />
-          <p className="text-sm">{t("dashboard.empty")}</p>
+          <p className="px-4 text-center text-sm">{t("dashboard.empty")}</p>
+          <button type="button" onClick={() => setShowAdd(true)} className={btn.primary}>
+            {t("dashboard.addBot")}
+          </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {list.map((b) => (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+          {shown.map((b) => (
             <BotCard
               key={b.config.id}
               bot={b}
@@ -214,23 +227,28 @@ export function Dashboard() {
         </div>
       )}
 
-      <div className="h-64 shrink-0 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
-        <div className="mb-1 flex items-center gap-3">
-          <button
-            onClick={() => setBottomTab("logs")}
-            className={`text-xs font-semibold tracking-wide uppercase ${bottomTab === "logs" ? "text-zinc-200" : "text-zinc-400 hover:text-zinc-400"}`}
-          >
-            {t("dashboard.systemLogs")}
-          </button>
-          <button
-            onClick={() => setBottomTab("chat")}
-            className={`text-xs font-semibold tracking-wide uppercase ${bottomTab === "chat" ? "text-zinc-200" : "text-zinc-400 hover:text-zinc-400"}`}
-          >
-            {t("dashboard.allChat")}
-          </button>
+      {/* takes what is left of the page, and scrolls inside */}
+      <section className="relative min-h-80 flex-1 rounded-xl border border-zinc-800 bg-zinc-900/50">
+        <div className="absolute inset-0 flex flex-col p-3">
+          <div className="mb-2 flex shrink-0 gap-1" role="tablist">
+            {(["events", "chat", "logs"] as const).map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={bottomTab === id}
+                onClick={() => setBottomTab(id)}
+                className={`rounded-lg px-3 py-1 text-sm ${bottomTab === id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+              >
+                {t(id === "events" ? "events.title" : id === "chat" ? "dashboard.allChat" : "dashboard.systemLogs")}
+              </button>
+            ))}
+          </div>
+          <div className={`min-h-0 flex-1 ${bottomTab === "events" ? "overflow-y-auto" : ""}`} role="tabpanel">
+            {bottomTab === "events" ? <EventFeed /> : bottomTab === "logs" ? <LogPanel /> : <AllChatPanel />}
+          </div>
         </div>
-        {bottomTab === "logs" ? <LogPanel /> : <AllChatPanel />}
-      </div>
+      </section>
 
       {showAdd && <AddBotModal onClose={() => setShowAdd(false)} />}
     </div>

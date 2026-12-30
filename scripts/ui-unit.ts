@@ -6,6 +6,8 @@ import { maskSecret } from "../web/src/lib/secrets";
 import { looksLikeDiscordWebhook, templateValid } from "../web/src/lib/validate";
 import { isTopmost, nextTrapIndex, pickReturnTarget } from "../web/src/lib/dialog";
 import { taskName } from "../web/src/lib/taskName";
+import { readGather, readPlace } from "../web/src/lib/where";
+import { sayDuration, sayRule } from "../web/src/components/automation/ruleText";
 import { translate } from "../web/src/i18n";
 import { en } from "../web/src/i18n/dict/en";
 import { tr } from "../web/src/i18n/dict/tr";
@@ -56,6 +58,21 @@ const enT = (k: string) => translate("en", k);
 assert("task name is translated and keeps the item", taskName({ type: "collect-block", label: "topla dirt +20" }, enT) === "Collecting dirt +20");
 assert("a task without details has a plain name", taskName({ type: "fish", label: "AFK fish" }, enT) === "Fishing");
 assert("no colon is left when the detail is missing", !taskName({ type: "craft", label: "?" }, (k) => translate("tr", k)).endsWith(":"));
+assert("a walk says where to", taskName({ type: "goto", label: "git: 10 64 -5" }, enT) === "Going to 10 64 -5" && taskName({ type: "goto-player", label: "goto player: Alex" }, enT) === "Going to Alex");
+assert("a walk to a saved place keeps its name", taskName({ type: "goto", label: "waypoint: Home" }, enT) === "waypoint: Home");
+
+const places = [{ id: "w1", name: "Iron farm" }] as never;
+const place = (s: string) => JSON.stringify(readPlace(s, places));
+assert("place: three numbers, however they are written", ["10 64 -5", "10, 64, -5", " 10;64;-5 ", "10/64/-5"].every((s) => place(s) === '{"type":"goto","x":10,"y":64,"z":-5}'));
+assert("place: a saved one in any case, else a player", place("iron FARM") === '{"type":"goto-waypoint","waypointId":"w1"}' && place("Alex_1") === '{"type":"goto-player","player":"Alex_1"}');
+assert("place: nothing to go to", [""," ","10","10 64","two words"].every((s) => readPlace(s, places) === null));
+assert("gather: trees, ore and blocks each their own way", [readGather("Oak Log", 5).type, readGather("minecraft:deepslate_iron_ore", 5).ore, readGather("ancient_debris", 1).ore, readGather("dirt", 5).type].join() === "collect-wood,iron,ancient_debris,collect-block");
+
+Object.assign(globalThis, { document: { documentElement: { lang: "en" } } });
+const sayT = (k: string, vars?: Record<string, string | number>) => translate("en", k, vars);
+const said = sayRule({ trigger: { type: "chat", pattern: "come", match: "command", commandPrefix: "!", from: ["Alex"] }, conditions: [], actions: [{ type: "goto", x: 0, y: 64, z: -3 }, { type: "send_chat", text: "here" }] }, sayT, (_k, type) => type);
+assert("rule in words: who, what and where", /Alex/.test(said.when) && said.when.includes("!come") && said.then === "goto 0 64 -3 → send_chat “here”" && !said.only && !said.otherwise);
+assert("time in words", sayDuration(90_000, sayT) === "1 min 30 s" && sayDuration(0, sayT).startsWith("0") && !/automations\./.test(sayDuration(3_661_000, sayT)));
 assert("an unknown task keeps its own label", taskName({ type: "custom", label: "abc" }, enT) === "abc");
 
 // both languages carry the same texts, so nothing shows up as a raw key

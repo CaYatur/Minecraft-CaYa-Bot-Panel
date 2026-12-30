@@ -96,12 +96,14 @@ export function BotCard({
             icon={<Drumstick className="h-3 w-3 text-amber-400" />}
           />
           <TaskLine bot={bot} />
-          <div className="mono flex flex-wrap items-center justify-between gap-x-2 text-xs text-zinc-400">
-            <span className="flex items-center gap-1">
-              <MapPin className="h-3 w-3 shrink-0" /> {fmtPos(bot.runtime.position)} ·{" "}
-              {dimensionLabel(bot.runtime.dimension, locale)}
+          <div className="mono flex items-center justify-between gap-x-2 text-xs text-zinc-400">
+            <span className="flex min-w-0 items-center gap-1" title={`${fmtPos(bot.runtime.position)} · ${dimensionLabel(bot.runtime.dimension, locale)}`}>
+              <MapPin className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {fmtPos(bot.runtime.position)} · {dimensionLabel(bot.runtime.dimension, locale)}
+              </span>
             </span>
-            <span className="flex items-center gap-2">
+            <span className="flex shrink-0 items-center gap-2">
               {invUsed !== null && invUsed >= 30 && (
                 <span
                   className={`flex items-center gap-1 ${invUsed >= 36 ? "text-red-400" : "text-amber-400"}`}
